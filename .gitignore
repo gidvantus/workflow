@@ -50,3 +50,7 @@ sync.local.json
 .idea/
 Thumbs.db
 desktop.ini
+
+# Реестр стендов задач (`task-stand up`): слоты, порты, agent.env и состояние
+# opencode живут на машине, в git им не место.
+.tasks/

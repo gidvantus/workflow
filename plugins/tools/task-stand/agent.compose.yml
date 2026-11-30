@@ -1,0 +1,22 @@
+# Контейнер агента одной задачи. Файл статический: всё приходит подстановками
+# ${…} из `--env-file` — `agent.env` задачи и `agent.secrets.env` (секреты
+# лаунчер не читает и не копирует). Шаблон лежит рядом с `task-stand.mjs`, потому
+# что меняется вместе с ним.
+services:
+  agent:
+    image: ${AGENT_IMAGE:-opencode/agent:2.4.1}
+    working_dir: /work
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    volumes:
+      - "${WORKSPACE}:/work"
+      - "${OPENCODE_STATE}:/root/.local/share/opencode"
+    ports:
+      - "${AGENT_PORT}:4096"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - "API_URL=${API_URL}"
+      - "FRONTEND_URL=${FRONTEND_URL}"
+      - "GITHUB_TOKEN=${GITHUB_TOKEN}"
+      - "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}"
+      - "OPENAI_API_KEY=${OPENAI_API_KEY}"
