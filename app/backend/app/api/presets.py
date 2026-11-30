@@ -260,7 +260,16 @@ def _apply_document(db: Session, role: Role, document: dict[str, Any]) -> None:
         )
 
 
-@router.get("", response_model=PresetManifest, summary="Манифест живых ролей для harness")
+@router.get(
+    "",
+    response_model=PresetManifest,
+    summary="Манифест живых ролей для harness",
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {
+            "description": "Нет токена надстройки: «Токен реестра не принят»."
+        },
+    },
+)
 def read_manifest(db: DbSession) -> PresetManifest:
     """Ревизия набора и строки живых ролей: по ней harness решает, что забирать."""
     roles: Sequence[Role] = db.scalars(
@@ -283,6 +292,11 @@ def read_manifest(db: DbSession) -> PresetManifest:
     "/{code}",
     response_model=PresetRoleDocument,
     summary="Документ роли для harness",
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {
+            "description": "Нет токена надстройки: «Токен реестра не принят»."
+        },
+    },
 )
 def read_role_document(code: str, db: DbSession) -> PresetRoleDocument:
     """Документ живой роли; удалённая роль — `404`, как и неизвестный код."""
@@ -291,7 +305,16 @@ def read_role_document(code: str, db: DbSession) -> PresetRoleDocument:
     return PresetRoleDocument(revision=document_revision(document), **document)
 
 
-@router.put("/{code}", response_model=PresetStoredResponse, summary="Сохранить документ роли")
+@router.put(
+    "/{code}",
+    response_model=PresetStoredResponse,
+    summary="Сохранить документ роли",
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {
+            "description": "Нет токена надстройки: «Токен реестра не принят»."
+        },
+    },
+)
 def store_role_document(
     code: str,
     payload: PresetPutRequest,
