@@ -154,6 +154,22 @@ check('порты: слот 70', mod.slotPorts(70), { frontendPort: 8990, apiPor
   }
   check('worktree: грязный — код 4', dirtyError && dirtyError.exitCode, 4)
   checkText('worktree: грязный — текст отказа', dirtyError && dirtyError.message, 'worktree issue 9 занят незакоммиченной работой')
+
+  // Рабочая копия на ветке задачи — не worktree задачи: иначе `.env` клона
+  // затирается и поднимается чужой стенд.
+  const clonePorcelain = 'worktree ' + root + '\nHEAD abc\nbranch refs/heads/feature/13-task\n\n'
+  const cloneRunner = scriptedRunner((cmd, args) => {
+    if (args.includes('worktree') && args.includes('list')) return { status: 0, stdout: clonePorcelain, stderr: '' }
+    return { status: 0, stdout: '', stderr: '' }
+  })
+  let cloneError = null
+  try {
+    mod.resolveWorktree({ root, issue: 13, slug: 'task', base: 'main', registry: { tasks: [] }, runner: cloneRunner })
+  } catch (error) {
+    cloneError = error
+  }
+  check('worktree: ветка в рабочей копии — код 4', cloneError && cloneError.exitCode, 4)
+  checkText('worktree: ветка в рабочей копии — текст отказа', cloneError && cloneError.message, 'выписана в рабочей копии')
 }
 
 // ── 5. .env стенда и agent.env ─────────────────────────────────────────────
@@ -169,6 +185,12 @@ check('порты: слот 70', mod.slotPorts(70), { frontendPort: 8990, apiPor
   checkText('env: ключ из рабочей копии перенесён', carried, 'EXTRA_KEY=secret')
   checkText('env: чужое имя проекта не перетёрло', carried, 'COMPOSE_PROJECT_NAME=workflow-8')
   check('env: ключ из рабочей копии не задублирован', carried.split('\n').filter((line) => line.startsWith('EXTRA_KEY=')).length, 1)
+
+  // REGISTRY_TOKEN объявлен в примере заглушкой: реальное значение из рабочей
+  // копии должно перекрыть заглушку, иначе /api/registry отвечает 401.
+  const withToken = mod.renderEnv(exampleText, { project: 'workflow-9', frontendPort: 8380, apiPort: 8381 }, 'REGISTRY_TOKEN=real-token-12345\n')
+  checkText('env: REGISTRY_TOKEN из рабочей копии перекрывает заглушку', withToken, 'REGISTRY_TOKEN=real-token-12345')
+  check('env: REGISTRY_TOKEN не задублирован', withToken.split('\n').filter((line) => line.startsWith('REGISTRY_TOKEN=')).length, 1)
 
   const agentEnv = mod.renderAgentEnv({ worktree: 'C:/wt', stateDir: 'C:/st', agentPort: 14101, agentImage: 'img:1', apiPort: 8301, frontendPort: 8300 })
   check('agent.env: ровно шесть ключей', agentEnv.trim().split('\n').length, 6)
@@ -303,6 +325,68 @@ fs.rmSync(mod.lockFile(root), { force: true })
   }
   check('list --json: парсится как JSON', parsedOk, true)
   check('list --json: версия реестра', doc && doc.version, 1)
+}
+
+// ── 14. down --purge-worktree: снимает worktree и каталог задачи ────────────
+{
+  const wtDir = path.join(sandbox, 'repo-tasks', 'issue-21')
+  const taskDir = path.join(mod.tasksDir(root), '21')
+  fs.mkdirSync(path.join(wtDir, 'app'), { recursive: true })
+  fs.mkdirSync(taskDir, { recursive: true })
+  mod.writeRegistry(root, {
+    tasks: [{ issue: 21, slot: 21, status: 'active', worktree: wtDir, branch: 'feature/21-task', frontendPort: 8500, apiPort: 8501, agentPort: 14121, composeProject: 'workflow-21', agentProject: 'workflow-agent-21' }],
+    closed: [],
+  })
+  const exec = makeExec()
+  const code = await mod.main(['down', '--issue', '21', '--purge-worktree'], { root, exec, now: Date.now, ...quiet })
+  check('purge: код 0', code, 0)
+  check('purge: worktree снят через git worktree remove', exec.calls.some((call) => call.cmd === 'git' && call.args.includes('remove')), true)
+  check('purge: каталог .tasks/21 удалён', fs.existsSync(taskDir), false)
+  const registry = mod.readRegistry(root)
+  check('purge: записи нет ни в tasks, ни в closed', registry.tasks.some((task) => task.issue === 21) || registry.closed.some((task) => task.issue === 21), false)
+}
+
+// ── 15. up --stand-only: контейнер агента не поднимается ────────────────────
+{
+  fs.rmSync(mod.registryFile(root), { force: true })
+  fs.rmSync(mod.lockFile(root), { force: true })
+  fs.rmSync(path.join(sandbox, 'repo-tasks', 'issue-31'), { recursive: true, force: true })
+  const exec = makeExec()
+  const code = await mod.main(['up', '--issue', '31', '--stand-only'], { root, exec, isPortFree: async () => true, now: Date.now, ...quiet })
+  check('stand-only: код 0', code, 0)
+  check('stand-only: агент не запускался', exec.calls.some((call) => call.args.includes('workflow-agent-31')), false)
+  check('stand-only: agent.env не написан', fs.existsSync(path.join(mod.tasksDir(root), '31', 'agent.env')), false)
+  check('stand-only: стенд поднят', exec.calls.some((call) => call.args.includes('workflow-31') && call.args.includes('up')), true)
+}
+
+// ── 16. up при живом локе: код 3, docker не зван ────────────────────────────
+{
+  fs.rmSync(mod.registryFile(root), { force: true })
+  fs.mkdirSync(mod.tasksDir(root), { recursive: true })
+  fs.writeFileSync(mod.lockFile(root), 'held-by-another-task')
+  const exec = makeExec()
+  const code = await mod.main(['up', '--issue', '32'], { root, exec, isPortFree: async () => true, now: Date.now, ...quiet })
+  check('лок: занят — код 3', code, 3)
+  check('лок: занят — docker не зван', exec.calls.some((call) => call.cmd === 'docker'), false)
+  fs.rmSync(mod.lockFile(root), { force: true })
+}
+
+// ── 17. down --purge-worktree по уже закрытой записи ────────────────────────
+{
+  const wtDir = path.join(sandbox, 'repo-tasks', 'issue-41')
+  const taskDir = path.join(mod.tasksDir(root), '41')
+  fs.mkdirSync(path.join(wtDir, 'app'), { recursive: true })
+  fs.mkdirSync(taskDir, { recursive: true })
+  mod.writeRegistry(root, {
+    tasks: [],
+    closed: [{ issue: 41, slot: 41, status: 'closed', worktree: wtDir, branch: 'feature/41-task' }],
+  })
+  const exec = makeExec()
+  const code = await mod.main(['down', '--issue', '41', '--purge-worktree'], { root, exec, now: Date.now, ...quiet })
+  check('purge closed: код 0', code, 0)
+  check('purge closed: worktree снят через git', exec.calls.some((call) => call.cmd === 'git' && call.args.includes('remove')), true)
+  check('purge closed: каталог .tasks/41 удалён', fs.existsSync(taskDir), false)
+  check('purge closed: запись убрана из closed', mod.readRegistry(root).closed.some((task) => task.issue === 41), false)
 }
 
 // ── 13. документация и .gitignore ──────────────────────────────────────────

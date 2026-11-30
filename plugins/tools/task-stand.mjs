@@ -35,7 +35,6 @@ export const SLOT_MAX = 70
 export const LOCK_STALE_MS = 120 * 1000
 export const CLOSED_LIMIT = 200
 export const DEFAULT_AGENT_IMAGE = 'opencode/agent:2.4.1'
-export const AGENT_INNER_PORT = 4096
 
 export const USAGE = `task-stand — свой worktree, стенд и контейнер агента на задачу.
 
@@ -181,13 +180,23 @@ export function acquireLock(root, options = {}) {
   const now = options.now || Date.now
   const log = options.log || (() => {})
   const file = lockFile(root)
+  const token = String(process.pid) + '-' + Math.random().toString(36).slice(2)
+  // Снимаем только свой лок: если лок уже перехватили (брошенный по возрасту),
+  // удаление по одному факту существования снесло бы чужой.
+  const release = () => {
+    try {
+      if (fs.readFileSync(file, 'utf8') === token) fs.unlinkSync(file)
+    } catch {
+      // уже нет — снимать нечего
+    }
+  }
   fs.mkdirSync(tasksDir(root), { recursive: true })
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const fd = fs.openSync(file, 'wx')
-      fs.writeSync(fd, String(now()))
+      fs.writeSync(fd, token)
       fs.closeSync(fd)
-      return { file, release() { try { fs.unlinkSync(file) } catch { /* уже нет */ } } }
+      return { file, token, release }
     } catch (error) {
       if (error.code !== 'EEXIST') throw error
       let stat
@@ -274,9 +283,19 @@ export function resolveWorktree(options) {
   const existing = (registry.tasks || []).find((task) => task.issue === issue && task.status !== 'closed')
   const target = existing && existing.worktree ? existing.worktree : worktreePathFor(root, issue)
   const branch = existing && existing.branch ? existing.branch : branchFor(issue, slug)
+  const rootResolved = path.resolve(root)
+  // Сама рабочая копия — не worktree задачи: писать в неё `.env` и поднимать из
+  // неё стенд значит затереть чужое состояние. Ветка задачи, выписанная в клоне,
+  // — отказ, а не «нашли worktree».
+  const inWorkingCopy = (candidate) => path.resolve(candidate) === rootResolved
+  const refuseWorkingCopy = (usedBranch) => new StandError(
+    'ветка ' + usedBranch + ' выписана в рабочей копии; запускайте из клона на main или передайте --root другого клона',
+    EXIT.worktree,
+  )
 
   // (a) запись реестра и живой каталог
   if (existing && existing.worktree && fs.existsSync(existing.worktree)) {
+    if (inWorkingCopy(existing.worktree)) throw refuseWorkingCopy(existing.branch || branch)
     if (!dryRun) checkWorktreeClean(runner, existing.worktree, issue)
     return { path: existing.worktree, branch: existing.branch || branch, reused: true }
   }
@@ -289,8 +308,10 @@ export function resolveWorktree(options) {
     const list = runner.command('git', ['-C', root, 'worktree', 'list', '--porcelain'])
     const found = findWorktreeInPorcelain(list.stdout, issue)
     if (found) {
+      const foundBranch = found.branch.replace(/^refs\/heads\//, '')
+      if (inWorkingCopy(found.path)) throw refuseWorkingCopy(foundBranch)
       checkWorktreeClean(runner, found.path, issue)
-      return { path: found.path, branch: found.branch.replace(/^refs\/heads\//, ''), reused: true }
+      return { path: found.path, branch: foundBranch, reused: true }
     }
   }
 
@@ -298,6 +319,7 @@ export function resolveWorktree(options) {
   if (!dryRun && fs.existsSync(target)) {
     // Каталог есть, но в реестре его нет: считаем его worktree задачи и не
     // затираем. Грязь внутри — чужую работу не сбрасываем.
+    if (inWorkingCopy(target)) throw refuseWorkingCopy(branch)
     checkWorktreeClean(runner, target, issue)
     return { path: target, branch, reused: true }
   }
@@ -341,6 +363,19 @@ export function renderEnv(exampleText, fields, workingEnvText = null) {
     COMPOSE_PROJECT_NAME: String(fields.project),
     FRONTEND_PORT: String(fields.frontendPort),
     API_PORT: String(fields.apiPort),
+  }
+  // `REGISTRY_TOKEN` есть в примере заглушкой, но на стенде задачи нужен тот же
+  // токен, что в рабочей копии: иначе ручки `/api/registry` отвечают 401. Раз
+  // ключ объявлен в примере, общий перенос «ключей, которых нет в примере» его не
+  // подхватывает — кладём значение в overrides явно.
+  if (workingEnvText !== null && workingEnvText !== undefined) {
+    for (const raw of String(workingEnvText).split('\n')) {
+      const match = KEY_LINE.exec(raw.replace(/\r$/, ''))
+      if (match && match[1] === 'REGISTRY_TOKEN') {
+        overrides.REGISTRY_TOKEN = match[2]
+        break
+      }
+    }
   }
   const source = String(exampleText)
   const hadTrailingNewline = source.endsWith('\n')
@@ -672,6 +707,14 @@ async function runUp(options) {
       writeRegistry(root, registry)
     }
 
+    // Запись реестра сделана — лок больше не защищает ничего. Держать его через
+    // `docker compose up --build` (минуты) значит упереться в порог брошенности
+    // 120 с и дать второму `up` перехватить живой лок.
+    if (lock) {
+      lock.release()
+      lock = null
+    }
+
     // Стенд приложения.
     const standArgs = ['compose', '-p', 'workflow-' + issue, '--env-file', '.env', '-f', 'docker-compose.yml', 'up', '-d', '--build']
     if (parsed.recreate) standArgs.push('--force-recreate')
@@ -728,23 +771,48 @@ async function runUp(options) {
   }
 }
 
-function removeByLabel(runner, project, err) {
+function dockerFailure(result, what) {
+  return new StandError(String(result.stderr || '').trim() || what + ' завершился с кодом ' + result.status, EXIT.docker)
+}
+
+function removeByLabel(runner, project) {
+  // Пустой stdout при ненулевом статусе — не «ничего нет», а недоступный Docker.
+  // Проглотить сбой значит отчитаться успехом при живых контейнерах и томе.
   const listed = runner.command('docker', ['ps', '-a', '--filter', 'label=com.docker.compose.project=' + project, '--format', '{{.ID}}'])
+  if (listed.status !== 0) throw dockerFailure(listed, 'docker ps')
   const ids = String(listed.stdout || '').split('\n').map((value) => value.trim()).filter(Boolean)
   if (ids.length > 0) {
     const removed = runner.command('docker', ['rm', '-f', ...ids])
-    if (removed.status !== 0) err(String(removed.stderr || '').trim())
+    if (removed.status !== 0) throw dockerFailure(removed, 'docker rm')
   }
   const volumes = runner.command('docker', ['volume', 'ls', '--filter', 'label=com.docker.compose.project=' + project, '--format', '{{.Name}}'])
+  if (volumes.status !== 0) throw dockerFailure(volumes, 'docker volume ls')
   const names = String(volumes.stdout || '').split('\n').map((value) => value.trim()).filter(Boolean)
   if (names.length > 0) {
     const removed = runner.command('docker', ['volume', 'rm', ...names])
-    if (removed.status !== 0) err(String(removed.stderr || '').trim())
+    if (removed.status !== 0) throw dockerFailure(removed, 'docker volume rm')
   }
 }
 
+/** Снятие worktree и `.tasks/<N>/` — общий путь для активной и уже закрытой записи. */
+function purgeWorktreeFiles(runner, options) {
+  const { root, issue, worktree, dryRun, log } = options
+  if (fs.existsSync(worktree)) {
+    const removed = runner.command('git', ['-C', root, 'worktree', 'remove', worktree])
+    if (removed.status !== 0) {
+      const forced = runner.command('git', ['-C', root, 'worktree', 'remove', '--force', worktree])
+      if (forced.status !== 0) {
+        throw new StandError(String(forced.stderr || '').trim() || 'git worktree remove завершился с кодом ' + forced.status, EXIT.worktree)
+      }
+    }
+  }
+  const taskDir = path.join(tasksDir(root), String(issue))
+  if (dryRun) log('remove ' + taskDir)
+  else fs.rmSync(taskDir, { recursive: true, force: true })
+}
+
 function runDown(options) {
-  const { root, parsed, deps, log, err, dryRun } = options
+  const { root, parsed, deps, log, dryRun } = options
   const issue = requireIssue(parsed)
   let lock = null
   if (!dryRun) {
@@ -759,7 +827,25 @@ function runDown(options) {
       throw new StandError('неизвестная задача #' + issue + ': записи нет в ' + registryFile(root), EXIT.args)
     }
     if (!record && closed) {
-      log('задача #' + issue + ' уже закрыта')
+      // По закрытой записи `down` идемпотентен, но `--purge-worktree` обязан
+      // довести снятие до конца: без этого флаг работает только в правильном
+      // порядке, а брошенные worktree копятся и из CLI их уже не снять.
+      if (!parsed.purgeWorktree) {
+        log('задача #' + issue + ' уже закрыта')
+        return EXIT.ok
+      }
+      const runner = new ExecRunner(deps, { dryRun })
+      const worktree = closed.worktree || worktreePathFor(root, issue)
+      purgeWorktreeFiles(runner, { root, issue, worktree, dryRun, log })
+      if (!dryRun) {
+        registry.closed = (registry.closed || []).filter((task) => task.issue !== issue)
+        writeRegistry(root, registry)
+      }
+      if (dryRun) {
+        for (const line of runner.lines) log(line)
+        return EXIT.ok
+      }
+      log('задача #' + issue + ' уже закрыта, worktree снят')
       return EXIT.ok
     }
 
@@ -782,7 +868,7 @@ function runDown(options) {
         args.push('down')
         runner.command('docker', args, {})
       } else {
-        removeByLabel(runner, 'workflow-agent-' + issue, err)
+        removeByLabel(runner, 'workflow-agent-' + issue)
       }
       const appDir = path.join(worktree, 'app')
       if (fs.existsSync(path.join(appDir, '.env'))) {
@@ -791,26 +877,16 @@ function runDown(options) {
           throw new StandError(String(stand.stderr || '').trim() || 'docker compose down завершился с кодом ' + stand.status, EXIT.docker)
         }
       } else {
-        removeByLabel(runner, 'workflow-' + issue, err)
+        removeByLabel(runner, 'workflow-' + issue)
       }
     } else {
       // worktree пропал — снимаем ресурсы по метке compose-проекта, без файлов.
-      removeByLabel(runner, 'workflow-agent-' + issue, err)
-      removeByLabel(runner, 'workflow-' + issue, err)
+      removeByLabel(runner, 'workflow-agent-' + issue)
+      removeByLabel(runner, 'workflow-' + issue)
     }
 
     if (parsed.purgeWorktree) {
-      if (worktreeExists) {
-        const removed = runner.command('git', ['-C', root, 'worktree', 'remove', worktree])
-        if (removed.status !== 0) {
-          const forced = runner.command('git', ['-C', root, 'worktree', 'remove', '--force', worktree])
-          if (forced.status !== 0) {
-            throw new StandError(String(forced.stderr || '').trim() || 'git worktree remove завершился с кодом ' + forced.status, EXIT.worktree)
-          }
-        }
-      }
-      if (dryRun) log('remove ' + taskDir)
-      else fs.rmSync(taskDir, { recursive: true, force: true })
+      purgeWorktreeFiles(runner, { root, issue, worktree, dryRun, log })
     } else if (!dryRun) {
       // agent.env больше не нужен; состояние opencode и worktree остаются.
       fs.rmSync(agentEnv, { force: true })
@@ -839,7 +915,7 @@ function runDown(options) {
 }
 
 function runGc(options) {
-  const { root, parsed, deps, log, err, dryRun } = options
+  const { root, parsed, deps, log, dryRun } = options
   let lock = null
   if (!dryRun) {
     lock = acquireLock(root, { now: deps.now, log })
@@ -853,8 +929,8 @@ function runGc(options) {
       if (record.status === 'closed') continue
       const worktree = record.worktree || worktreePathFor(root, record.issue)
       if (fs.existsSync(worktree)) continue // живой worktree не трогаем
-      removeByLabel(runner, 'workflow-agent-' + record.issue, err)
-      removeByLabel(runner, 'workflow-' + record.issue, err)
+      removeByLabel(runner, 'workflow-agent-' + record.issue)
+      removeByLabel(runner, 'workflow-' + record.issue)
       removed.push(record.issue)
       registry.tasks = registry.tasks.filter((task) => task.issue !== record.issue)
       registry.closed = [...(registry.closed || []), { ...record, status: 'closed', closedAt: new Date().toISOString() }].slice(-CLOSED_LIMIT)
