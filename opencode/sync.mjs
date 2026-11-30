@@ -17,10 +17,10 @@
 //     их ключам некуда лечь. Осознанно выбросить их — ключ `--prune`.
 //
 // Запуск:
-//   node plugins/tools/opencode-sync.mjs
-//   node plugins/tools/opencode-sync.mjs --config-dir C:\Users\me\.config\opencode
-//   node plugins/tools/opencode-sync.mjs --dry-run --json
-//   node plugins/tools/opencode-sync.mjs --watch --interval 300
+//   node opencode/sync.mjs
+//   node opencode/sync.mjs --config-dir C:\Users\me\.config\opencode
+//   node opencode/sync.mjs --dry-run --json
+//   node opencode/sync.mjs --watch --interval 300
 //
 // Адрес и токен берутся по старшинству: ключи (`--api-url`, `--token`), окружение
 // (`WORKFLOW_API_URL`, `WORKFLOW_REGISTRY_TOKEN`), блок `registry` из настроек DSH
@@ -34,7 +34,7 @@ import process from 'node:process'
 import http from 'node:http'
 import https from 'node:https'
 import crypto from 'node:crypto'
-import { registryModule } from './plugin-paths.mjs'
+import * as registry from '../plugins/registry.mjs'
 
 const DEFAULT_API_URL = 'http://127.0.0.1:8092/api/registry'
 const DEFAULT_INTERVAL_SECONDS = 5 * 60
@@ -107,7 +107,7 @@ function parseArgs(argv) {
 
 function printHelp() {
   console.log([
-    'node plugins/tools/opencode-sync.mjs [ключи]',
+    'node opencode/sync.mjs [ключи]',
     '',
     'Синхронизирует реестр проектов из веба в projects.json OpenCode.',
     '',
@@ -231,12 +231,23 @@ function wouldChange(file, document) {
   }
 }
 
+// `/api/registry` отдаёт ещё и `agents` — реестр агентов DSH с heartbeat
+// (`status.seen_at`), который меняется на каждом тике. Кешу OpenCode он не нужен:
+// проекты от него не зависят, а файл из-за него переписывался бы впустую.
+// Остальные локальные ключи (`default`, …) по-прежнему сохраняет overlay.
+function withoutVolatile(document) {
+  if (!document || typeof document !== 'object') return document
+  const copy = Object.assign({}, document)
+  delete copy.agents
+  return copy
+}
+
 /**
  * Один цикл: забрать документ, склеить с локальным кешем, записать при успехе.
  * Возвращает статус для печати. Никогда не бросает: любая причина отказа — это
  * `{ok: false, error, ...}` и нетронутый файл.
  */
-async function syncOnce(options, registry) {
+async function syncOnce(options) {
   const settings = resolveSettings(options)
   const result = {
     ok: false,
@@ -290,14 +301,14 @@ async function syncOnce(options, registry) {
   let local = null
   if (fs.existsSync(settings.file)) {
     try {
-      local = registry.readRegistryFile(settings.file).document
+      local = withoutVolatile(registry.readRegistryFile(settings.file).document)
     } catch (error) {
       result.error = 'локальный кеш не разобран, файл не переписан — ' + errorText(error)
       return result
     }
   }
 
-  const merged = registry.overlay(parsed.document, local)
+  const merged = registry.overlay(withoutVolatile(parsed.document), local)
   result.localKeys = merged.localKeys
   result.droppedProjects = merged.droppedProjects
   result.lost = merged.lost
@@ -355,7 +366,7 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function runWatch(options, registry) {
+async function runWatch(options) {
   let stopping = false
   const stop = () => { stopping = true }
   process.on('SIGINT', stop)
@@ -364,7 +375,7 @@ async function runWatch(options, registry) {
   const intervalMs = options.interval * 1000
   const stamp = () => '[' + new Date().toISOString() + '] '
   while (!stopping) {
-    const result = await syncOnce(options, registry)
+    const result = await syncOnce(options)
     printResult(result, options.json, options.json ? '' : stamp())
     if (stopping) break
     // Ждём короткими шагами, чтобы Ctrl+C не ждал весь интервал.
@@ -382,7 +393,7 @@ async function main() {
     options = parseArgs(process.argv.slice(2))
   } catch (error) {
     console.error('opencode: ' + errorText(error))
-    console.error('справка: node plugins/tools/opencode-sync.mjs --help')
+    console.error('справка: node opencode/sync.mjs --help')
     return 2
   }
   if (options.help) {
@@ -390,16 +401,8 @@ async function main() {
     return 0
   }
 
-  let registry
-  try {
-    registry = await registryModule()
-  } catch (error) {
-    console.error('opencode: не найден модуль реестра — ' + errorText(error))
-    return 1
-  }
-
-  if (options.watch) return runWatch(options, registry)
-  const result = await syncOnce(options, registry)
+  if (options.watch) return runWatch(options)
+  const result = await syncOnce(options)
   printResult(result, options.json)
   return result.ok ? 0 : 1
 }

@@ -1,14 +1,25 @@
 # Синхронизация проектов в OpenCode
 
-> Инструмент: `plugins/tools/opencode-sync.mjs`.
+> Инструмент: `opencode/sync.mjs`.
 > Приёмник: `projects.json` в каталоге конфигурации OpenCode
 > (по умолчанию `~/.config/opencode/projects.json`).
+
+Каталог `opencode/` — отдельно от DSH-плагина: `plugins/` остаётся бандлом DSH,
+а здесь только интеграция с OpenCode. Общий модуль формы реестра
+(`parseRegistry`, `overlay`, `writeRegistryFile`) берётся из `plugins/registry.mjs`,
+чтобы форма документа не расползалась на две копии.
+
+Состав:
+
+- `sync.mjs` — сам процесс синхронизации;
+- `sync.test.mjs` — набор проверок на поддельном HTTP-сервере;
+- `README.md` — этот файл.
 
 ## Зачем
 
 У отдела один источник правды по проектам — база веба (`GET /api/registry`,
 документ v2). DSH забирает его в свой кеш на тике диспетчера. Этот инструмент
-делает то же для OpenCode: тот же документ, та же склейка с локальными ключами,
+делает то же для OpenCode: те же проекты, та же склейка с локальными ключами,
 та же защита от потери. Отдельного списка проектов в OpenCode нет, поэтому
 `projects.json` — машиночитаемый кеш, который читают агенты, команды и скиллы.
 
@@ -16,19 +27,19 @@
 
 ```bash
 # один цикл: забрать из веба и записать кеш
-node plugins/tools/opencode-sync.mjs
+node opencode/sync.mjs
 
 # показать, что изменилось бы, ничего не записывая
-node plugins/tools/opencode-sync.mjs --dry-run
+node opencode/sync.mjs --dry-run
 
 # машинный вывод: одна строка JSON на цикл
-node plugins/tools/opencode-sync.mjs --json
+node opencode/sync.mjs --json
 
 # процесс: повторять каждые 5 минут (как тик DSH)
-node plugins/tools/opencode-sync.mjs --watch --interval 300
+node opencode/sync.mjs --watch --interval 300
 
 # другой каталог конфигурации OpenCode
-node plugins/tools/opencode-sync.mjs --config-dir D:\opencode-config
+node opencode/sync.mjs --config-dir D:\opencode-config
 ```
 
 Коды возврата: `0` — кеш в порядке (в том числе «изменений нет»), `1` — кеш не
@@ -52,6 +63,9 @@ node plugins/tools/opencode-sync.mjs --config-dir D:\opencode-config
 - Источник правды — веб. Документ из API накладывается поверх локального кеша:
   ключи, которых веб не отдаёт (`default`, `frontendPort`, `apiPort`, `areas`,
   `telegram.projects`, `voiceLang`, …), сохраняются.
+- Реестр агентов DSH (`agents`) в кеш не едет: его heartbeat (`status.seen_at`)
+  меняется на каждом тике, а проекты от него не зависят. В файле — версия,
+  проекты и локальные ключи.
 - Запись атомарная, только при изменении содержимого. Предыдущая версия
   остаётся в `projects.json.bak`.
 - Ошибка сети, `401`, `404`, битый JSON и документ не v2 файл не трогают:
@@ -73,13 +87,13 @@ macOS. Один цикл без `--watch` удобен для запуска п�
 
 ```powershell
 schtasks /Create /TN "OpenCode projects sync" /SC MINUTE /MO 5 `
-  /TR "node D:\Agents\OpenCode\Workflow\plugins\tools\opencode-sync.mjs"
+  /TR "node D:\Agents\OpenCode\Workflow\opencode\sync.mjs"
 ```
 
 ## Проверка
 
 ```bash
-node plugins/tools/tests/opencode-sync.test.mjs
+node opencode/sync.test.mjs
 ```
 
 Набор поднимает поддельный HTTP-сервер на loopback и проверяет удачный цикл,

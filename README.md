@@ -44,6 +44,11 @@ app/                            ПРОДУКТ: то, что делает отд
   frontend/                     React + Vite под nginx
   docker-compose.yml            поднимает всё одной командой
 
+opencode/                       ИНТЕГРАЦИЯ С OPENCODE: отдельно от пакета DSH
+  sync.mjs                      кеш реестра проектов в ~/.config/opencode/projects.json
+  sync.test.mjs                 проверки на поддельном HTTP-сервере
+  README.md                     запуск, правила записи, планировщик
+
 package.json                    манифест bundle-пакета: name/version, exports на
                                 модули плагинов и патч, files, dsh.bundle. Лежит в
                                 корне, потому что `dsh plugin add` читает его из

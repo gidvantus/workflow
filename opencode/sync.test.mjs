@@ -7,15 +7,15 @@
 // исчезнувший из веба проект по умолчанию блокирует запись, а `--prune` разрешает
 // её осознанно.
 //
-// Запуск: node plugins/tools/tests/opencode-sync.test.mjs
+// Запуск: node opencode/sync.test.mjs
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { spawn } from 'node:child_process'
-import * as pluginPaths from '../plugin-paths.mjs'
+import { fileURLToPath } from 'node:url'
 
-const tool = path.join(pluginPaths.REPO_ROOT, 'plugins', 'tools', 'opencode-sync.mjs')
+const tool = fileURLToPath(new URL('./sync.mjs', import.meta.url))
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-sync-test-'))
 const configDir = path.join(sandbox, 'opencode')
 fs.mkdirSync(configDir, { recursive: true })
@@ -26,7 +26,15 @@ const TOKEN = 'secret-registry-token'
 
 const webDocument = () => ({
   version: 2,
-  agents: [{ code: 'dsh', title: 'Диспетчер' }],
+  agents: [
+    {
+      code: 'dsh',
+      title: 'Диспетчер',
+      runtime: 'dsh',
+      enabled: true,
+      status: { state: 'busy', issue_number: 91, seen_at: '2026-11-30T13:00:00+00:00' },
+    },
+  ],
   projects: [
     {
       id: 'vahta',
@@ -170,13 +178,16 @@ check('порт остался локальным', [department().frontendPort, 
 check('areas остались локальными', department().areas, { backend: ['backend/'], frontend: ['frontend/'] })
 check('бот остался локальным', department().telegram, { token: 'bot-token', chatId: 1, projects: ['vahta'] })
 check('default остался локальным', readCache().default, 'vahta')
-check('agents из веба не потеряны', readCache().agents, [{ code: 'dsh', title: 'Диспетчер' }])
+check('agents (heartbeat) в кеш не едут', readCache().agents, undefined)
 check('ревизия — короткий отпечаток', /^[0-9a-f]{12}$/.test(result.json.revision), true)
 check('локальные ключи названы', result.json.localKeys.includes('vahta.departments[development].telegram'), true)
 check('токен в вывод не попал', result.stdout.includes(TOKEN), false)
 check('предыдущая версия осталась в .bak', fs.existsSync(projectsFile + '.bak'), true)
 
 console.log('\n=== тот же документ второй раз: файл не переписывается ===')
+// Heartbeat агента меняется на каждом тике — на содержимое кеша это влиять не
+// должно: иначе файл переписывался бы каждые несколько минут впустую.
+mode.body.agents[0].status.seen_at = '2026-11-30T13:30:00+00:00'
 const beforeSecond = fs.readFileSync(projectsFile, 'utf8')
 result = await run()
 check('код возврата 0', result.status, 0)
