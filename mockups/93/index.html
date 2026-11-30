@@ -1,0 +1,1590 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Макет #93 — раздел «API»: все ручки из /api/schema</title>
+<!--
+  Макет постановки #93. Статичный: без сборки, без JS, без внешних шрифтов и иконок.
+
+  Токены и компоненты взяты из app/frontend/src/index.css: палитра :root, .app, .sidebar,
+  .brand, .nav, .topbar, .crumbs, .content, .page-head, .btn, .card, .card__body,
+  .state__line, .state__hint, .state__error, .error, .footbar. Классы .api-* и .method-*
+  в продукте отсутствуют — их место в том же index.css, см. notes.md.
+
+  В документе нет ни одной придуманной ручки и ни одного выдуманного текста: пути,
+  summary, description и ответы взяты из app/backend/app/api/*.py (docstrings и responses).
+  Числа групп посчитаны по /api/schema после задачи: 42 ручки (41 сегодня + /api/schema).
+-->
+<style>
+:root {
+  --canvas: #e8e6e0;
+  --chrome: #fcfbf8;
+  --rail: #edebe4;
+  --band: #f2f0ea;
+  --shell: #f7f6f3;
+  --panel: #ffffff;
+  --line: #ece9e2;
+  --border: #e4e1d9;
+  --ink: #17170f;
+  --muted: #6f6d64;
+  --muted-rail: #6b6a61;
+  --muted-2: #9c9a90;
+  --dark: #1b1b16;
+  --dark-hover: #2e2e26;
+  --green: #4a7a52;
+  --danger: #a63d2e;
+  --danger-soft: #fbeeea;
+
+  /* Только для бейджей методов: три мягких тона под уже существующие --green и --danger. */
+  --read-soft: #eff3ee;
+  --read-line: #d6e1d7;
+  --delete-line: #efd8d2;
+
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--ink);
+  background-color: var(--canvas);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 1.75rem;
+  background-color: var(--canvas);
+}
+
+/* ---------- подпись к кадру (это часть макета, не продукт) ---------- */
+
+.shot { max-width: 80rem; margin: 0 auto; }
+.shot + .shot { margin-top: 2.5rem; }
+
+.shot__caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  margin: 0 0 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.shot__caption strong {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ---------- оболочка приложения ---------- */
+
+.app {
+  display: grid;
+  grid-template-columns: 15.5rem minmax(0, 1fr);
+  max-width: 80rem;
+  margin: 0 auto;
+  background-color: var(--chrome);
+  border: 1px solid var(--border);
+  border-radius: 1.125rem;
+  box-shadow: 0 30px 60px -48px rgba(23, 23, 15, 0.55);
+  overflow: hidden;
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+  padding: 1.25rem 1rem 1rem;
+  background-color: var(--rail);
+  border-right: 1px solid var(--border);
+}
+
+.brand { display: flex; align-items: center; gap: 0.625rem; padding: 0.25rem 0.375rem; }
+
+.brand__mark {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  color: var(--shell);
+  background-color: var(--dark);
+  border-radius: 0.5rem;
+}
+
+.brand__name { margin: 0; font-size: 0.875rem; font-weight: 600; line-height: 1.25; }
+.brand__sub { margin: 0; font-size: 0.75rem; color: var(--muted-rail); }
+
+.nav { display: flex; flex-direction: column; gap: 0.5rem; }
+
+.nav__label {
+  margin: 0;
+  padding: 0 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-rail);
+}
+
+.nav__item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.625rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--muted-rail);
+  text-decoration: none;
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+}
+
+.nav__item:hover { color: var(--ink); background-color: rgba(255, 255, 255, 0.65); }
+
+.nav__item[aria-current='page'] {
+  color: var(--ink);
+  background-color: var(--panel);
+  border-color: var(--border);
+}
+
+.nav__item svg { flex: none; }
+
+.nav__count {
+  margin-left: auto;
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--muted);
+  background-color: var(--band);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.main { display: flex; flex-direction: column; min-width: 0; }
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 0.875rem 1.5rem;
+  background-color: var(--chrome);
+  border-bottom: 1px solid var(--border);
+}
+
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.crumbs__sep { color: var(--muted-2); }
+.crumbs__current { color: var(--ink); font-weight: 500; }
+
+.content { display: flex; flex-direction: column; gap: 1.25rem; padding: 1.5rem; }
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.page-head__title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.page-head__sub { margin: 0.25rem 0 0; font-size: 0.875rem; line-height: 1.5; color: var(--muted); }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  padding: 0.4375rem 0.75rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--ink);
+  background-color: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  cursor: pointer;
+}
+
+.btn:hover { background-color: var(--shell); }
+
+.btn--dark {
+  padding: 0.5rem 0.9375rem;
+  color: var(--shell);
+  background-color: var(--dark);
+  border-color: var(--dark);
+}
+
+.btn--dark:hover { background-color: var(--dark-hover); border-color: var(--dark-hover); }
+
+.btn:focus-visible, .nav__item:focus-visible, .api-groups__item:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  background-color: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+  overflow: hidden;
+}
+
+.card__body { padding: 1.5rem 1.125rem; }
+
+.state__line { margin: 0; font-size: 0.875rem; }
+.state__hint { margin: 0.375rem 0 0; max-width: 68ch; font-size: 0.8125rem; line-height: 1.55; color: var(--muted); }
+
+.state__error { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem 1rem; }
+
+.error { margin: 0; font-size: 0.8125rem; line-height: 1.45; color: var(--danger); }
+
+.footbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  margin-top: auto;
+  padding: 0.875rem 1.5rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+}
+
+.footbar__note { margin: 0; }
+
+code {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.9em;
+}
+
+/* ---------- страница «API»: оглавление и текст ---------- */
+
+/* Мета шапки: сколько ручек и в каком документе — одна служебная строка, а не три метрики. */
+.api-meta {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.api-layout {
+  display: grid;
+  grid-template-columns: 13rem minmax(0, 1fr);
+  gap: 2.5rem;
+  align-items: start;
+}
+
+/* Навигация по группам — колонка оглавления, а не второй рейл: без фона, без рамки,
+   только линия выбранной группы. Она липкая, чтобы группа не уезжала при прокрутке
+   сорока двух записей. */
+.api-groups {
+  position: sticky;
+  top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.api-groups__label { margin: 0; padding: 0 0.5rem; font-size: 0.75rem; color: var(--muted); }
+
+.api-groups__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.0625rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.api-groups__item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.3125rem 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--muted);
+  text-decoration: none;
+  border-left: 2px solid transparent;
+  border-radius: 0 0.375rem 0.375rem 0;
+}
+
+.api-groups__item:hover { color: var(--ink); background-color: var(--shell); }
+
+.api-groups__item[aria-current='true'] {
+  color: var(--ink);
+  font-weight: 500;
+  background-color: var(--panel);
+  border-left-color: var(--ink);
+}
+
+.api-groups__count {
+  flex: none;
+  font-size: 0.6875rem;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.api-doc { display: flex; flex-direction: column; gap: 2.25rem; min-width: 0; }
+
+.api-group { display: flex; flex-direction: column; min-width: 0; }
+
+.api-group__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  padding-bottom: 0.625rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.api-group__title { margin: 0; font-size: 1rem; font-weight: 600; letter-spacing: -0.01em; line-height: 1.35; }
+
+.api-group__count { margin: 0; font-size: 0.75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* Запись ручки — раздел документа: горизонтальные линии вместо карточек, чтобы 42 записи
+   подряд не превратились в 42 плитки. */
+.api-entry { padding: 1.25rem 0 1.375rem; border-bottom: 1px solid var(--line); }
+.api-entry:last-child { border-bottom: 0; padding-bottom: 0; }
+
+.api-entry__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.625rem;
+}
+
+/* Бейдж метода: цвет говорит о действии, а не о глаголе HTTP. Читать — зелёный,
+   создать — тёмный (единственный залитый), изменить — рамка, удалить — красный. */
+.method {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 3.25rem;
+  padding: 0.125rem 0.375rem;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+  border: 1px solid transparent;
+  border-radius: 0.375rem;
+}
+
+.method--read { color: var(--green); background-color: var(--read-soft); border-color: var(--read-line); }
+.method--create { color: var(--shell); background-color: var(--dark); border-color: var(--dark); }
+.method--write { color: var(--ink); background-color: var(--panel); border-color: var(--border); }
+.method--delete { color: var(--danger); background-color: var(--danger-soft); border-color: var(--delete-line); }
+
+.api-entry__path {
+  margin: 0;
+  min-width: 0;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* Пометка токена — статус, а не кнопка: тихая пилюля у правого края строки пути. */
+.api-entry__token {
+  margin-left: auto;
+  padding: 0.0625rem 0.5rem;
+  font-size: 0.6875rem;
+  line-height: 1.5;
+  color: var(--muted-rail);
+  background-color: var(--band);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.api-entry__summary { margin: 0.5rem 0 0; font-size: 0.9375rem; font-weight: 500; line-height: 1.4; }
+
+.api-entry__desc { margin: 0.25rem 0 0; max-width: 68ch; font-size: 0.8125rem; line-height: 1.55; color: var(--muted); }
+
+.api-part { margin-top: 1rem; }
+
+/* Подпись части — обычным регистром: капс в продукте занят шапкой таблицы, и два капса
+   подряд («Поля тела» и «Поле / Тип / Обязательное») спорили бы друг с другом. */
+.api-part__title {
+  margin: 0 0 0.375rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.api-part__note { margin: 0 0 0.375rem; font-size: 0.75rem; line-height: 1.5; color: var(--muted); }
+
+/* Поля — всегда таблица: имя, тип, обязательность. Табличная шапка капсом — приём продукта. */
+.api-fields {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background-color: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.api-fields__head, .api-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9.5rem 7.5rem;
+  gap: 0.25rem 1rem;
+  align-items: baseline;
+  padding: 0.375rem 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  border-bottom: 1px solid var(--line);
+}
+
+.api-fields__head {
+  padding-top: 0.3125rem;
+  padding-bottom: 0.3125rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-rail);
+  background-color: var(--band);
+}
+
+.api-field:last-child { border-bottom: 0; }
+
+.api-field__name {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.75rem;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.api-field__type {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.75rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.api-field__req { font-size: 0.75rem; color: var(--muted); }
+.api-field--required .api-field__req { color: var(--ink); font-weight: 500; }
+
+/* Вложенность читается отступом, а не цветом: предел — шесть уровней и цикл. */
+.api-field--depth1 .api-field__name { padding-left: 0.875rem; }
+.api-field--depth2 .api-field__name { padding-left: 1.75rem; }
+.api-field--depth3 .api-field__name { padding-left: 2.625rem; }
+
+.api-fields--response .api-fields__head,
+.api-fields--response .api-field { grid-template-columns: minmax(0, 1fr) 12rem; }
+
+/* Шаблон и curl — блоки кода: тихая полоса --band, прокрутка вбок вместо переноса. */
+.api-code {
+  margin: 0;
+  padding: 0.625rem 0.75rem;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--ink);
+  background-color: var(--band);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  overflow-x: auto;
+}
+
+/* Ответы — строки по коду ответа, а не карточки: код стоит столбцом, описание и поля текут
+   рядом. Отсутствие схемы ответа подписано словами, пустой таблицы не бывает. */
+.api-responses {
+  margin: 0;
+  padding: 0 0.75rem;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.api-response {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr);
+  gap: 0.375rem 0.75rem;
+  padding: 0.625rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.api-response:first-child { border-top: 0; }
+
+.api-response__code {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.api-response__body { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
+
+/* Строка кода ответа: номер, описание и — если схемы в коде нет — тихая пометка справа.
+   Пометка не отдельной строкой, иначе в ручке с четырьмя ответами она повторяется
+   четыре раза и перевешивает сами ответы. */
+.api-response__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 0.75rem;
+}
+
+.api-response__desc { margin: 0; font-size: 0.8125rem; line-height: 1.5; color: var(--muted); }
+
+/* Растягивается только описание внутри строки кода; у ответа со схемой оно стоит обычным
+   блоком — иначе flex-basis в колонке задал бы ему высоту в 12 rem. */
+.api-response__head .api-response__desc { flex: 1 1 12rem; }
+
+.api-response__shape {
+  flex: none;
+  font-size: 0.6875rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.api-response__note { margin: 0; font-size: 0.75rem; line-height: 1.5; color: var(--muted); }
+
+/* ---------- состояния страницы ---------- */
+
+.api-state { display: flex; flex-direction: column; gap: 0.75rem; align-items: flex-start; }
+.api-state .state__line { font-weight: 500; }
+
+/* ---------- ≤ 1100 px: оглавление полосой над документом ---------- */
+
+@media (max-width: 1100px) {
+  .api-layout { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+
+  .api-groups {
+    position: static;
+    gap: 0.25rem;
+    overflow-x: auto;
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .api-groups__label { display: none; }
+
+  /* Полоса оглавления: список один, одной строкой своей натуральной ширины — прокрутка
+     вбок по нему, а не по обрезанному списку. */
+  .api-groups__list { flex: none; flex-direction: row; gap: 0.25rem; }
+
+  .api-groups__item {
+    flex: none;
+    white-space: nowrap;
+    border-left: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0.375rem 0.375rem 0 0;
+  }
+
+  .api-groups__item[aria-current='true'] { border-bottom-color: var(--ink); }
+}
+
+/* ---------- ≤ 900 px: меню приложения полосой (правило продукта) ---------- */
+
+@media (max-width: 900px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+
+  .sidebar {
+    flex-direction: row;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.75rem 1rem;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .nav { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .nav__item { white-space: nowrap; }
+  .nav__count { flex: none; }
+  .nav__label { display: none; }
+
+  .topbar { padding: 0.75rem 1rem; }
+  .content { padding: 1rem; }
+  .page-head__title { font-size: 1.375rem; }
+}
+
+/* ---------- ≤ 600 px: одна колонка, поля в столбик ---------- */
+
+@media (max-width: 600px) {
+  body { padding: 0.75rem; }
+  .app { border-radius: 0.875rem; }
+  .sidebar { flex-wrap: wrap; gap: 0.5rem 0.75rem; }
+  .brand__sub { display: none; }
+
+  .api-entry__token { margin-left: 0; }
+
+  .api-fields__head { display: none; }
+
+  .api-field {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.125rem 0.5rem;
+    padding: 0.4375rem 0.75rem;
+  }
+
+  .api-field__name { grid-column: 1; }
+  .api-field__type { grid-column: 2; text-align: right; }
+  .api-field__req { grid-column: 1 / -1; }
+
+  /* «—» в обязательности на телефоне не нужно: подпись «Обязательное» из шапки уже
+     скрыта, а пустая строка только добавила бы высоты. */
+  .api-field--optional .api-field__req { display: none; }
+
+  .api-field--depth1 .api-field__name { padding-left: 0.75rem; }
+  .api-field--depth2 .api-field__name { padding-left: 1.5rem; }
+
+  .api-fields--response .api-fields__head,
+  .api-fields--response .api-field { grid-template-columns: minmax(0, 1fr) auto; }
+
+  .api-response { grid-template-columns: minmax(0, 1fr); gap: 0.125rem; }
+  .api-response__code { font-size: 0.75rem; }
+
+  .card__body { padding: 1.25rem 1rem; }
+  .footbar { flex-direction: column; align-items: flex-start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}
+
+/* ---------- кадр 4: телефонная ширина 375 внутри широкой страницы ----------
+   В продукте это те же правила из @media (max-width: 600px) и (max-width: 900px).
+   Здесь они повторены под классом .phone, потому что ширина задаётся колонкой кадра,
+   а не окном: иначе телефонную раскладку нельзя показать в снимке за 1440. */
+.phone { width: 23.4375rem; max-width: 100%; }
+
+.phone .app { grid-template-columns: minmax(0, 1fr); }
+
+.phone .sidebar {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  padding: 0.75rem 1rem;
+  border-right: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.phone .nav { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.phone .nav__item { white-space: nowrap; }
+.phone .nav__label, .phone .brand__sub { display: none; }
+
+.phone .topbar, .phone .content { padding-left: 1rem; padding-right: 1rem; }
+.phone .page-head__title { font-size: 1.375rem; }
+
+.phone .api-layout { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+
+.phone .api-groups {
+  position: static;
+  flex-direction: row;
+  gap: 0.25rem;
+  overflow-x: auto;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.phone .api-groups__label { display: none; }
+.phone .api-groups__list { flex: none; flex-direction: row; gap: 0.25rem; }
+
+.phone .api-groups__item {
+  flex: none;
+  white-space: nowrap;
+  border-left: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0.375rem 0.375rem 0 0;
+}
+
+.phone .api-groups__item[aria-current='true'] { border-bottom-color: var(--ink); }
+
+.phone .api-entry__token { margin-left: 0; }
+.phone .api-fields__head { display: none; }
+
+.phone .api-field {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.125rem 0.5rem;
+  padding: 0.4375rem 0.75rem;
+}
+
+.phone .api-field__name { grid-column: 1; }
+.phone .api-field__type { grid-column: 2; text-align: right; }
+.phone .api-field__req { grid-column: 1 / -1; }
+.phone .api-field--optional .api-field__req { display: none; }
+.phone .api-field--depth1 .api-field__name { padding-left: 0.75rem; }
+
+.phone .api-fields--response .api-fields__head,
+.phone .api-fields--response .api-field { grid-template-columns: minmax(0, 1fr) auto; }
+
+.phone .api-response { grid-template-columns: minmax(0, 1fr); gap: 0.125rem; }
+.phone .card__body { padding: 1.25rem 1rem; }
+.phone .footbar { flex-direction: column; align-items: flex-start; }
+</style>
+</head>
+<body>
+
+<!-- ============================== КАДР 1 ============================== -->
+<section class="shot">
+  <p class="shot__caption">
+    <strong>Кадр 1. Группа «Проекты», 1440</strong>
+    Оглавление всех двенадцати групп слева, документ справа: GET с ответом-массивом, POST с полями
+    тела, шаблоном, curl и тремя ответами, DELETE без схемы ответа. Числа групп — по /api/schema.
+  </p>
+
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M2.5 5.5 8 2.5l5.5 3L8 8.5z" />
+            <path d="M2.5 8.5 8 11.5l5.5-3" />
+          </svg>
+        </span>
+        <span>
+          <p class="brand__name">Workflow</p>
+          <p class="brand__sub">Отдел разработки</p>
+        </span>
+      </div>
+
+      <nav class="nav" aria-label="Разделы">
+        <p class="nav__label">Разделы</p>
+        <a class="nav__item" href="#" data-testid="nav-projects">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h3l1.5 1.5h4A1.5 1.5 0 0 1 13.5 7v4.5A1.5 1.5 0 0 1 12 13H3.5A1.5 1.5 0 0 1 2 11.5z" />
+          </svg>
+          Проекты<span class="nav__count">6</span>
+        </a>
+        <a class="nav__item" href="#" data-testid="nav-roles">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M8 2.5a2.75 2.75 0 1 1 0 5.5 2.75 2.75 0 0 1 0-5.5z" />
+            <path d="M2.75 13.5c0-2.4 2.35-4 5.25-4s5.25 1.6 5.25 4" />
+          </svg>
+          Роли
+        </a>
+        <a class="nav__item" href="#" data-testid="nav-agents">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="11" height="8" rx="1.5" />
+            <path d="M5.5 6.5h5M5.5 9h3M8 2v1.5M8 11.5V13" />
+          </svg>
+          Агенты<span class="nav__count">2</span>
+        </a>
+        <a class="nav__item" href="#" aria-current="page" data-testid="nav-api">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M5.5 4.5 2.5 8l3 3.5M10.5 4.5l3 3.5-3 3.5M9 3.5l-2 9" />
+          </svg>
+          API
+        </a>
+      </nav>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <p class="crumbs">
+          Приложение
+          <span class="crumbs__sep" aria-hidden="true">/</span>
+          <span class="crumbs__current">API</span>
+        </p>
+      </header>
+
+      <main class="content" data-testid="api-docs">
+        <div class="page-head">
+          <div>
+            <h1 class="page-head__title">API</h1>
+            <p class="page-head__sub">Все ручки сервиса из <code>GET /api/schema</code>: состав, поля и шаблоны вызовов.</p>
+          </div>
+          <p class="api-meta">42 ручки · 12 групп · OpenAPI 3.1</p>
+        </div>
+
+        <div class="api-layout">
+          <nav class="api-groups" aria-label="Группы ручек">
+            <p class="api-groups__label">Группы</p>
+            <ul class="api-groups__list">
+              <li><a class="api-groups__item" href="#group-agents">Агенты<span class="api-groups__count">5</span></a></li>
+              <li><a class="api-groups__item" href="#group-kinds">Виды отделов<span class="api-groups__count">1</span></a></li>
+              <li><a class="api-groups__item" href="#group-usage">Журнал смен<span class="api-groups__count">4</span></a></li>
+              <li><a class="api-groups__item" href="#group-tasks">Задачи<span class="api-groups__count">2</span></a></li>
+              <li><a class="api-groups__item" href="#group-departments">Отделы<span class="api-groups__count">6</span></a></li>
+              <li><a class="api-groups__item" href="#group-presets">Пресеты для harness<span class="api-groups__count">3</span></a></li>
+              <li><a class="api-groups__item" href="#group-projects" aria-current="true">Проекты<span class="api-groups__count">4</span></a></li>
+              <li><a class="api-groups__item" href="#group-expenses">Расходы<span class="api-groups__count">4</span></a></li>
+              <li><a class="api-groups__item" href="#group-registry">Реестр проектов<span class="api-groups__count">3</span></a></li>
+              <li><a class="api-groups__item" href="#group-roles">Роли<span class="api-groups__count">6</span></a></li>
+              <li><a class="api-groups__item" href="#group-skills">Скиллы ролей<span class="api-groups__count">2</span></a></li>
+              <li><a class="api-groups__item" href="#group-other">Прочее<span class="api-groups__count">2</span></a></li>
+            </ul>
+          </nav>
+
+          <div class="api-doc">
+            <section class="api-group" id="group-projects" data-testid="api-docs-group-projects">
+              <div class="api-group__head">
+                <h2 class="api-group__title">Проекты</h2>
+                <p class="api-group__count">4 ручки</p>
+              </div>
+
+              <!-- GET /api/projects -->
+              <article class="api-entry" data-testid="api-docs-entry-get-api-projects">
+                <div class="api-entry__head">
+                  <span class="method method--read">GET</span>
+                  <code class="api-entry__path">/api/projects</code>
+                </div>
+                <p class="api-entry__summary">Список живых проектов</p>
+                <p class="api-entry__desc">Только живые строки, порядок — по <code>id</code> возрастанию.</p>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Вызов</h3>
+                  <pre class="api-code">curl -X GET http://localhost:8095/api/projects</pre>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Ответы</h3>
+                  <ul class="api-responses">
+                    <li class="api-response">
+                      <span class="api-response__code">200</span>
+                      <div class="api-response__body">
+                        <p class="api-response__desc">Successful Response</p>
+                        <ul class="api-fields api-fields--response">
+                          <li class="api-fields__head"><span class="api-field__name">Поле</span><span class="api-field__type">Тип</span></li>
+                          <li class="api-field api-field--depth1"><span class="api-field__name">[].id</span><span class="api-field__type">integer</span></li>
+                          <li class="api-field api-field--depth1"><span class="api-field__name">[].name</span><span class="api-field__type">string</span></li>
+                          <li class="api-field api-field--depth1"><span class="api-field__name">[].description</span><span class="api-field__type">string</span></li>
+                          <li class="api-field api-field--depth1"><span class="api-field__name">[].repo_url</span><span class="api-field__type">string</span></li>
+                          <li class="api-field api-field--depth1"><span class="api-field__name">[].code</span><span class="api-field__type">string | null</span></li>
+                          <li class="api-field api-field--depth1"><span class="api-field__name">[].price_input</span><span class="api-field__type">string</span></li>
+                          <li class="api-field api-field--depth1"><span class="api-field__name">[].price_output</span><span class="api-field__type">string</span></li>
+                          <li class="api-field api-field--depth1"><span class="api-field__name">[].price_cache_read</span><span class="api-field__type">string</span></li>
+                          <li class="api-field api-field--depth1"><span class="api-field__name">[].price_cache_write</span><span class="api-field__type">string</span></li>
+                          <li class="api-field api-field--depth1"><span class="api-field__name">[].created_at</span><span class="api-field__type">string (date-time)</span></li>
+                          <li class="api-field api-field--depth1"><span class="api-field__name">[].updated_at</span><span class="api-field__type">string (date-time)</span></li>
+                        </ul>
+                      </div>
+                    </li>
+                  </ul>
+                </div>
+              </article>
+
+              <!-- POST /api/projects -->
+              <article class="api-entry" data-testid="api-docs-entry-post-api-projects">
+                <div class="api-entry__head">
+                  <span class="method method--create">POST</span>
+                  <code class="api-entry__path">/api/projects</code>
+                </div>
+                <p class="api-entry__summary">Создание проекта</p>
+                <p class="api-entry__desc">
+                  201 с созданным проектом; 409 — имя или код заняты живым проектом. Создание публикует реестр:
+                  проект без отделов в документ не попадает, поэтому первая же ревизия появится, когда у него будет отдел.
+                </p>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Поля тела</h3>
+                  <ul class="api-fields">
+                    <li class="api-fields__head"><span class="api-field__name">Поле</span><span class="api-field__type">Тип</span><span class="api-field__req">Обязательное</span></li>
+                    <li class="api-field api-field--required"><span class="api-field__name">name</span><span class="api-field__type">string</span><span class="api-field__req">обязательное</span></li>
+                    <li class="api-field api-field--required"><span class="api-field__name">repo_url</span><span class="api-field__type">string</span><span class="api-field__req">обязательное</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">description</span><span class="api-field__type">string</span><span class="api-field__req">—</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">code</span><span class="api-field__type">string | null</span><span class="api-field__req">—</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">price_input</span><span class="api-field__type">string | null</span><span class="api-field__req">—</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">price_output</span><span class="api-field__type">string | null</span><span class="api-field__req">—</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">price_cache_read</span><span class="api-field__type">string | null</span><span class="api-field__req">—</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">price_cache_write</span><span class="api-field__type">string | null</span><span class="api-field__req">—</span></li>
+                  </ul>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Шаблон тела</h3>
+                  <p class="api-part__note">шаблон по схеме, а не пример данных</p>
+<pre class="api-code">{
+  "name": "string",
+  "repo_url": "string",
+  "description": "string",
+  "code": "string",
+  "price_input": "string",
+  "price_output": "string",
+  "price_cache_read": "string",
+  "price_cache_write": "string"
+}</pre>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Вызов</h3>
+<pre class="api-code">curl -X POST http://localhost:8095/api/projects \
+  -H "Content-Type: application/json" \
+  -d '{"name":"string","repo_url":"string","description":"string","code":"string","price_input":"string","price_output":"string","price_cache_read":"string","price_cache_write":"string"}'</pre>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Ответы</h3>
+                  <ul class="api-responses">
+                    <li class="api-response">
+                      <span class="api-response__code">201</span>
+                      <div class="api-response__body">
+                        <p class="api-response__desc">Created</p>
+                        <ul class="api-fields api-fields--response">
+                          <li class="api-fields__head"><span class="api-field__name">Поле</span><span class="api-field__type">Тип</span></li>
+                          <li class="api-field"><span class="api-field__name">id</span><span class="api-field__type">integer</span></li>
+                          <li class="api-field"><span class="api-field__name">name</span><span class="api-field__type">string</span></li>
+                          <li class="api-field"><span class="api-field__name">description</span><span class="api-field__type">string</span></li>
+                          <li class="api-field"><span class="api-field__name">repo_url</span><span class="api-field__type">string</span></li>
+                          <li class="api-field"><span class="api-field__name">code</span><span class="api-field__type">string | null</span></li>
+                          <li class="api-field"><span class="api-field__name">price_input</span><span class="api-field__type">string</span></li>
+                          <li class="api-field"><span class="api-field__name">price_output</span><span class="api-field__type">string</span></li>
+                          <li class="api-field"><span class="api-field__name">price_cache_read</span><span class="api-field__type">string</span></li>
+                          <li class="api-field"><span class="api-field__name">price_cache_write</span><span class="api-field__type">string</span></li>
+                          <li class="api-field"><span class="api-field__name">created_at</span><span class="api-field__type">string (date-time)</span></li>
+                          <li class="api-field"><span class="api-field__name">updated_at</span><span class="api-field__type">string (date-time)</span></li>
+                        </ul>
+                      </div>
+                    </li>
+                    <li class="api-response">
+                      <span class="api-response__code">409</span>
+                      <div class="api-response__body">
+                        <div class="api-response__head"><p class="api-response__desc">Имя занято: «Проект с таким названием уже есть»; код занят: «Код проекта уже занят»; номер ревизии: «Ревизию реестра не удалось записать: одновременная запись».</p><span class="api-response__shape">схема ответа в коде не объявлена</span></div>
+                      </div>
+                    </li>
+                    <li class="api-response">
+                      <span class="api-response__code">422</span>
+                      <div class="api-response__body">
+                        <div class="api-response__head"><p class="api-response__desc">Реестр не может выразить правку: текст отказа — у проверки формы реестра.</p><span class="api-response__shape">схема ответа в коде не объявлена</span></div>
+                      </div>
+                    </li>
+                  </ul>
+                </div>
+              </article>
+
+              <!-- DELETE /api/projects/{project_id} -->
+              <article class="api-entry" data-testid="api-docs-entry-delete-api-projects-project_id">
+                <div class="api-entry__head">
+                  <span class="method method--delete">DELETE</span>
+                  <code class="api-entry__path">/api/projects/{project_id}</code>
+                </div>
+                <p class="api-entry__summary">Мягкое удаление проекта</p>
+                <p class="api-entry__desc">
+                  204 без тела: строка остаётся в таблице с <code>deleted_at</code>, из списка исчезает. Физического
+                  удаления строк в приложении нет. Повторный DELETE — 404. Удаление публикует реестр: проекта не
+                  остаётся в документе, который заберёт диспетчер, а отделы удалённого проекта в документ не попадают
+                  и без отдельной чистки.
+                </p>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Параметры пути</h3>
+                  <ul class="api-fields">
+                    <li class="api-fields__head"><span class="api-field__name">Параметр</span><span class="api-field__type">Тип</span><span class="api-field__req">Обязательный</span></li>
+                    <li class="api-field api-field--required"><span class="api-field__name">project_id</span><span class="api-field__type">integer</span><span class="api-field__req">обязательный</span></li>
+                  </ul>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Вызов</h3>
+                  <pre class="api-code">curl -X DELETE http://localhost:8095/api/projects/{project_id}</pre>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Ответы</h3>
+                  <ul class="api-responses">
+                    <li class="api-response">
+                      <span class="api-response__code">204</span>
+                      <div class="api-response__body">
+                        <div class="api-response__head"><p class="api-response__desc">Successful Response</p><span class="api-response__shape">схема ответа в коде не объявлена</span></div>
+                      </div>
+                    </li>
+                    <li class="api-response">
+                      <span class="api-response__code">404</span>
+                      <div class="api-response__body">
+                        <div class="api-response__head"><p class="api-response__desc">Проекта нет: «Проект не найден».</p><span class="api-response__shape">схема ответа в коде не объявлена</span></div>
+                      </div>
+                    </li>
+                    <li class="api-response">
+                      <span class="api-response__code">409</span>
+                      <div class="api-response__body">
+                        <div class="api-response__head"><p class="api-response__desc">Номер ревизии: «Ревизию реестра не удалось записать: одновременная запись».</p><span class="api-response__shape">схема ответа в коде не объявлена</span></div>
+                      </div>
+                    </li>
+                    <li class="api-response">
+                      <span class="api-response__code">422</span>
+                      <div class="api-response__body">
+                        <div class="api-response__head"><p class="api-response__desc">Реестр не может выразить правку: текст отказа — у проверки формы реестра.</p><span class="api-response__shape">схема ответа в коде не объявлена</span></div>
+                      </div>
+                    </li>
+                  </ul>
+                </div>
+              </article>
+
+            </section>
+          </div>
+        </div>
+      </main>
+
+      <footer class="footbar">
+        <p class="footbar__note">© 2026 Workflow</p>
+      </footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== КАДР 2 ============================== -->
+<section class="shot">
+  <p class="shot__caption">
+    <strong>Кадр 2. Группы «Реестр проектов» и «Пресеты для harness», 1440</strong>
+    Машинные ручки: пометка токена справа от пути, заголовок <code>X-Registry-Token</code> в curl,
+    ответ без схемы у <code>dict[str, Any]</code> подписан словами. У PUT показан параметр пути и поля тела.
+  </p>
+
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M2.5 5.5 8 2.5l5.5 3L8 8.5z" />
+            <path d="M2.5 8.5 8 11.5l5.5-3" />
+          </svg>
+        </span>
+        <span>
+          <p class="brand__name">Workflow</p>
+          <p class="brand__sub">Отдел разработки</p>
+        </span>
+      </div>
+
+      <nav class="nav" aria-label="Разделы">
+        <p class="nav__label">Разделы</p>
+        <a class="nav__item" href="#" data-testid="nav-projects">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h3l1.5 1.5h4A1.5 1.5 0 0 1 13.5 7v4.5A1.5 1.5 0 0 1 12 13H3.5A1.5 1.5 0 0 1 2 11.5z" />
+          </svg>
+          Проекты<span class="nav__count">6</span>
+        </a>
+        <a class="nav__item" href="#" data-testid="nav-roles">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M8 2.5a2.75 2.75 0 1 1 0 5.5 2.75 2.75 0 0 1 0-5.5z" />
+            <path d="M2.75 13.5c0-2.4 2.35-4 5.25-4s5.25 1.6 5.25 4" />
+          </svg>
+          Роли
+        </a>
+        <a class="nav__item" href="#" data-testid="nav-agents">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="11" height="8" rx="1.5" />
+            <path d="M5.5 6.5h5M5.5 9h3M8 2v1.5M8 11.5V13" />
+          </svg>
+          Агенты<span class="nav__count">2</span>
+        </a>
+        <a class="nav__item" href="#" aria-current="page" data-testid="nav-api">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M5.5 4.5 2.5 8l3 3.5M10.5 4.5l3 3.5-3 3.5M9 3.5l-2 9" />
+          </svg>
+          API
+        </a>
+      </nav>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <p class="crumbs">
+          Приложение
+          <span class="crumbs__sep" aria-hidden="true">/</span>
+          <span class="crumbs__current">API</span>
+        </p>
+      </header>
+
+      <main class="content" data-testid="api-docs">
+        <div class="page-head">
+          <div>
+            <h1 class="page-head__title">API</h1>
+            <p class="page-head__sub">Все ручки сервиса из <code>GET /api/schema</code>: состав, поля и шаблоны вызовов.</p>
+          </div>
+          <p class="api-meta">42 ручки · 12 групп · OpenAPI 3.1</p>
+        </div>
+
+        <div class="api-layout">
+          <nav class="api-groups" aria-label="Группы ручек">
+            <p class="api-groups__label">Группы</p>
+            <ul class="api-groups__list">
+              <li><a class="api-groups__item" href="#group-agents">Агенты<span class="api-groups__count">5</span></a></li>
+              <li><a class="api-groups__item" href="#group-kinds">Виды отделов<span class="api-groups__count">1</span></a></li>
+              <li><a class="api-groups__item" href="#group-usage">Журнал смен<span class="api-groups__count">4</span></a></li>
+              <li><a class="api-groups__item" href="#group-tasks">Задачи<span class="api-groups__count">2</span></a></li>
+              <li><a class="api-groups__item" href="#group-departments">Отделы<span class="api-groups__count">6</span></a></li>
+              <li><a class="api-groups__item" href="#group-presets">Пресеты для harness<span class="api-groups__count">3</span></a></li>
+              <li><a class="api-groups__item" href="#group-projects">Проекты<span class="api-groups__count">4</span></a></li>
+              <li><a class="api-groups__item" href="#group-expenses">Расходы<span class="api-groups__count">4</span></a></li>
+              <li><a class="api-groups__item" href="#group-registry" aria-current="true">Реестр проектов<span class="api-groups__count">3</span></a></li>
+              <li><a class="api-groups__item" href="#group-roles">Роли<span class="api-groups__count">6</span></a></li>
+              <li><a class="api-groups__item" href="#group-skills">Скиллы ролей<span class="api-groups__count">2</span></a></li>
+              <li><a class="api-groups__item" href="#group-other">Прочее<span class="api-groups__count">2</span></a></li>
+            </ul>
+          </nav>
+
+          <div class="api-doc">
+            <section class="api-group" id="group-registry" data-testid="api-docs-group-registry">
+              <div class="api-group__head">
+                <h2 class="api-group__title">Реестр проектов</h2>
+                <p class="api-group__count">3 ручки</p>
+              </div>
+
+              <!-- GET /api/registry -->
+              <article class="api-entry" data-testid="api-docs-entry-get-api-registry">
+                <div class="api-entry__head">
+                  <span class="method method--read">GET</span>
+                  <code class="api-entry__path">/api/registry</code>
+                  <span class="api-entry__token" data-testid="api-docs-token-get-api-registry">Закрыта токеном <code>X-Registry-Token</code></span>
+                </div>
+                <p class="api-entry__summary">Последняя ревизия документа реестра</p>
+                <p class="api-entry__desc">
+                  Документ v2 последней ревизии с живым справочником агентов. Остальное возвращается ровно как
+                  сохранено; <code>agents</code> — единственный ключ, который подставляется из базы: heartbeat
+                  меняется между ревизиями, и держать его в истории ревизий значило бы писать строку на каждый ход
+                  диспетчера.
+                </p>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Вызов</h3>
+<pre class="api-code">curl -X GET http://localhost:8095/api/registry \
+  -H "X-Registry-Token: &lt;токен надстройки&gt;"</pre>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Ответы</h3>
+                  <ul class="api-responses">
+                    <li class="api-response">
+                      <span class="api-response__code">200</span>
+                      <div class="api-response__body">
+                        <div class="api-response__head"><p class="api-response__desc">Successful Response</p><span class="api-response__shape">схема ответа в коде не объявлена</span></div>
+                        <p class="api-response__note">Ручка отдаёт документ v2 как есть — его форма живёт в <code>plugins/registry.mjs</code>.</p>
+                      </div>
+                    </li>
+                    <li class="api-response">
+                      <span class="api-response__code">401</span>
+                      <div class="api-response__body">
+                        <div class="api-response__head"><p class="api-response__desc">Нет токена: «Токен реестра не принят».</p><span class="api-response__shape">схема ответа в коде не объявлена</span></div>
+                      </div>
+                    </li>
+                    <li class="api-response">
+                      <span class="api-response__code">404</span>
+                      <div class="api-response__body">
+                        <div class="api-response__head"><p class="api-response__desc">Таблица пуста: «Реестр ещё не собран».</p><span class="api-response__shape">схема ответа в коде не объявлена</span></div>
+                      </div>
+                    </li>
+                  </ul>
+                </div>
+              </article>
+            </section>
+
+            <section class="api-group" id="group-presets" data-testid="api-docs-group-presets">
+              <div class="api-group__head">
+                <h2 class="api-group__title">Пресеты для harness</h2>
+                <p class="api-group__count">3 ручки</p>
+              </div>
+
+              <!-- PUT /api/presets/{code} -->
+              <article class="api-entry" data-testid="api-docs-entry-put-api-presets-code">
+                <div class="api-entry__head">
+                  <span class="method method--write">PUT</span>
+                  <code class="api-entry__path">/api/presets/{code}</code>
+                  <span class="api-entry__token" data-testid="api-docs-token-put-api-presets-code">Закрыта токеном <code>X-Registry-Token</code></span>
+                </div>
+                <p class="api-entry__summary">Сохранить документ роли</p>
+                <p class="api-entry__desc">
+                  Сохранить документ: без изменений — <code>changed: false</code> и ни одной записи. Ревизия ответа —
+                  ревизия результата, то есть документа после применения. На повторной заливке того же документа она
+                  совпадает с текущей, <code>changed</code> равен <code>false</code>, и <code>updated_at</code> не
+                  двигается: harness по этому признаку не переписывает файлы.
+                </p>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Параметры пути</h3>
+                  <ul class="api-fields">
+                    <li class="api-fields__head"><span class="api-field__name">Параметр</span><span class="api-field__type">Тип</span><span class="api-field__req">Обязательный</span></li>
+                    <li class="api-field api-field--required"><span class="api-field__name">code</span><span class="api-field__type">string</span><span class="api-field__req">обязательный</span></li>
+                  </ul>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Поля тела</h3>
+                  <ul class="api-fields">
+                    <li class="api-fields__head"><span class="api-field__name">Поле</span><span class="api-field__type">Тип</span><span class="api-field__req">Обязательное</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">code</span><span class="api-field__type">string | null</span><span class="api-field__req">—</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">title</span><span class="api-field__type">any</span><span class="api-field__req">—</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">description</span><span class="api-field__type">any</span><span class="api-field__req">—</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">skills</span><span class="api-field__type">any</span><span class="api-field__req">—</span></li>
+                  </ul>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Шаблон тела</h3>
+                  <p class="api-part__note">шаблон по схеме, а не пример данных</p>
+<pre class="api-code">{
+  "code": "string",
+  "title": null,
+  "description": null,
+  "skills": null
+}</pre>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Вызов</h3>
+<pre class="api-code">curl -X PUT http://localhost:8095/api/presets/{code} \
+  -H "Content-Type: application/json" \
+  -H "X-Registry-Token: &lt;токен надстройки&gt;" \
+  -d '{"code":"string","title":null,"description":null,"skills":null}'</pre>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Ответы</h3>
+                  <ul class="api-responses">
+                    <li class="api-response">
+                      <span class="api-response__code">200</span>
+                      <div class="api-response__body">
+                        <p class="api-response__desc">Successful Response</p>
+                        <ul class="api-fields api-fields--response">
+                          <li class="api-fields__head"><span class="api-field__name">Поле</span><span class="api-field__type">Тип</span></li>
+                          <li class="api-field"><span class="api-field__name">role</span><span class="api-field__type">string</span></li>
+                          <li class="api-field"><span class="api-field__name">revision</span><span class="api-field__type">string</span></li>
+                          <li class="api-field"><span class="api-field__name">changed</span><span class="api-field__type">boolean</span></li>
+                        </ul>
+                      </div>
+                    </li>
+                    <li class="api-response">
+                      <span class="api-response__code">401</span>
+                      <div class="api-response__body">
+                        <div class="api-response__head"><p class="api-response__desc">Нет токена надстройки: «Токен реестра не принят».</p><span class="api-response__shape">схема ответа в коде не объявлена</span></div>
+                      </div>
+                    </li>
+                  </ul>
+                </div>
+              </article>
+            </section>
+          </div>
+        </div>
+      </main>
+
+      <footer class="footbar">
+        <p class="footbar__note">© 2026 Workflow</p>
+      </footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== КАДР 3 ============================== -->
+<section class="shot">
+  <p class="shot__caption">
+    <strong>Кадр 3. Состояния, 1440</strong>
+    Загрузка, ошибка (текст <code>ApiError</code> как есть и кнопка «Обновить»), пустой документ.
+    Оглавление и ручки в этих состояниях не рисуются — экран говорит, что происходит, и что делать.
+  </p>
+
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M2.5 5.5 8 2.5l5.5 3L8 8.5z" />
+            <path d="M2.5 8.5 8 11.5l5.5-3" />
+          </svg>
+        </span>
+        <span>
+          <p class="brand__name">Workflow</p>
+          <p class="brand__sub">Отдел разработки</p>
+        </span>
+      </div>
+
+      <nav class="nav" aria-label="Разделы">
+        <p class="nav__label">Разделы</p>
+        <a class="nav__item" href="#" data-testid="nav-projects">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h3l1.5 1.5h4A1.5 1.5 0 0 1 13.5 7v4.5A1.5 1.5 0 0 1 12 13H3.5A1.5 1.5 0 0 1 2 11.5z" />
+          </svg>
+          Проекты<span class="nav__count">6</span>
+        </a>
+        <a class="nav__item" href="#" data-testid="nav-roles">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M8 2.5a2.75 2.75 0 1 1 0 5.5 2.75 2.75 0 0 1 0-5.5z" />
+            <path d="M2.75 13.5c0-2.4 2.35-4 5.25-4s5.25 1.6 5.25 4" />
+          </svg>
+          Роли
+        </a>
+        <a class="nav__item" href="#" data-testid="nav-agents">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="11" height="8" rx="1.5" />
+            <path d="M5.5 6.5h5M5.5 9h3M8 2v1.5M8 11.5V13" />
+          </svg>
+          Агенты<span class="nav__count">2</span>
+        </a>
+        <a class="nav__item" href="#" aria-current="page" data-testid="nav-api">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M5.5 4.5 2.5 8l3 3.5M10.5 4.5l3 3.5-3 3.5M9 3.5l-2 9" />
+          </svg>
+          API
+        </a>
+      </nav>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <p class="crumbs">
+          Приложение
+          <span class="crumbs__sep" aria-hidden="true">/</span>
+          <span class="crumbs__current">API</span>
+        </p>
+      </header>
+
+      <main class="content">
+        <div class="page-head">
+          <div>
+            <h1 class="page-head__title">API</h1>
+            <p class="page-head__sub">Все ручки сервиса из <code>GET /api/schema</code>: состав, поля и шаблоны вызовов.</p>
+          </div>
+        </div>
+
+        <div class="test-states">
+          <div class="test-state">
+            <p class="test-state__caption">Загрузка</p>
+            <div class="card">
+              <div class="card__body api-state" data-testid="api-docs-loading">
+                <p class="state__line">Загружаем ручки…</p>
+                <p class="state__hint">Документ приходит целиком — с группами, полями и ответами.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="test-state">
+            <p class="test-state__caption">Ошибка</p>
+            <div class="card">
+              <div class="card__body api-state">
+                <div class="state__error" data-testid="api-docs-error">
+                  <p class="error">Сервер не отвечает</p>
+                  <button class="btn btn--dark" type="button" data-testid="api-docs-refresh">Обновить</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="test-state">
+            <p class="test-state__caption">Документ без ручек</p>
+            <div class="card">
+              <div class="card__body api-state">
+                <p class="state__line">Схема пуста</p>
+                <p class="state__hint">Сервис не объявил ни одной ручки. Схема собирается при старте api — обновите страницу после перезапуска.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <footer class="footbar">
+        <p class="footbar__note">© 2026 Workflow</p>
+      </footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== КАДР 4 ============================== -->
+<section class="shot">
+  <p class="shot__caption">
+    <strong>Кадр 4. Телефон, 375</strong>
+    Оглавление — полоса с прокруткой вбок, документ в одну колонку: путь переносится, поля идут
+    в две строки, блоки кода прокручиваются вбок, пометка токена переезжает под путь.
+  </p>
+
+  <div class="phone">
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M2.5 5.5 8 2.5l5.5 3L8 8.5z" />
+            <path d="M2.5 8.5 8 11.5l5.5-3" />
+          </svg>
+        </span>
+        <span>
+          <p class="brand__name">Workflow</p>
+          <p class="brand__sub">Отдел разработки</p>
+        </span>
+      </div>
+
+      <nav class="nav" aria-label="Разделы">
+        <p class="nav__label">Разделы</p>
+        <a class="nav__item" href="#" data-testid="nav-projects">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h3l1.5 1.5h4A1.5 1.5 0 0 1 13.5 7v4.5A1.5 1.5 0 0 1 12 13H3.5A1.5 1.5 0 0 1 2 11.5z" />
+          </svg>
+          Проекты<span class="nav__count">6</span>
+        </a>
+        <a class="nav__item" href="#" data-testid="nav-roles">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M8 2.5a2.75 2.75 0 1 1 0 5.5 2.75 2.75 0 0 1 0-5.5z" />
+            <path d="M2.75 13.5c0-2.4 2.35-4 5.25-4s5.25 1.6 5.25 4" />
+          </svg>
+          Роли
+        </a>
+        <a class="nav__item" href="#" data-testid="nav-agents">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="11" height="8" rx="1.5" />
+            <path d="M5.5 6.5h5M5.5 9h3M8 2v1.5M8 11.5V13" />
+          </svg>
+          Агенты<span class="nav__count">2</span>
+        </a>
+        <a class="nav__item" href="#" aria-current="page" data-testid="nav-api">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M5.5 4.5 2.5 8l3 3.5M10.5 4.5l3 3.5-3 3.5M9 3.5l-2 9" />
+          </svg>
+          API
+        </a>
+      </nav>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <p class="crumbs">
+          Приложение
+          <span class="crumbs__sep" aria-hidden="true">/</span>
+          <span class="crumbs__current">API</span>
+        </p>
+      </header>
+
+      <main class="content" data-testid="api-docs">
+        <div class="page-head">
+          <div>
+            <h1 class="page-head__title">API</h1>
+            <p class="page-head__sub">Все ручки сервиса из <code>GET /api/schema</code>: состав, поля и шаблоны вызовов.</p>
+          </div>
+          <p class="api-meta">42 ручки · 12 групп</p>
+        </div>
+
+        <div class="api-layout">
+          <nav class="api-groups" aria-label="Группы ручек">
+            <p class="api-groups__label">Группы</p>
+            <ul class="api-groups__list">
+              <li><a class="api-groups__item" href="#group-agents">Агенты<span class="api-groups__count">5</span></a></li>
+              <li><a class="api-groups__item" href="#group-kinds">Виды отделов<span class="api-groups__count">1</span></a></li>
+              <li><a class="api-groups__item" href="#group-usage">Журнал смен<span class="api-groups__count">4</span></a></li>
+              <li><a class="api-groups__item" href="#group-tasks">Задачи<span class="api-groups__count">2</span></a></li>
+              <li><a class="api-groups__item" href="#group-departments">Отделы<span class="api-groups__count">6</span></a></li>
+              <li><a class="api-groups__item" href="#group-presets">Пресеты для harness<span class="api-groups__count">3</span></a></li>
+              <li><a class="api-groups__item" href="#group-projects" aria-current="true">Проекты<span class="api-groups__count">4</span></a></li>
+              <li><a class="api-groups__item" href="#group-expenses">Расходы<span class="api-groups__count">4</span></a></li>
+              <li><a class="api-groups__item" href="#group-registry">Реестр проектов<span class="api-groups__count">3</span></a></li>
+              <li><a class="api-groups__item" href="#group-roles">Роли<span class="api-groups__count">6</span></a></li>
+              <li><a class="api-groups__item" href="#group-skills">Скиллы ролей<span class="api-groups__count">2</span></a></li>
+              <li><a class="api-groups__item" href="#group-other">Прочее<span class="api-groups__count">2</span></a></li>
+            </ul>
+          </nav>
+
+          <div class="api-doc">
+            <section class="api-group" id="group-projects" data-testid="api-docs-group-projects">
+              <div class="api-group__head">
+                <h2 class="api-group__title">Проекты</h2>
+                <p class="api-group__count">4 ручки</p>
+              </div>
+
+              <article class="api-entry" data-testid="api-docs-entry-post-api-projects">
+                <div class="api-entry__head">
+                  <span class="method method--create">POST</span>
+                  <code class="api-entry__path">/api/projects</code>
+                </div>
+                <p class="api-entry__summary">Создание проекта</p>
+                <p class="api-entry__desc">
+                  201 с созданным проектом; 409 — имя или код заняты живым проектом.
+                </p>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Поля тела</h3>
+                  <ul class="api-fields">
+                    <li class="api-fields__head"><span class="api-field__name">Поле</span><span class="api-field__type">Тип</span><span class="api-field__req">Обязательное</span></li>
+                    <li class="api-field api-field--required"><span class="api-field__name">name</span><span class="api-field__type">string</span><span class="api-field__req">обязательное</span></li>
+                    <li class="api-field api-field--required"><span class="api-field__name">repo_url</span><span class="api-field__type">string</span><span class="api-field__req">обязательное</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">description</span><span class="api-field__type">string</span><span class="api-field__req">—</span></li>
+                    <li class="api-field api-field--optional"><span class="api-field__name">code</span><span class="api-field__type">string | null</span><span class="api-field__req">—</span></li>
+                  </ul>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Шаблон тела</h3>
+                  <p class="api-part__note">шаблон по схеме, а не пример данных</p>
+<pre class="api-code">{
+  "name": "string",
+  "repo_url": "string",
+  "description": "string",
+  "code": "string"
+}</pre>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Вызов</h3>
+<pre class="api-code">curl -X POST http://localhost:8095/api/projects \
+  -H "Content-Type: application/json" \
+  -d '{"name":"string","repo_url":"string"}'</pre>
+                </div>
+
+                <div class="api-part">
+                  <h3 class="api-part__title">Ответы</h3>
+                  <ul class="api-responses">
+                    <li class="api-response">
+                      <span class="api-response__code">201</span>
+                      <div class="api-response__body">
+                        <p class="api-response__desc">Created</p>
+                        <ul class="api-fields api-fields--response">
+                          <li class="api-fields__head"><span class="api-field__name">Поле</span><span class="api-field__type">Тип</span></li>
+                          <li class="api-field"><span class="api-field__name">id</span><span class="api-field__type">integer</span></li>
+                          <li class="api-field"><span class="api-field__name">name</span><span class="api-field__type">string</span></li>
+                          <li class="api-field"><span class="api-field__name">repo_url</span><span class="api-field__type">string</span></li>
+                          <li class="api-field"><span class="api-field__name">code</span><span class="api-field__type">string | null</span></li>
+                          <li class="api-field"><span class="api-field__name">created_at</span><span class="api-field__type">string (date-time)</span></li>
+                        </ul>
+                      </div>
+                    </li>
+                    <li class="api-response">
+                      <span class="api-response__code">409</span>
+                      <div class="api-response__body">
+                        <div class="api-response__head"><p class="api-response__desc">Имя занято: «Проект с таким названием уже есть»; код занят: «Код проекта уже занят».</p><span class="api-response__shape">схема ответа в коде не объявлена</span></div>
+                      </div>
+                    </li>
+                  </ul>
+                </div>
+              </article>
+            </section>
+          </div>
+        </div>
+      </main>
+
+      <footer class="footbar">
+        <p class="footbar__note">© 2026 Workflow</p>
+      </footer>
+    </div>
+  </div>
+  </div>
+</section>
+
+<style>
+/* Подписи к состояниям внутри кадра 3 — часть макета, а не продукт. */
+.test-states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+.test-state__caption { margin: 0 0 0.375rem; font-size: 0.75rem; color: var(--muted); }
+@media (max-width: 900px) { .test-states { grid-template-columns: minmax(0, 1fr); } }
+</style>
+
+</body>
+</html>
