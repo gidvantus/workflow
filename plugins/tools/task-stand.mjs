@@ -33,6 +33,10 @@ export const EXIT = Object.freeze({ ok: 0, args: 2, lock: 3, worktree: 4, docker
 export const SLOT_MIN = 1
 export const SLOT_MAX = 70
 export const LOCK_STALE_MS = 120 * 1000
+// Сколько второй `up` ждёт освобождения реестра, прежде чем отдать код 3.
+// Две сессии двух задач стартуют одновременно — это штатный случай, а не сбой.
+export const LOCK_WAIT_MS = 60 * 1000
+export const LOCK_RETRY_MS = 250
 export const CLOSED_LIMIT = 200
 export const DEFAULT_AGENT_IMAGE = 'opencode/agent:2.4.1'
 
@@ -172,13 +176,18 @@ export function writeRegistry(root, registry) {
 }
 
 /**
- * Захват блокировки реестра. `null` — занято другой задачей (код 3). Файл лок
- * старше 120 с считается брошенным (процесс упал) и перехватывается с записью в
- * stdout: иначе одна упавшая задача заблокировала бы лаунчер навсегда.
+ * Захват блокировки реестра. Файл лок старше 120 с считается брошенным (процесс
+ * упал) и перехватывается с записью в stdout: иначе одна упавшая задача
+ * заблокировала бы лаунчер навсегда. Живой лок не отдаётся сразу: второй `up`
+ * ждёт освобождения до `LOCK_WAIT_MS` (параллельный старт двух задач — штатный
+ * случай), и только исчерпав ожидание возвращает `null` (код 3).
  */
-export function acquireLock(root, options = {}) {
+export async function acquireLock(root, options = {}) {
   const now = options.now || Date.now
   const log = options.log || (() => {})
+  const waitMs = options.waitMs === undefined ? LOCK_WAIT_MS : options.waitMs
+  const retryMs = options.retryMs === undefined ? LOCK_RETRY_MS : options.retryMs
+  const sleep = options.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
   const file = lockFile(root)
   const token = String(process.pid) + '-' + Math.random().toString(36).slice(2)
   // Снимаем только свой лок: если лок уже перехватили (брошенный по возрасту),
@@ -191,11 +200,14 @@ export function acquireLock(root, options = {}) {
     }
   }
   fs.mkdirSync(tasksDir(root), { recursive: true })
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  const deadline = now() + waitMs
+  let waited = false
+  for (;;) {
     try {
       const fd = fs.openSync(file, 'wx')
       fs.writeSync(fd, token)
       fs.closeSync(fd)
+      if (waited) log('реестр: лок освободился — продолжаю')
       return { file, token, release }
     } catch (error) {
       if (error.code !== 'EEXIST') throw error
@@ -203,6 +215,7 @@ export function acquireLock(root, options = {}) {
       try {
         stat = fs.statSync(file)
       } catch {
+        // лок сняли между попытками — забираем сразу
         continue
       }
       const age = now() - stat.mtimeMs
@@ -215,10 +228,14 @@ export function acquireLock(root, options = {}) {
         }
         continue
       }
-      return null
+      if (now() >= deadline) return null
+      if (!waited) {
+        log('реестр: лок занят другой задачей — жду до ' + Math.round(waitMs / 1000) + ' с')
+        waited = true
+      }
+      await sleep(retryMs)
     }
   }
-  return null
 }
 
 // ── worktree ──────────────────────────────────────────────────────────────
@@ -338,7 +355,10 @@ export function resolveWorktree(options) {
   if (branchExists(runner, root, 'refs/heads/' + branch)) {
     add = runner.command('git', ['-C', root, 'worktree', 'add', target, branch])
   } else if (branchExists(runner, root, 'refs/remotes/origin/' + branch)) {
-    add = runner.command('git', ['-C', root, 'worktree', 'add', target, 'origin/' + branch])
+    // Имя без `origin/`: git сам заведёт локальную ветку от следящей. С
+    // `origin/<ветка>` worktree встал бы в detached HEAD, и работа задачи шла бы
+    // мимо ветки: коммиты и push не попадали бы в `feature/<N>-*`.
+    add = runner.command('git', ['-C', root, 'worktree', 'add', target, branch])
   } else {
     add = runner.command('git', ['-C', root, 'worktree', 'add', '-b', branch, target, 'origin/' + base])
   }
@@ -633,7 +653,7 @@ async function runUp(options) {
   const issue = requireIssue(parsed)
   let lock = null
   if (!dryRun) {
-    lock = acquireLock(root, { now: deps.now, log })
+    lock = await acquireLock(root, { now: deps.now, log, waitMs: deps.lockWaitMs, retryMs: deps.lockRetryMs, sleep: deps.sleep })
     if (!lock) throw new StandError('реестр .tasks/registry.lock занят другой задачей', EXIT.lock)
   }
   try {
@@ -811,12 +831,12 @@ function purgeWorktreeFiles(runner, options) {
   else fs.rmSync(taskDir, { recursive: true, force: true })
 }
 
-function runDown(options) {
+async function runDown(options) {
   const { root, parsed, deps, log, dryRun } = options
   const issue = requireIssue(parsed)
   let lock = null
   if (!dryRun) {
-    lock = acquireLock(root, { now: deps.now, log })
+    lock = await acquireLock(root, { now: deps.now, log, waitMs: deps.lockWaitMs, retryMs: deps.lockRetryMs, sleep: deps.sleep })
     if (!lock) throw new StandError('реестр .tasks/registry.lock занят другой задачей', EXIT.lock)
   }
   try {
@@ -914,11 +934,11 @@ function runDown(options) {
   }
 }
 
-function runGc(options) {
+async function runGc(options) {
   const { root, parsed, deps, log, dryRun } = options
   let lock = null
   if (!dryRun) {
-    lock = acquireLock(root, { now: deps.now, log })
+    lock = await acquireLock(root, { now: deps.now, log, waitMs: deps.lockWaitMs, retryMs: deps.lockRetryMs, sleep: deps.sleep })
     if (!lock) throw new StandError('реестр .tasks/registry.lock занят другой задачей', EXIT.lock)
   }
   try {
@@ -966,11 +986,11 @@ export async function main(argv, deps = {}) {
       case 'up':
         return await runUp(common)
       case 'down':
-        return runDown(common)
+        return await runDown(common)
       case 'list':
         return runList({ root, json: parsed.json, log: cache.log })
       case 'gc':
-        return runGc(common)
+        return await runGc(common)
       default:
         throw argError(parsed.command === null ? 'не названа команда: up, down, list или gc' : 'неизвестная команда: ' + parsed.command)
     }

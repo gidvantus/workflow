@@ -99,17 +99,37 @@ check('порты: слот 70', mod.slotPorts(70), { frontendPort: 8990, apiPor
   check('реестр: прочитан', mod.readRegistry(root).tasks[0].issue, 1)
   check('реестр: атомарная запись без .tmp', fs.readdirSync(mod.tasksDir(root)).filter((file) => file.includes('.tmp-')), [])
 
-  const lock = mod.acquireLock(root, { now: Date.now, log: () => {} })
+  const lock = await mod.acquireLock(root, { now: Date.now, log: () => {} })
   check('лок: взят', Boolean(lock), true)
-  check('лок: второй не взят', mod.acquireLock(root, { now: Date.now, log: () => {} }), null)
+  check('лок: второй не взят после ожидания', await mod.acquireLock(root, { now: Date.now, log: () => {}, waitMs: 0 }), null)
   lock.release()
   check('лок: снят', fs.existsSync(mod.lockFile(root)), false)
+
+  // Параллельный старт двух задач: живой лок не отдаётся сразу, а ждёт
+  // освобождения — иначе второй `up` падал бы с кодом 3 на ровном месте.
+  fs.writeFileSync(mod.lockFile(root), 'held-by-another-task')
+  let releasedByHolder = false
+  const waitLogs = []
+  const waitedLock = await mod.acquireLock(root, {
+    now: Date.now,
+    log: (line) => waitLogs.push(line),
+    waitMs: 5000,
+    retryMs: 1,
+    sleep: async () => {
+      if (releasedByHolder) return
+      releasedByHolder = true
+      fs.rmSync(mod.lockFile(root), { force: true })
+    },
+  })
+  check('лок: дождался освобождения', Boolean(waitedLock), true)
+  check('лок: ожидание записано в stdout', waitLogs.some((line) => line.includes('жду')), true)
+  if (waitedLock) waitedLock.release()
 
   fs.writeFileSync(mod.lockFile(root), '1')
   const old = new Date(Date.now() - mod.LOCK_STALE_MS - 10000)
   fs.utimesSync(mod.lockFile(root), old, old)
   const logs = []
-  const relock = mod.acquireLock(root, { now: Date.now, log: (line) => logs.push(line) })
+  const relock = await mod.acquireLock(root, { now: Date.now, log: (line) => logs.push(line) })
   check('лок: брошенный старше 120 с перехвачен', Boolean(relock), true)
   check('лок: перехват записан в stdout', logs.length > 0, true)
   relock.release()
@@ -139,6 +159,22 @@ check('порты: слот 70', mod.slotPorts(70), { frontendPort: 8990, apiPor
   })
   mod.resolveWorktree({ root, issue: 8, slug: 'task', base: 'main', registry: { tasks: [] }, runner: fresh })
   check('worktree: ветки нет — -b от origin/main', fresh.calls.some((call) => call.args.includes('-b') && call.args.includes('origin/main')), true)
+
+  // Ветка есть только в origin: worktree обязан встать на локальную ветку, а не
+  // в detached HEAD (`worktree add <путь> origin/feature/...`), иначе коммиты
+  // задачи и push идут мимо `feature/<N>-*`.
+  const remoteOnly = scriptedRunner((cmd, args) => {
+    const line = cmd + ' ' + args.join(' ')
+    if (line.includes('worktree list')) return { status: 0, stdout: '', stderr: '' }
+    if (line.includes('rev-parse') && line.includes('refs/remotes/origin/feature/14-task')) return { status: 0, stdout: 'h', stderr: '' }
+    if (line.includes('rev-parse')) return { status: 1, stdout: '', stderr: '' }
+    return { status: 0, stdout: '', stderr: '' }
+  })
+  mod.resolveWorktree({ root, issue: 14, slug: 'task', base: 'main', registry: { tasks: [] }, runner: remoteOnly })
+  const remoteAdd = remoteOnly.calls.find((call) => call.args.includes('worktree') && call.args.includes('add'))
+  check('worktree: ветка только в origin — add без -b', Boolean(remoteAdd) && !remoteAdd.args.includes('-b'), true)
+  check('worktree: ветка только в origin — локальное имя ветки', remoteAdd && remoteAdd.args[remoteAdd.args.length - 1], 'feature/14-task')
+  check('worktree: ветка только в origin — не detached', remoteAdd && remoteAdd.args.includes('origin/feature/14-task'), false)
 
   const dirtyDir = path.join(sandbox, 'repo-tasks', 'issue-9')
   fs.mkdirSync(dirtyDir, { recursive: true })
@@ -365,7 +401,7 @@ fs.rmSync(mod.lockFile(root), { force: true })
   fs.mkdirSync(mod.tasksDir(root), { recursive: true })
   fs.writeFileSync(mod.lockFile(root), 'held-by-another-task')
   const exec = makeExec()
-  const code = await mod.main(['up', '--issue', '32'], { root, exec, isPortFree: async () => true, now: Date.now, ...quiet })
+  const code = await mod.main(['up', '--issue', '32'], { root, exec, isPortFree: async () => true, now: Date.now, lockWaitMs: 0, ...quiet })
   check('лок: занят — код 3', code, 3)
   check('лок: занят — docker не зван', exec.calls.some((call) => call.cmd === 'docker'), false)
   fs.rmSync(mod.lockFile(root), { force: true })
