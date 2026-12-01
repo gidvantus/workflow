@@ -3940,6 +3940,11 @@ body {
   overflow-x: auto;
 }
 
+.api-code:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
 .api-responses {
   margin: 0;
   padding: 0 0.75rem;
