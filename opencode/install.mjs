@@ -11,7 +11,9 @@
 //      shell-команды, которые зовут `opencode/sync.mjs` из репозитория);
 //   2. создаёт `Pipeline: registry` — `sync.mjs` раз в 5 минут;
 //   3. создаёт `Pipeline: skills` — `sync-skills.mjs` раз в 5 минут;
-//   4. создаёт `Pipeline: poller` — `poller.mjs` раз в 5 минут.
+//   4. создаёт `Pipeline: poller` — `poller.mjs` раз в 5 минут;
+//   5. создаёт `Pipeline: expenses` — `expenses.mjs` раз в 5 минут (пишет только
+//      прошедшие сутки: обычный тик ничего не отправляет).
 //
 // Запуск:
 //   node opencode/install.mjs
@@ -152,9 +154,10 @@ function describe(automation) {
 function plan(configDir, options) {
   const deployRoot = path.join(configDir, 'workflow')
   const poller = path.join(deployRoot, 'opencode', 'poller.mjs')
+  const expenses = path.join(deployRoot, 'opencode', 'expenses.mjs')
   const sync = path.join(deployRoot, 'opencode', 'sync.mjs')
   const skills = path.join(deployRoot, 'opencode', 'sync-skills.mjs')
-  const missing = [poller, sync, skills].filter((file) => !fs.existsSync(file))
+  const missing = [poller, expenses, sync, skills].filter((file) => !fs.existsSync(file))
   if (missing.length > 0) {
     throw new Error('в рабочей копии нет ' + missing.join(', ') + ' — сначала node opencode/deploy.mjs')
   }
@@ -180,6 +183,13 @@ function plan(configDir, options) {
       directory: configDir,
       trigger: { type: 'every', every: EVERY },
       action: { type: 'shell', command: commandOf(process.execPath, poller) },
+    },
+    {
+      name: 'Pipeline: expenses',
+      sessionTitle: 'Pipeline: expenses — сессия',
+      directory: configDir,
+      trigger: { type: 'every', every: EVERY },
+      action: { type: 'shell', command: commandOf(process.execPath, expenses) },
     },
   ]
 }
@@ -209,7 +219,7 @@ async function main() {
     console.log([
       'node opencode/install.mjs [ключи]',
       '',
-      'Регистрирует `Pipeline: registry`, `Pipeline: skills` и `Pipeline: poller` в OpenCode.',
+      'Регистрирует `Pipeline: registry`, `Pipeline: skills`, `Pipeline: poller` и `Pipeline: expenses` в OpenCode.',
       '',
       '  --config-dir <путь>   каталог конфигурации OpenCode (по умолчанию ~/.config/opencode)',
       '  --service <путь>      service.json локального сервера OpenCode',
