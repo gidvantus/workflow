@@ -18,8 +18,11 @@
 - `skills.test.mjs` — проверки синхронизации скиллов на поддельном API;
 - `poller.mjs` — тик поллера: задачи из GitHub по репозиториям реестра;
 - `poller.test.mjs` — проверки решений поллера (окно, метки, выбор, счётчики);
+- `expenses.mjs` — суточный расход сессий OpenCode в журнал проекта;
+- `expenses.test.mjs` — проверки календаря, разложения токенов и записи в журнал;
 - `deploy.mjs` — раскладка кода в рабочую копию OpenCode;
-- `install.mjs` — регистрация автоматизаций `Pipeline: registry`, `Pipeline: skills` и `Pipeline: poller`;
+- `install.mjs` — регистрация автоматизаций `Pipeline: registry`, `Pipeline: skills`,
+  `Pipeline: poller` и `Pipeline: expenses`;
 - `README.md` — этот файл.
 
 ## Зачем
@@ -120,6 +123,7 @@ OpenCode) просто не прикрепляются.
 | `<config>/skills/<id>/SKILL.md` | скиллы ролей, их обновляет `sync-skills.mjs` |
 | `<config>/agents/<role>.md` | агенты ролей; `sync-skills.mjs` обновляет их `description` |
 | `<config>/workflow/opencode/poller.json` | состояние поллера: паузы по задачам, рядом с кодом |
+| `<config>/workflow/opencode/expenses.json` | последние записанные сутки расхода |
 
 Рабочую копию руками не правят: правка в ней теряется при следующем deploy.
 Состояние поллера (`poller.json`) лежит рядом с ним; другой путь задаётся
@@ -128,13 +132,67 @@ OpenCode) просто не прикрепляются.
 
 ```bash
 node opencode/deploy.mjs          # разложить код в <config>/workflow
-node opencode/install.mjs         # зарегистрировать Pipeline: registry, skills и poller
+node opencode/install.mjs         # зарегистрировать Pipeline: registry, skills, poller и expenses
 ```
 
 Автоматизации — shell, раз в 5 минут, каждая в своей сессии в каталоге
 конфигурации; команды указывают на рабочую копию, а не на репозиторий. Ручной
 прогон без записи: `node <config>/workflow/opencode/poller.mjs --dry-run --force`
 (`--force` игнорирует рабочее окно).
+
+## Суточный расход OpenCode
+
+`expenses.mjs` раз в сутки собирает токены **всех** сессий OpenCode и пишет по
+одной строке журнала на проект: `POST /api/projects/{id}/expenses`.
+
+Источник — локальный сервер OpenCode: `/api/session` даёт сессии и их
+`projectID`, `/api/session/{id}/message` — ходы с `tokens` и временем. Ход
+относится к тому дню, в котором создан (локальное время машины); сессия,
+прожившая несколько суток, даёт вклад в каждый день.
+
+Привязка сессии к проекту:
+
+1. `projectID` → каталог проекта OpenCode (`/api/project`);
+2. `git remote get-url origin` каталога → `repo_url` проекта в вебе;
+3. проект — строка `GET /api/projects` с тем же репозиторием.
+
+Так сессии в worktree попадают в свой проект: OpenCode держит у них projectID
+корневого репозитория.
+
+Что пишется:
+
+- `in` — входные токены;
+- `out` — выходные плюс `reasoning` (отдельной цены у рассуждений нет);
+- `cacheRead` / `cacheWrite` — кэш;
+- `spent_on` — прошедшие локальные сутки.
+
+Сумму строки считает сервер по ценам проекта; процесс их не знает и не считает.
+Если все четыре цены нулевые, проект за этот день пропускается без `POST`
+(сервер такую запись всё равно отверг бы `422`), день закрывается.
+
+Защита от двойной записи:
+
+- состояние `<config>/workflow/opencode/expenses.json` помнит последние
+  записанные сутки, поэтому тик раз в 5 минут обычно ничего не делает;
+- перед записью читается журнал проекта: если за этот день уже есть **ручная**
+  запись, проект пропускается — человек уже учёл день сам;
+- если ход сессии, начатый до конца суток, ещё не закрыт, день ждёт: иначе его
+  токены не попадут уже никуда;
+- день закрывается только когда по всем проектам получен окончательный ответ;
+  сеть, `401` и `5xx` оставляют его на следующий тик;
+- первый запуск берёт только вчерашний день: история до установки процесса не
+  переписывается. Догон после простоя ограничен `--max-days` (по умолчанию 7).
+
+```bash
+node opencode/expenses.mjs                    # один тик
+node opencode/expenses.mjs --dry-run          # показать, что записалось бы
+node opencode/expenses.mjs --day 2026-11-30   # один конкретный день
+node opencode/expenses.mjs --json
+```
+
+Адрес и токен веба — те же, что у `sync.mjs` (ключи, окружение, блок `registry`
+DSH). Адрес сервера OpenCode — `~/.local/state/opencode/service.json`, другой
+путь задаётся `--service`.
 
 ## Скиллы ролей из веба
 
@@ -178,8 +236,8 @@ node opencode/sync-skills.mjs --force      # перечитать докумен
 ## Постоянный процесс
 
 Штатный способ — `node opencode/install.mjs`: он снимает старые автоматизации
-пайплайна и заводит `Pipeline: registry`, `Pipeline: skills` и
-`Pipeline: poller` раз в 5 минут.
+пайплайна и заводит `Pipeline: registry`, `Pipeline: skills`, `Pipeline: poller`
+и `Pipeline: expenses` раз в 5 минут.
 
 Варианты:
 
@@ -205,6 +263,7 @@ schtasks /Create /TN "OpenCode projects sync" /SC MINUTE /MO 5 `
 node opencode/sync.test.mjs
 node opencode/skills.test.mjs
 node opencode/poller.test.mjs
+node opencode/expenses.test.mjs
 ```
 
 `sync.test.mjs` поднимает поддельный HTTP-сервер на loopback и проверяет удачный
@@ -212,3 +271,6 @@ node opencode/poller.test.mjs
 от потери локальных проектов, `--prune`, `--dry-run` и запасные настройки DSH.
 `skills.test.mjs` проверяет план скиллов, запись `SKILL.md`, удаление только
 своего, защиту правок руками и отказ API без порчи каталога.
+`poller.test.mjs` проверяет выбор задачи по меткам и стадиям, а
+`expenses.test.mjs` — календарь суток, разложение ходов по дням, привязку
+сессии к проекту и запись в журнал без сети.
