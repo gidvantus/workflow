@@ -419,14 +419,6 @@ export async function tick(options = {}) {
   const now = options.now instanceof Date ? options.now : new Date()
   const paths = resolvePaths(options)
   const settings = options.settings || resolveSettings(options)
-  const deps = defaultDeps(options, paths, settings)
-  for (const key of ['loadWebProjects', 'loadJournal', 'postExpense']) {
-    if (options.deps && typeof options.deps[key] === 'function') deps[key] = options.deps[key]
-  }
-  const repoOf = options.deps && typeof options.deps.repoOf === 'function'
-    ? options.deps.repoOf
-    : repoOfDirectory
-
   const state = readState(paths.state)
   const result = {
     at: now.toISOString(),
@@ -440,6 +432,20 @@ export async function tick(options = {}) {
     note: '',
     error: null,
   }
+
+  let deps
+  try {
+    deps = defaultDeps(options, paths, settings)
+  } catch (error) {
+    result.error = errorText(error)
+    return result
+  }
+  for (const key of ['loadWebProjects', 'loadJournal', 'postExpense']) {
+    if (options.deps && typeof options.deps[key] === 'function') deps[key] = options.deps[key]
+  }
+  const repoOf = options.deps && typeof options.deps.repoOf === 'function'
+    ? options.deps.repoOf
+    : repoOfDirectory
 
   let planned
   if (options.day) {
