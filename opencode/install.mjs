@@ -128,7 +128,9 @@ async function ensureSession(service, title, directory, result) {
 }
 
 function commandOf(executable, script, extra) {
-  const parts = ['"' + executable + '"', '"' + script + '"']
+  // PowerShell не запускает строку, которая начинается с кавычки: путь с
+  // пробелом надо звать через оператор вызова `&`.
+  const parts = ['&', '"' + executable + '"', '"' + script + '"']
   if (extra && extra.length > 0) parts.push(...extra)
   return parts.join(' ')
 }
