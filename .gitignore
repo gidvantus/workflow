@@ -50,3 +50,6 @@ sync.local.json
 .idea/
 Thumbs.db
 desktop.ini
+
+# Состояние поллера при ручном запуске из репозитория
+opencode/poller.json

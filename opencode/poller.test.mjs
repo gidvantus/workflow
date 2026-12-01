@@ -6,6 +6,7 @@ import {
   inWindow,
   labelsOf,
   routeAgent,
+  opencodeSteps,
   pickIssue,
   readCounters,
   developmentDepartments,
@@ -105,6 +106,84 @@ test('счётчики возвратов: маркеры, сброс после
   const afterStop = bodies.concat(['<!-- opencode:stop -->', 'новый цикл <!-- opencode:run:dev -->'])
   assert.deepEqual(readCounters(afterStop), { dev: 1, review: 0, test: 0 })
   assert.equal(readCounters(null), null)
+})
+
+test('ступени OpenCode: включённые session с agent=opencode, по приоритету', () => {
+  const process = {
+    steps: [
+      { id: 'review', agent: 'opencode', enabled: true, kind: 'session', when: ['review'], priority: 50 },
+      { id: 'off', agent: 'opencode', enabled: false, kind: 'session', when: ['dev'], priority: 10 },
+      { id: 'dsh', agent: 'dsh', enabled: true, kind: 'session', when: ['test'], priority: 20 },
+      { id: 'auto', agent: 'opencode', enabled: true, kind: 'auto', when: ['ok'], priority: 30 },
+      { id: 'dev', agent: 'OpenCode', enabled: true, when: ['dev'], priority: 60 },
+      { id: 'route', agent: null, enabled: true, kind: 'session', when: ['dev'], priority: 40 },
+    ],
+  }
+  assert.deepEqual(opencodeSteps(process).map((step) => step.id), ['review', 'dev'])
+  assert.deepEqual(opencodeSteps(null), [])
+})
+
+test('статусы берутся из ступеней процесса, а не из умолчаний поллера', () => {
+  const tags = [
+    { key: 'dev', name: 'ready-for-dev' },
+    { key: 'review', name: 'for-code-review' },
+    { key: 'progress', name: 'in-progress' },
+    { key: 'mockup', name: 'needs-mockup' },
+    { key: 'areaBackend', name: 'area:backend' },
+  ]
+  const labels = labelsOf({ tags })
+  const steps = opencodeSteps({
+    tags,
+    steps: [
+      {
+        id: 'dev-review',
+        title: 'Доработка после ревью',
+        kind: 'session',
+        role: 'code-review',
+        agent: 'opencode',
+        when: ['review'],
+        unless: ['progress'],
+        put: ['progress'],
+        drop: ['review'],
+        priority: 1,
+        enabled: true,
+      },
+    ],
+  })
+  const issues = [
+    issue(1, ['ready-for-dev', 'area:backend']),
+    issue(2, ['for-code-review']),
+  ]
+  const picked = pickIssue(issues, labels, NOW, 2, 3, steps)
+  assert.equal(picked.candidate.issue.number, 2)
+  assert.equal(picked.candidate.via, 'dev-review')
+  assert.equal(picked.candidate.type, 'review')
+  assert.equal(picked.candidate.agent, 'code-review')
+})
+
+test('ступень без роли маршрутизирует по area, needs-mockup ждёт макета', () => {
+  const steps = opencodeSteps({
+    steps: [
+      {
+        id: 'dev',
+        title: 'Разработка',
+        kind: 'session',
+        role: 'by-area',
+        agent: 'opencode',
+        when: ['dev'],
+        unless: ['progress'],
+        priority: 1,
+        enabled: true,
+      },
+    ],
+  })
+  const issues = [
+    issue(1, ['ready-for-dev', 'area:frontend', 'needs-mockup']),
+    issue(2, ['ready-for-dev', 'area:frontend']),
+  ]
+  const picked = pickIssue(issues, LABELS, NOW, 2, 3, steps)
+  assert.equal(picked.candidate.issue.number, 2)
+  assert.equal(picked.candidate.agent, 'dev-frontend')
 })
 
 test('реестр: только включённые отделы development с repo', () => {

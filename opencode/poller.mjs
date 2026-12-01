@@ -14,10 +14,14 @@
 // Что делает за тик:
 //   1. берёт каждый проект, у которого отдел `kind: development` включён и
 //      содержит `repo`;
-//   2. если сейчас не рабочее окно отдела (`windows`), проект пропускается;
-//   3. GET /repos/{repo}/issues?state=open и выбирает кандидата по меткам;
-//   4. читает комментарии и считает возвраты по скрытым маркерам;
-//   5. создаёт дочернюю сессию диспетчера проекта с нужной ролью и отправляет
+//   2. берёт ступени процесса отдела (`process.steps`), закреплённые за
+//      OpenCode (`agent: "opencode"`, `enabled: true`). Если таких ступеней нет —
+//      репозиторий не опрашивается: поллер работает только там, где его выбрали;
+//   3. если сейчас не рабочее окно отдела (`windows`), проект пропускается;
+//   4. GET /repos/{repo}/issues?state=open и выбирает кандидата по входящим
+//      меткам закреплённых ступеней (`when`/`unless`, имена — из `process.tags`);
+//   5. читает комментарии и считает возвраты по скрытым маркерам;
+//   6. создаёт дочернюю сессию диспетчера проекта с ролью ступени и отправляет
 //      ей бриф. Если лимит возвратов исчерпан — снимает метки и зовёт человека
 //      комментарием.
 //
@@ -38,6 +42,7 @@ const DEFAULT_STALE_HOURS = 3
 const DEFAULT_COOLDOWN_MIN = 30
 const DEFAULT_INTERVAL_SECONDS = 5 * 60
 const STATE_VERSION = 1
+const SELF_DIR = path.dirname(fileURLToPath(import.meta.url))
 
 const AGENTS = { backend: 'dev-backend', frontend: 'dev-frontend', fullstack: 'dev-fullstack' }
 const DEFAULT_MODEL = { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'low' }
@@ -59,6 +64,40 @@ const DEFAULT_LABELS = {
   areaFullstack: 'area:fullstack',
 }
 
+// Исполнитель ступени в документе процесса: `agent: "opencode"` — ступень
+// обслуживает этот поллер, любой другой агент (или null) — не его дело.
+const OPENCODE_AGENT = 'opencode'
+
+// Запасной процесс для отдела без документа: прежнее поведение поллера.
+// Нужен только тестам и реестрам, где `process` ещё не завели; отдел с пустым
+// списком ступеней поллер не обслуживает (см. `tick`).
+const LEGACY_STEPS = [
+  {
+    id: 'dev',
+    title: 'Разработка',
+    kind: 'session',
+    role: 'by-area',
+    when: ['dev'],
+    unless: ['progress', 'review'],
+    put: ['progress'],
+    drop: ['dev'],
+    priority: 1,
+    enabled: true,
+  },
+  {
+    id: 'failed',
+    title: 'Доработка после тестирования',
+    kind: 'session',
+    role: 'by-findings',
+    when: ['failed'],
+    unless: ['progress', 'review'],
+    put: ['progress'],
+    drop: ['failed'],
+    priority: 2,
+    enabled: true,
+  },
+]
+
 function errorText(error) {
   return error && error.message ? error.message : String(error)
 }
@@ -79,7 +118,10 @@ function resolvePaths(options) {
   return {
     configDir,
     registry: options.registry ? path.resolve(options.registry) : path.join(configDir, 'projects.json'),
-    state: options.state ? path.resolve(options.state) : path.join(configDir, 'state', 'poller.json'),
+    // Состояние лежит рядом с кодом: у каждой рабочей копии оно своё.
+    state: options.state ? path.resolve(options.state) : path.join(SELF_DIR, 'poller.json'),
+    // Старое место — только для разового чтения при переезде.
+    legacyState: options.state ? null : path.join(configDir, 'state', 'poller.json'),
   }
 }
 
@@ -138,7 +180,7 @@ function printHelp() {
     'Вход:',
     '  --config-dir <путь>   каталог конфигурации OpenCode (по умолчанию ~/.config/opencode)',
     '  --registry <путь>     точный путь к projects.json (перекрывает --config-dir)',
-    '  --state <путь>        файл состояния (по умолчанию <config>/state/poller.json)',
+    '  --state <путь>        файл состояния (по умолчанию рядом с poller.mjs)',
     '  --repo <owner/name>   только один репозиторий',
     '',
     'Поведение:',
@@ -233,6 +275,31 @@ function issueLabels(issue) {
   return (issue.labels || []).map((label) => (typeof label === 'string' ? label : label.name))
 }
 
+/** Имена меток по ключам документа процесса: неизвестный ключ просто пропускается. */
+function labelNames(keys, labels) {
+  const names = []
+  for (const key of Array.isArray(keys) ? keys : []) {
+    const name = labels[key]
+    if (typeof name === 'string' && name !== '') names.push(name)
+  }
+  return names
+}
+
+/**
+ * Ступени, закреплённые за OpenCode: включённые ступени-сессии с `agent: "opencode"`,
+ * по возрастанию приоритета. Пустой список — этому отделу поллер не нужен.
+ */
+export function opencodeSteps(process) {
+  const steps = process && Array.isArray(process.steps) ? process.steps : []
+  return steps
+    .filter((step) => step && typeof step === 'object')
+    .filter((step) => step.enabled !== false)
+    .filter((step) => String(step.agent || '').toLowerCase() === OPENCODE_AGENT)
+    .filter((step) => (step.kind || 'session') === 'session')
+    .filter((step) => Array.isArray(step.when) && step.when.length > 0)
+    .sort((left, right) => (Number(left.priority) || 0) - (Number(right.priority) || 0))
+}
+
 /** Роль по меткам `area:*`: полный стек, если обе половины или явный area:fullstack. */
 export function routeAgent(names, labels) {
   const has = (name) => Boolean(name) && names.includes(name)
@@ -242,13 +309,34 @@ export function routeAgent(names, labels) {
   return null
 }
 
+/** Роль ступени: код роли, а резолверы `by-area`/`by-findings` решает маршрут. */
+export function stepAgent(step, names, labels) {
+  const role = step && typeof step.role === 'string' ? step.role : null
+  if (role && role !== 'by-area' && role !== 'by-findings') return role
+  return routeAgent(names, labels)
+}
+
+/** Вид работы для задания и журнала: доработка с тестов, с ревью или обычная. */
+export function stepType(step) {
+  const when = step && Array.isArray(step.when) ? step.when : []
+  if (when.includes('failed')) return 'test'
+  if (when.includes('review')) return 'review'
+  return 'dev'
+}
+
 /**
- * Кандидат тика: первая открытая задача, которая либо ждёт разработки, либо
- * вернулась с тестов. Занятые и уже отревьюенные пропускаются. `active` —
- * сколько задач отдела сейчас в работе (по метке progress и свежести).
+ * Кандидат тика: первая открытая задача, которая подходит под ступень,
+ * закреплённую за OpenCode. Ступени проверяются по приоритету документа:
+ * `when` — все метки на месте, `unless` — ни одной. Занятые задачи пропускаются
+ * своей же ступенью (`unless`), задача с `needs-mockup` — пока макета нет.
+ * `active` — сколько задач отдела сейчас в работе (по метке progress и свежести).
+ *
+ * Без `steps` работают прежние две ступени (`LEGACY_STEPS`) — так поллер ведёт
+ * себя, пока в реестре нет документа процесса.
  */
-export function pickIssue(issues, labels, now = Date.now(), maxActive = DEFAULT_MAX_ACTIVE, staleHours = DEFAULT_STALE_HOURS) {
+export function pickIssue(issues, labels, now = Date.now(), maxActive = DEFAULT_MAX_ACTIVE, staleHours = DEFAULT_STALE_HOURS, steps = LEGACY_STEPS) {
   const staleMilliseconds = staleHours * 3600000
+  const plan = Array.isArray(steps) && steps.length > 0 ? steps : LEGACY_STEPS
   let active = 0
   const candidates = []
 
@@ -257,17 +345,19 @@ export function pickIssue(issues, labels, now = Date.now(), maxActive = DEFAULT_
     const has = (name) => Boolean(name) && names.includes(name)
     if (has(labels.progress) && now - Date.parse(issue.updated_at) < staleMilliseconds) active += 1
 
-    let via = null
-    if (has(labels.dev)) via = 'dev'
-    else if (labels.failed && has(labels.failed)) via = 'failed'
-    if (!via) continue
+    const step = plan.find((candidate) => {
+      const incoming = labelNames(candidate.when, labels)
+      if (incoming.length === 0 || !incoming.every(has)) return false
+      if (labelNames(candidate.unless, labels).some(has)) return false
+      // Макет ещё рисуется — в разработку такую задачу отдавать рано.
+      if (has(labels.mockup) && !(candidate.when || []).includes('mockup')) return false
+      return Boolean(stepAgent(candidate, names, labels))
+    })
+    if (!step) continue
 
-    if (has(labels.progress) || has(labels.review)) continue
-    if (via === 'dev' && has(labels.mockup)) continue
-
-    const agent = routeAgent(names, labels)
+    const agent = stepAgent(step, names, labels)
     if (!agent) continue
-    candidates.push({ issue, agent, via })
+    candidates.push({ issue, agent, via: step.id, step, type: stepType(step) })
   }
 
   return { active, candidate: candidates[0] || null, queued: candidates.length }
@@ -482,13 +572,17 @@ function brief(project, dept, candidate, labels, type) {
     lines.push('')
   }
 
-  let drop = quote(labels.dev)
-  if (labels.failed) drop += ' и ' + quote(labels.failed)
+  const step = (candidate && candidate.step) || null
+  const dropNames = labelNames(step && step.drop, labels)
+  const drop = dropNames.map(quote).join(' и ')
+  const reserve = dropNames.length > 0
+    ? 'labels = ВСЕ текущие метки issue, МИНУС ' + drop + ', ПЛЮС ' + quote(labels.progress) + '.'
+    : 'labels = ВСЕ текущие метки issue, ПЛЮС ' + quote(labels.progress) + '.'
   lines.push('ПЕРВЫМ ДЕЛОМ, до любого кода:')
   lines.push('1) Оставь в issue #' + issue.number + ' короткий комментарий, что берёшь задачу в работу. В КОНЦЕ комментария добавь ровно эту строку: <!-- opencode:run:' + type + ' -->')
   lines.push('2) Прочитай issue #' + issue.number + ' целиком — тело и все комментарии.')
   lines.push('3) Проверь, есть ли по задаче уже PR (в теле "Closes #' + issue.number + '"). Если есть — работай в ветке этого PR, новую ветку не создавай, второй PR не открывай. Замечания ревью лежат в комментариях PR — закрой их.')
-  lines.push('4) Застолби задачу за собой: github_issue_write, method=update, labels = ВСЕ текущие метки issue, МИНУС ' + drop + ', ПЛЮС ' + quote(labels.progress) + '. Остальные метки не теряй (area:*, mockups-ready и прочие).')
+  lines.push('4) Застолби задачу за собой: github_issue_write, method=update, ' + reserve + ' Остальные метки не теряй (area:*, mockups-ready и прочие).')
   lines.push('')
   lines.push('ГДЕ РАБОТАТЬ')
   lines.push('- Клон: ' + workspace + ', база: origin/' + base + '.')
@@ -515,18 +609,22 @@ function brief(project, dept, candidate, labels, type) {
   lines.push('- В отчёт: изменённые файлы, точные команды проверок, что НЕ проверено.')
   lines.push('')
   lines.push('ЕСЛИ НЕ ПОЛУЧИЛОСЬ')
-  lines.push('- Комментарий в issue с тем, что мешает; убери ' + quote(labels.progress) + ' и НЕ возвращай ' + drop + ' — иначе поллер возьмёт задачу снова. Метку вернёт человек.')
+  lines.push('- Комментарий в issue с тем, что мешает; убери ' + quote(labels.progress)
+    + (dropNames.length > 0 ? ' и НЕ возвращай ' + drop : '')
+    + ' — иначе поллер возьмёт задачу снова. Метку вернёт человек.')
   return lines.join('\n')
 }
 
-function stopText(project, dept, issue, type, labels) {
+function stopText(project, dept, issue, type, labels, step) {
   const kind = type === 'test' ? 'с тестирования' : 'с код-ревью'
+  const incoming = labelNames(step && step.when, labels)
+  const back = incoming.length > 0 ? incoming.map(quote).join(' или ') : quote(labels.dev)
   return [
     'Задача #' + issue.number + ' — ' + issue.title,
     'Проект: ' + project.id + ' | ' + dept.repo + (issue.html_url ? ' | ' + issue.html_url : ''),
     '',
     'СТОП: второй возврат ' + kind + '. Лимит — один возврат с ревью и один с тестов, он исчерпан.',
-    'Метки сняты, автоматически задача больше не берётся. Нужен человек: посмотрите PR и замечания, верните метку ' + quote(labels.dev) + ', чтобы запустить новый цикл.',
+    'Метки сняты, автоматически задача больше не берётся. Нужен человек: посмотрите PR и замечания, верните метку ' + back + ', чтобы запустить новый цикл.',
     '',
     '<!-- opencode:stop -->',
   ].join('\n')
@@ -534,16 +632,19 @@ function stopText(project, dept, issue, type, labels) {
 
 // ── состояние ───────────────────────────────────────────────────────────────
 
-function readState(file) {
-  try {
-    const raw = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')))
-    if (!raw || typeof raw !== 'object' || typeof raw.last !== 'object' || raw.last === null) {
-      return { version: STATE_VERSION, last: {} }
+function readState(file, fallback) {
+  for (const candidate of [file, fallback].filter(Boolean)) {
+    try {
+      const raw = JSON.parse(stripBom(fs.readFileSync(candidate, 'utf8')))
+      if (!raw || typeof raw !== 'object' || typeof raw.last !== 'object' || raw.last === null) {
+        return { version: STATE_VERSION, last: {} }
+      }
+      return { version: STATE_VERSION, last: raw.last }
+    } catch {
+      // Файла ещё нет (или он битый) — пробуем следующее место.
     }
-    return { version: STATE_VERSION, last: raw.last }
-  } catch {
-    return { version: STATE_VERSION, last: {} }
   }
+  return { version: STATE_VERSION, last: {} }
 }
 
 function writeState(file, state) {
@@ -573,7 +674,7 @@ function limitsOf(dept) {
 export async function tick(options) {
   const paths = resolvePaths(options)
   const registry = loadRegistry(paths.registry)
-  const state = readState(paths.state)
+  const state = readState(paths.state, paths.legacyState)
   const token = githubToken()
   const now = Date.now()
   const summary = {
@@ -592,6 +693,14 @@ export async function tick(options) {
     summary.projects.push(item)
 
     if (options.repo && dept.repo !== options.repo) { item.note = 'другой репозиторий'; continue }
+
+    // Берём только ступени, закреплённые за OpenCode: репозиторий, где он не
+    // выбран ни в одной ступени, поллер не опрашивает вовсе.
+    const steps = opencodeSteps(dept.process)
+    if (steps.length === 0) {
+      item.note = dept.process ? 'opencode не закреплён ни за одной ступенью' : 'процесс отдела не задан'
+      continue
+    }
     if (!options.force && !inWindow(dept.windows, new Date(now))) { item.note = 'вне рабочего окна'; continue }
 
     const labels = labelsOf(dept.process)
@@ -608,7 +717,7 @@ export async function tick(options) {
       continue
     }
 
-    const picked = pickIssue(issues, labels, now, limits.maxActive, limits.staleHours)
+    const picked = pickIssue(issues, labels, now, limits.maxActive, limits.staleHours, steps)
     item.active = picked.active
     item.queued = picked.queued
     if (!picked.candidate) { item.status = 'idle'; item.note = 'готовых задач нет'; continue }
@@ -632,17 +741,21 @@ export async function tick(options) {
       continue
     }
 
-    const type = picked.candidate.via === 'failed'
-      ? 'test'
-      : (counters.dev + counters.review + counters.test === 0 ? 'dev' : 'review')
+    // Возврат с ревью/тестов задаёт сама ступень. Обычная ступень, по которой
+    // уже были запуски, — это доработка: второй такой запуск человек и стопит.
+    const previousRuns = counters.dev + counters.review + counters.test
+    const type = picked.candidate.type === 'dev' && previousRuns > 0
+      ? 'review'
+      : (picked.candidate.type || 'dev')
     item.issue = issue.number
     item.type = type
+    item.step = picked.candidate.via
     item.agent = picked.candidate.agent
     item.counters = counters
 
     try {
       if (counters[type] >= 1) {
-        if (!options.dryRun) await stopIssue(dept.repo, issue, token, stopText(project, dept, issue, type, labels))
+        if (!options.dryRun) await stopIssue(dept.repo, issue, token, stopText(project, dept, issue, type, labels, picked.candidate.step))
         state.last[key] = { at: now, type, stopped: true }
         item.status = options.dryRun ? 'would-stop' : 'stopped'
         item.note = 'второй возврат: ' + type
