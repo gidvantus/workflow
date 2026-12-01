@@ -6,10 +6,9 @@
  * документ, который никто не проверял. Отсюда одна пара `GET`/`PUT` и одна кнопка
  * «Сохранить» на весь экран.
  *
- * **Тег, а не имя метки.** У каждого из 14 ключей — имя на GitHub, подпись для глаза и
- * агент. Агент выбирается на теге: ступень берёт его из своих входящих тегов, и если хоть
- * один входящий тег отдан включённому гостю, диспетчер ступень не берёт. Подписи тегов
- * приходят с сервера — своей таблицы подписей у фронта нет.
+ * **Тег, а не имя метки.** У каждого из 14 ключей — имя на GitHub и подпись для глаза.
+ * Агент выбирается в строке ступени: ступень с кодом включённого гостя (не `dsh`) берёт он,
+ * иначе — диспетчер. Подписи тегов приходят с сервера — своей таблицы подписей у фронта нет.
  *
  * **Своих значений экран не придумывает.** Список стражей и ролей приходит с сервера тем
  * же ответом, что и документ; агенты — отдельной ручкой `GET /api/agents`. Тексты отказов
@@ -139,27 +138,9 @@ function toggleKey(keys: ProcessLabelKey[], key: ProcessLabelKey, on: boolean): 
   return PROCESS_LABEL_KEYS.filter((current) => next.includes(current));
 }
 
-/** Подпись тега с кодом агента: то, что видно в ячейке и в списке галочек. */
+/** Подпись тега: то, что видно в ячейке и в списке галочек. */
 function tagText(tag: ProcessTag | undefined, key: string): string {
-  const title = tag !== undefined && tag.title !== '' ? tag.title : key;
-  return tag?.agent !== null && tag?.agent !== undefined ? `${title} · ${tag.agent}` : title;
-}
-
-/** Владельцы входящих тегов: только живые включённые гости, как у диспетчера и API. */
-function incomingAgents(
-  step: ProcessStep,
-  tags: Map<ProcessLabelKey, ProcessTag>,
-  agents: Agent[],
-): string[] {
-  const live = new Map(agents.map((agent) => [agent.code, agent]));
-  const owners: string[] = [];
-  for (const key of step.when) {
-    const code = tags.get(key)?.agent ?? null;
-    if (code !== null && code !== 'dsh' && live.get(code)?.enabled && !owners.includes(code)) {
-      owners.push(code);
-    }
-  }
-  return owners;
+  return tag !== undefined && tag.title !== '' ? tag.title : key;
 }
 
 /** Список галочек под строкой: подписи — подпись тега и код агента. */
@@ -253,7 +234,7 @@ function LabelCell({
             value.map((key, index) => (
               /* Запятая — текст внутри токена, а не `::after`: имя кнопки выше обязано
                  содержать видимый текст целиком (WCAG 2.5.3). */
-              <span className="lbl" key={key} data-agent={tags.get(key)?.agent ?? ''}>
+              <span className="lbl" key={key}>
                 {tagText(tags.get(key), key)}
                 {index < value.length - 1 ? <span className="lbl__sep">, </span> : null}
               </span>
@@ -429,31 +410,12 @@ export default function DepartmentProcess({
                 patch[field] = keys;
                 edit(withStep(document, index, patch));
               };
-              const owners = incomingAgents(step, tags, agents);
-              const assignedOwners = [
-                ...new Set(
-                  step.when
-                    .map((key) => tags.get(key)?.agent ?? null)
-                    .filter((code): code is string => code !== null && code !== 'dsh'),
-                ),
-              ];
-              const conflict = owners.length > 1;
-              const activeOwner = owners.length === 1 ? owners[0] : null;
-              const ownerNotes = assignedOwners
-                .filter((code) => !owners.includes(code))
-                .map((code) => agents.some((agent) => agent.code === code)
-                  ? `${code} выключен`
-                  : `${code} не найден`);
+              const knownAgent =
+                step.agent === null || agents.some((agent) => agent.code === step.agent);
               return (
                 <Fragment key={step.id}>
                   <tr
-                    className={
-                      !step.enabled
-                        ? 'proc-row proc-row--off'
-                        : conflict
-                          ? 'proc-row proc-row--conflict'
-                          : 'proc-row'
-                    }
+                    className={!step.enabled ? 'proc-row proc-row--off' : 'proc-row'}
                     data-testid="process-step-row"
                     data-step-id={step.id}
                   >
@@ -512,18 +474,31 @@ export default function DepartmentProcess({
                       />
                     ))}
                     <td className="proc-col proc-col--agent" data-label="Агент">
-                      <span
-                        className={conflict ? 'proc-agent proc-agent--conflict' : 'proc-agent'}
+                      <select
+                        className="field__select"
+                        aria-label={`Агент ступени «${step.title}»`}
                         data-testid="process-step-agent"
+                        value={step.agent ?? ''}
+                        onChange={(event) =>
+                          edit(
+                            withStep(document, index, {
+                              agent: event.target.value === '' ? null : event.target.value,
+                            }),
+                          )
+                        }
                       >
-                        {conflict
-                          ? `разные агенты: ${owners.join(', ')}`
-                          : activeOwner !== null
-                            ? activeOwner
-                            : ownerNotes.length > 0
-                              ? `диспетчер (dsh) · ${ownerNotes.join(', ')}`
-                              : 'диспетчер (dsh)'}
-                      </span>
+                        <option value="">диспетчер (dsh)</option>
+                        {agentOptions.map((item) => (
+                          <option key={item.code} value={item.code}>
+                            {item.title} ({item.code}){item.enabled ? '' : ' — выключен'}
+                          </option>
+                        ))}
+                        {!knownAgent && step.agent !== null && (
+                          <option value={step.agent} disabled>
+                            {step.agent} — не найден
+                          </option>
+                        )}
+                      </select>
                     </td>
                     <td className="proc-col proc-col--guard" data-label="Страж">
                       <select
@@ -607,8 +582,8 @@ export default function DepartmentProcess({
         <h3 className="proc-labels__title">Справочник тегов проекта</h3>
         <p className="muted">
           Слева ключ — то, что стоит в ступенях. Имя — метка на GitHub, подпись — то, что
-          видно на экране, агент забирает ступень из своих входящих тегов. Тег без агента
-          берёт диспетчер; выключенный агент возвращает тег диспетчеру.
+          видно на экране. Агент выбирается в строке ступени: без агента или с `dsh`
+          ступень берёт диспетчер, а выключенный агент возвращает её диспетчеру.
         </p>
         {error !== null && (
           <p className="error" data-testid="process-tags-error" role="alert">
@@ -618,7 +593,6 @@ export default function DepartmentProcess({
         <div className="proc-tags__grid">
           {PROCESS_LABEL_KEYS.map((key) => {
             const tag = tags.get(key);
-            const agent = agents.find((item) => item.code === tag?.agent);
             return (
               <div className="proc-tags__row" key={key} data-testid={`process-label-${key}`}>
                 <span className="proc-cell__title">
@@ -648,40 +622,6 @@ export default function DepartmentProcess({
                     value={tag?.title ?? ''}
                     onChange={(event) => edit(withTag(document, key, { title: event.target.value }))}
                   />
-                </div>
-                <div className="field">
-                  <label className="field__label" htmlFor={`${key}-agent`}>
-                    Агент
-                  </label>
-                  <select
-                    className="field__select"
-                    id={`${key}-agent`}
-                    data-testid={`tag-${key}-agent`}
-                    value={tag?.agent ?? ''}
-                    onChange={(event) =>
-                      edit(withTag(document, key, { agent: event.target.value === '' ? null : event.target.value }))
-                    }
-                  >
-                    <option value="">диспетчер (dsh)</option>
-                    {tag?.agent === 'dsh' && <option value="dsh">диспетчер (dsh)</option>}
-                    {agentOptions.map((item) => (
-                      <option key={item.code} value={item.code}>
-                        {item.title} ({item.code}){item.enabled ? '' : ' — выключен'}
-                      </option>
-                    ))}
-                    {tag?.agent !== null && tag?.agent !== undefined && tag.agent !== 'dsh' && agent === undefined && (
-                      <option value={tag.agent}>{tag.agent} — не найден</option>
-                    )}
-                  </select>
-                  <span className="field__hint">
-                    {tag?.agent === null || tag?.agent === undefined
-                      ? 'его берёт диспетчер'
-                      : agent === undefined
-                        ? 'агента нет в справочнике — ступень возьмёт диспетчер'
-                        : agent.enabled
-                          ? `ступень берёт ${agent.title}`
-                          : 'агент выключен — ступень вернётся диспетчеру'}
-                  </span>
                 </div>
               </div>
             );

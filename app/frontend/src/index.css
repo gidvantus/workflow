@@ -3513,24 +3513,6 @@ body {
   margin-top: 0.125rem;
 }
 
-.proc-agent {
-  display: inline-block;
-  font-size: 0.75rem;
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  color: var(--ink);
-}
-
-.proc-agent--conflict {
-  color: var(--danger, #c92a2a);
-  font-weight: 600;
-}
-
-/* Ступень с входящими тегами двух агентов: сервер такую не сохранит, и экран обязан
-   подсветить это до нажатия «Сохранить», а не после отказа. */
-.proc-row--conflict {
-  background-color: color-mix(in srgb, var(--danger, #c92a2a) 8%, transparent);
-}
-
 .proc-tags__grid {
   display: grid;
   gap: 0.75rem;
@@ -3539,7 +3521,7 @@ body {
 
 .proc-tags__row {
   display: grid;
-  grid-template-columns: 6rem minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: 6rem minmax(0, 1fr) minmax(0, 1fr);
   gap: 0.5rem 0.75rem;
   align-items: start;
   padding: 0.625rem 0;

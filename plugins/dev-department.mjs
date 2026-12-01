@@ -141,7 +141,7 @@ import {
   PROCESS_LABEL_KEYS,
   activeOfPlan,
   areaRoleOfLabels,
-  delegatedStepsOf,
+  assignmentOf,
   isActiveStep,
   isEntryStep,
   nextOfPlan,
@@ -728,8 +728,6 @@ function projectRow(registry, id, shared) {
     title: typeof project.title === 'string' && project.title ? project.title : id,
     // Имена тегов: сохранённый процесс → локальные `labels` файла → умолчания.
     labels: tags.labels,
-    // Код агента на ключ тега: `null` — ступень берёт диспетчер.
-    tagAgents: tags.agents,
     process,
     problems,
     department: {
@@ -800,7 +798,7 @@ function loadProjects(shared) {
     problem: problems.length > 0 ? problems.join('; ') : null,
     defaultId: registry.defaultId,
     // Справочник агентов верхнего уровня: карточка статуса называет его поимённо, а
-    // ступени берут владельца из `tagAgents` проекта.
+    // ступени берут владельца из своего поля `agent`.
     agents: registry.document.agents || [],
   }
 }
@@ -2203,15 +2201,14 @@ export default {
     // исполняется только маршрутная ступень (`kinds`) — работа сессий требует
     // открытого окна.
     //
-    // Владение ступенью — одно правило на всех (`stepOwnerOf`): ступень, у которой хоть
-    // один входящий тег отдан включённому агенту, чей код не `dsh`, диспетчер не берёт.
-    // Через `planFor` это видят и выдача, и карточка статуса, и очередь: второго правила
-    // выбора в файле нет.
+    // Владение ступенью — одно правило на всех (`stepOwnerOf`): ступень, отданную
+    // включённому агенту, чей код не `dsh`, диспетчер не берёт. Через `planFor` это видят
+    // и выдача, и карточка статуса, и очередь: второго правила выбора в файле нет.
     function planFor(project, issues, options = {}) {
       const callerSkip = typeof options.skip === 'function' ? options.skip : null
       return planOfProcess(project.process.document, processItems(project, issues), Object.assign({}, options, {
         skip: (step, item) =>
-          stepOwnerOf(step, project.tagAgents, project.agents) !== null ||
+          stepOwnerOf(step, project.agents) !== null ||
           Boolean(callerSkip && callerSkip(step, item)),
       }))
     }
@@ -4967,7 +4964,8 @@ export default {
           const st = projectState(project.id)
           const dept = project.department
           const inWin = inWindow(dept.windows, now)
-          const delegated = delegatedStepsOf(project.process.document, project.tagAgents, project.agents)
+          const assignments = assignmentOf(project.process.document, project.agents)
+          const assigned = assignments.filter((entry) => entry.steps.length > 0)
           const row = {
             id: project.id,
             title: project.title,
@@ -4999,7 +4997,8 @@ export default {
             },
             // Ступени, отданные агентам: диспетчер их не берёт, и карточка обязана
             // назвать это, когда план пуст, — иначе пустой тик выглядит как «тикетов нет».
-            delegatedSteps: delegated,
+            // `agents` — назначение каждого агента: его ступени приходят с сервера.
+            agents: assignments,
             session: st.session,
             attempts: st.attempts,
             reworkCounters: st.rework,
@@ -5030,10 +5029,10 @@ export default {
                   : 'поднять ' + active.role + ' по issue #' + active.issue.number + ' (' + active.kind + ')')
               : (queued.length > 0
                 ? (inWin ? 'в окне — взять issue #' + queued[0].number : 'вне окна — ждать расписания, тогда issue #' + queued[0].number)
-                : (delegated.length > 0
+                : (assigned.length > 0
                   ? 'делать нечего: ступени разобраны агентами — ' +
-                    delegated.slice(0, 5).map((entry) => entry.title + ' (' + entry.agent + ')').join(', ') +
-                    (delegated.length > 5 ? ', …' : '')
+                    assigned.slice(0, 5).map((entry) => entry.steps.map((step) => step.title).join(', ') + ' (' + entry.code + ')').join(', ') +
+                    (assigned.length > 5 ? ', …' : '')
                   : 'делать нечего: очередь пуста'))
           } catch (error) {
             row.github = { error: String(error && error.message ? error.message : error) }
