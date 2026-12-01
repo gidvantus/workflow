@@ -199,13 +199,13 @@ function ApiEntry({ document, entry }: { document: OpenApiDocument; entry: Opera
         <div className="api-part">
           <h3 className="api-part__title">Шаблон тела</h3>
           <p className="api-part__note">шаблон по схеме, а не пример данных</p>
-          <pre className="api-code">{JSON.stringify(bodyTemplate, null, 2)}</pre>
+          <pre className="api-code" tabIndex={0}>{JSON.stringify(bodyTemplate, null, 2)}</pre>
         </div>
       )}
 
       <div className="api-part">
         <h3 className="api-part__title">Вызов</h3>
-        <pre className="api-code">{buildCurl(entry, bodyTemplate, token)}</pre>
+        <pre className="api-code" tabIndex={0}>{buildCurl(entry, bodyTemplate, token)}</pre>
       </div>
 
       <div className="api-part">
