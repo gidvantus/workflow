@@ -2,11 +2,16 @@
 // Запуск: node opencode/poller.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import {
   inWindow,
   labelsOf,
   routeAgent,
   opencodeSteps,
+  agentSkillsOf,
+  loadAgentProfile,
   pickIssue,
   readCounters,
   developmentDepartments,
@@ -186,8 +191,68 @@ test('ступень без роли маршрутизирует по area, nee
   assert.equal(picked.candidate.agent, 'dev-frontend')
 })
 
-test('реестр: только включённые отделы development с repo', () => {
-  const registry = {
+test('скиллы агента: только action skill, allow и конкретный id', () => {
+  const text = [
+    '---',
+    'description: "Бэкенд"',
+    'mode: subagent',
+    'permissions:',
+    '  - action: skill',
+    '    resource: "*"',
+    '    effect: deny',
+    '  - action: skill',
+    '    resource: "project-work-rules"',
+    '    effect: allow',
+    "  - action: skill",
+    "    resource: 'dev-workflow'",
+    '    effect: allow',
+    '  - action: skill',
+    '    resource: browser',
+    '    effect: allow',
+    '  - action: skill',
+    '    resource: role-boundaries',
+    '    effect: deny',
+    '  - action: shell',
+    '    resource: "git push *"',
+    '    effect: deny',
+    '---',
+    '',
+    '# Бэкенд',
+  ].join('\n')
+  assert.deepEqual(agentSkillsOf(text), ['project-work-rules', 'dev-workflow', 'browser'])
+  assert.deepEqual(agentSkillsOf('# без frontmatter'), [])
+})
+
+test('описание агента с диска: скиллы только из config/opencode/skills', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-agent-test-'))
+  fs.mkdirSync(path.join(dir, 'agents'), { recursive: true })
+  fs.mkdirSync(path.join(dir, 'skills', 'dev-workflow'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'skills', 'dev-workflow', 'SKILL.md'), '# workflow')
+  fs.writeFileSync(path.join(dir, 'agents', 'dev-backend.md'), [
+    '---',
+    'permissions:',
+    '  - action: skill',
+    '    resource: dev-workflow',
+    '    effect: allow',
+    '  - action: skill',
+    '    resource: not-synced-yet',
+    '    effect: allow',
+    '---',
+    '',
+    '# Бэкенд',
+  ].join('\n'))
+
+  const profile = loadAgentProfile(dir, 'dev-backend')
+  assert.equal(profile.error, null)
+  assert.deepEqual(profile.skills, ['dev-workflow'])
+  assert.deepEqual(profile.absent, ['not-synced-yet'])
+  assert.match(profile.file, /agents[\\/]dev-backend\.md$/)
+
+  const missing = loadAgentProfile(dir, 'dev-frontend')
+  assert.match(missing.error, /нет описания агента/)
+})
+
+test('реестр: только включённые отделы development с repo', () => {  const registry = {
     projects: [
       {
         id: 'a',

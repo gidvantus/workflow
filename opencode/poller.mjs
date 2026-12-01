@@ -21,8 +21,10 @@
 //   4. GET /repos/{repo}/issues?state=open и выбирает кандидата по входящим
 //      меткам закреплённых ступеней (`when`/`unless`, имена — из `process.tags`);
 //   5. читает комментарии и считает возвраты по скрытым маркерам;
-//   6. создаёт дочернюю сессию диспетчера проекта с ролью ступени и отправляет
-//      ей бриф. Если лимит возвратов исчерпан — снимает метки и зовёт человека
+//   6. создаёт дочернюю сессию диспетчера проекта с ролью ступени: описание
+//      агента берётся из `<config>/agents/<role>.md`, а скиллы, которые агент
+//      разрешает и которые лежат в `<config>/skills/`, прикрепляются к первому
+//      сообщению. Если лимит возвратов исчерпан — снимает метки и зовёт человека
 //      комментарием.
 //
 // Запуск:
@@ -316,6 +318,89 @@ export function stepAgent(step, names, labels) {
   return routeAgent(names, labels)
 }
 
+const AGENT_SKILL_RE = /^[a-z0-9][a-z0-9-]*$/
+
+// Frontmatter агента: строки между первой `---` и следующей `---`.
+function agentFrontmatter(text) {
+  const lines = String(text == null ? '' : text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n')
+  if (lines.length === 0 || lines[0].trim() !== '---') return []
+  for (let index = 1; index < lines.length; index += 1) {
+    if (lines[index].trim() === '---') return lines.slice(1, index)
+  }
+  return []
+}
+
+function yamlValue(raw) {
+  const value = String(raw == null ? '' : raw).trim()
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    return value.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\')
+  }
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) return value.slice(1, -1)
+  return value
+}
+
+/**
+ * Скиллы, которые агент разрешает себе (`permissions: action: skill, effect: allow`).
+ * Правило с `*` и запреты не считаются: они не называют конкретный скилл.
+ */
+export function agentSkillsOf(text) {
+  const rules = []
+  let current = null
+  let inPermissions = false
+  for (const line of agentFrontmatter(text)) {
+    if (/^permissions:\s*$/.test(line)) { inPermissions = true; continue }
+    // Следующий ключ верхнего уровня закрывает блок permissions.
+    if (inPermissions && /^\S/.test(line)) { inPermissions = false; current = null }
+    if (!inPermissions) continue
+    const item = /^\s*-\s*(.*)$/.exec(line)
+    if (item) {
+      current = {}
+      rules.push(current)
+      const pair = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(item[1].trim())
+      if (pair) current[pair[1]] = yamlValue(pair[2])
+      continue
+    }
+    if (!current) continue
+    const pair = /^\s+([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)
+    if (pair) current[pair[1]] = yamlValue(pair[2])
+  }
+  const ids = []
+  for (const rule of rules) {
+    if (rule.action !== 'skill' || rule.effect !== 'allow') continue
+    const resource = rule.resource
+    if (!resource || resource.includes('*') || !AGENT_SKILL_RE.test(resource)) continue
+    if (!ids.includes(resource)) ids.push(resource)
+  }
+  return ids
+}
+
+/**
+ * Описание агента и его скиллы с диска: `<config>/agents/<role>.md` и
+ * `<config>/skills/<id>/SKILL.md`. `absent` — разрешённые, но не разложенные
+ * локально скиллы (встроенные OpenCode сюда не попадают, и это не ошибка).
+ */
+export function loadAgentProfile(configDir, code) {
+  const result = { code, file: null, skills: [], absent: [], error: null }
+  if (!code || !AGENT_SKILL_RE.test(String(code))) {
+    result.error = 'роль не слаг, описание агента не найти: ' + JSON.stringify(code)
+    return result
+  }
+  const file = path.join(configDir, 'agents', String(code) + '.md')
+  result.file = file
+  let text
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch (error) {
+    result.error = 'нет описания агента: ' + file
+    return result
+  }
+  for (const id of agentSkillsOf(text)) {
+    if (fs.existsSync(path.join(configDir, 'skills', id, 'SKILL.md'))) result.skills.push(id)
+    else result.absent.push(id)
+  }
+  return result
+}
+
 /** Вид работы для задания и журнала: доработка с тестов, с ревью или обычная. */
 export function stepType(step) {
   const when = step && Array.isArray(step.when) ? step.when : []
@@ -527,9 +612,17 @@ async function ensureDispatcher(service, project, dept) {
   return created
 }
 
-async function dispatch(service, project, dept, candidate, text) {
+async function dispatch(service, project, dept, candidate, text, profile) {
   const parent = await ensureDispatcher(service, project, dept)
   const title = 'GitHub #' + candidate.issue.number + ' — ' + String(candidate.issue.title || '').slice(0, 80)
+
+  // Агент должен быть уже загружен OpenCode из `<config>/agents/<role>.md`:
+  // иначе сессия молча стартует агентом по умолчанию, без роли и её границ.
+  const agents = unwrap(await apiCall(service, 'GET', '/api/agent'))
+  if (Array.isArray(agents) && !agents.some((agent) => agent && agent.id === candidate.agent)) {
+    throw new Error('агент «' + candidate.agent + '» не загружен OpenCode — нет в <config>/agents/')
+  }
+
   const child = unwrap(await apiCall(service, 'POST', '/api/session', {
     parentID: parent.id,
     agent: candidate.agent,
@@ -537,7 +630,16 @@ async function dispatch(service, project, dept, candidate, text) {
     model: modelOf(),
   }))
   if (!child || !child.id) throw new Error('сессия задачи не создана')
-  await apiCall(service, 'POST', '/api/session/' + child.id + '/prompt', { text })
+  if (child.agent && child.agent !== candidate.agent) {
+    throw new Error('сессия стартовала агентом «' + child.agent + '», а не «' + candidate.agent + '»')
+  }
+
+  // Скиллы агента, разложенные в `<config>/skills`, прикрепляем к первому
+  // сообщению: они попадают в контекст сессии вместе с брифом.
+  const prompt = { text }
+  const skills = profile && Array.isArray(profile.skills) ? profile.skills : []
+  if (skills.length > 0) prompt.skills = skills.map((id) => ({ id }))
+  await apiCall(service, 'POST', '/api/session/' + child.id + '/prompt', prompt)
   return child.id
 }
 
@@ -560,6 +662,9 @@ function brief(project, dept, candidate, labels, type) {
   lines.push('Задача #' + issue.number + ' — ' + issue.title)
   lines.push('Проект: ' + project.id + ' | ' + dept.repo + (issue.html_url ? ' | ' + issue.html_url : ''))
   lines.push('Метки сейчас: ' + issueLabels(issue).join(', '))
+  const profile = (candidate && candidate.profile) || null
+  lines.push('Роль: ' + (candidate.agent || '—')
+    + (profile && profile.skills.length > 0 ? ' · скиллы: ' + profile.skills.join(', ') : ''))
   lines.push('')
 
   if (type === 'test') {
@@ -723,6 +828,19 @@ export async function tick(options) {
     if (!picked.candidate) { item.status = 'idle'; item.note = 'готовых задач нет'; continue }
     if (picked.active >= limits.maxActive) { item.status = 'busy'; item.note = 'лимит занят'; continue }
 
+    // Роль ступени должна иметь описание агента в `<config>/agents`; скиллы,
+    // которые она разрешает и которые уже разложены, прикрепим к промпту.
+    const profile = loadAgentProfile(paths.configDir, picked.candidate.agent)
+    picked.candidate.profile = profile
+    item.agent = picked.candidate.agent
+    item.agentSkills = profile.skills
+    if (profile.error) {
+      item.status = 'error'
+      item.note = profile.error
+      summary.errors += 1
+      continue
+    }
+
     const issue = picked.candidate.issue
     const key = project.id + ':' + issue.number
     const previous = state.last[key]
@@ -764,7 +882,7 @@ export async function tick(options) {
 
       const text = brief(project, dept, picked.candidate, labels, type)
       if (!options.dryRun) {
-        const session = await dispatch(service, project, dept, picked.candidate, text)
+        const session = await dispatch(service, project, dept, picked.candidate, text, profile)
         item.session = session
       }
       state.last[key] = { at: now, type }
