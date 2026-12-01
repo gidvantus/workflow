@@ -149,7 +149,7 @@ check(
   Object.fromEntries(proc.defaultProcess().tags.map((tag) => [tag.key, tag.title])),
   Object.fromEntries(proc.PROCESS_LABEL_KEYS.map((key) => [key, proc.DEFAULT_PROCESS_LABEL_TITLES[key]])),
 )
-check('у тегов по умолчанию агента нет', proc.defaultProcess().tags.every((tag) => tag.agent === null), true)
+check('у тегов по умолчанию агента нет', proc.defaultProcess().tags.every((tag) => !('agent' in tag)), true)
 check('ключей меток — 14', proc.PROCESS_LABEL_KEYS.length, 14)
 check(
   'каталог стражей',
@@ -402,74 +402,114 @@ check(
   'merged',
 )
 check(
-  'агенты приходят только из документа',
-  proc.tagsOfProcess(renamedProcess, { test: 'из-файла' }).agents.test,
-  null,
+  'агента у тега нет: только имена',
+  Object.keys(proc.tagsOfProcess(renamedProcess, { test: 'из-файла' })),
+  ['labels'],
 )
 
 console.log('\n=== версия 1 читается и переводится в теги ===')
 const legacy = {
   version: 1,
   labels: { ...proc.DEFAULT_PROCESS_LABELS },
-  steps: proc.defaultProcess().steps,
+  steps: proc.defaultProcess().steps.map(({ agent, ...rest }) => rest),
 }
 const legacyProcess = proc.processOf(legacy)
 check('старый документ — источник web', legacyProcess.source, 'web')
-check('версия внутренней формы — 2', legacyProcess.document.version, 2)
+check('версия внутренней формы — 3', legacyProcess.document.version, 3)
 check(
-  'тег версии 1: имя из labels, подпись — ключ, агент — null',
+  'тег версии 1: имя из labels, подпись — ключ, агента нет',
   legacyProcess.document.tags.find((tag) => tag.key === 'review'),
-  { key: 'review', name: 'for-code-review', title: 'review', agent: null },
+  { key: 'review', name: 'for-code-review', title: 'review' },
 )
+check('ступень версии 1 остаётся за диспетчером', legacyProcess.document.steps.find((row) => row.id === 'review').agent, null)
 check(
   'старый документ и новый дают разные отпечатки подписей',
   legacyProcess.digest !== saved.digest,
   true,
 )
 
-console.log('\n=== владение ступенью по входящим тегам ===')
-const agents = [
-  { code: 'dsh', enabled: true },
-  { code: 'opencode', enabled: true },
-  { code: 'verify-ci', enabled: true },
-  { code: 'off', enabled: false },
-]
-const owners = { review: 'opencode', test: 'dsh', ok: 'off', merged: null, dev: 'verify-ci' }
-check('тег opencode — владелец review', proc.stepOwnerOf(stepOf('review'), owners, agents), 'opencode')
-check('тег dsh владельцем не считается', proc.stepOwnerOf(stepOf('test'), owners, agents), null)
-check('тег выключенного агента владельцем не считается', proc.stepOwnerOf(stepOf('merge'), owners, agents), null)
-check('тег без агента владельцем не считается', proc.stepOwnerOf(stepOf('handoff-frontend'), owners, agents), null)
-check('тег чужого агента владельцем не считается', proc.stepOwnerOf(stepOf('route'), owners, agents), 'verify-ci')
+console.log('\n=== версия 2: агент на теге переезжает на ступень ===')
+const v2 = {
+  version: 2,
+  tags: proc.defaultProcess().tags.map((tag) => ({
+    ...tag,
+    agent: tag.key === 'review' ? 'opencode' : null,
+  })),
+  steps: proc.defaultProcess().steps.map(({ agent, ...rest }) => rest),
+}
+const converted = proc.processOf(v2)
+check('v2 — источник web', converted.source, 'web')
+check('v2 → v3: версия документа', converted.document.version, 3)
 check(
-  'входящие теги двух агентов дают двух владельцев',
-  proc.tagOwnersOf(['review', 'dev', 'review'], owners, agents),
-  ['opencode', 'verify-ci'],
+  'v2 → v3: агент ступени выведен из входящего тега',
+  converted.document.steps.find((row) => row.id === 'review').agent,
+  'opencode',
 )
-const withOwner = proc.defaultProcess()
-withOwner.tags.find((tag) => tag.key === 'review').agent = 'opencode'
-const ownedProcess = proc.processOf(withOwner)
+check(
+  'v2 → v3: у тега поля agent больше нет',
+  converted.document.tags.every((tag) => !('agent' in tag)),
+  true,
+)
+check(
+  'v2 → v3: чужая ступень остаётся за диспетчером',
+  converted.document.steps.find((row) => row.id === 'test').agent,
+  null,
+)
+
+console.log('\n=== владение ступенью по полю agent ===')
+const agents = [
+  { code: 'dsh', title: 'Диспетчер', enabled: true },
+  { code: 'opencode', title: 'OpenCode', enabled: true },
+  { code: 'verify-ci', title: 'Verify CI', enabled: true },
+  { code: 'off', title: 'Выключенный', enabled: false },
+]
+const owned = proc.defaultProcess()
+owned.steps.find((row) => row.id === 'review').agent = 'opencode'
+const ownedProcess = proc.processOf(owned)
+const reviewStep = ownedProcess.document.steps.find((row) => row.id === 'review')
+check('живой включённый агент — владелец ступени', proc.stepOwnerOf(reviewStep, agents), 'opencode')
+check('dsh владельцем не считается', proc.stepOwnerOf({ ...reviewStep, agent: 'dsh' }, agents), null)
+check('выключенный агент владельцем не считается', proc.stepOwnerOf({ ...reviewStep, agent: 'off' }, agents), null)
+check('ступень без агента у диспетчера', proc.stepOwnerOf(stepOf('review'), agents), null)
+check('неизвестный агент владельцем не считается', proc.stepOwnerOf({ ...reviewStep, agent: 'нет-такого' }, agents), null)
 check(
   'отданная ступень не попадает в план',
   proc.planOfProcess(
     ownedProcess.document,
     [{ item: 'a', labels: ['review'] }],
-    { skip: (step) => proc.stepOwnerOf(step, proc.tagsOfProcess(ownedProcess, {}).agents, agents) !== null },
+    { skip: (step) => proc.stepOwnerOf(step, agents) !== null },
   ),
   [],
 )
 check(
-  'карточка статуса называет отданные ступени',
-  proc.delegatedStepsOf(ownedProcess.document, proc.tagsOfProcess(ownedProcess, {}).agents, agents),
-  [{ id: 'review', title: 'Код-ревью', agent: 'opencode' }],
+  'назначение называет по каждому агенту его ступени',
+  proc.assignmentOf(ownedProcess.document, agents),
+  [
+    {
+      code: 'opencode',
+      title: 'OpenCode',
+      steps: [{ id: 'review', title: 'Код-ревью', role: 'code-review', kind: 'session', priority: 181, enabled: true }],
+    },
+    { code: 'verify-ci', title: 'Verify CI', steps: [] },
+  ],
 )
 check(
-  'выключенный агент возвращает ступень диспетчеру',
-  proc.delegatedStepsOf(
-    ownedProcess.document,
-    proc.tagsOfProcess(ownedProcess, {}).agents,
-    agents.map((agent) => (agent.code === 'opencode' ? { ...agent, enabled: false } : agent)),
-  ),
-  [],
+  'выключенный агент в назначение не попадает',
+  proc.assignmentOf(ownedProcess.document, agents).map((entry) => entry.code),
+  ['opencode', 'verify-ci'],
+)
+check(
+  'выключенная ступень остаётся в списке назначения',
+  proc.assignmentOf(
+    (() => {
+      const document = proc.defaultProcess()
+      document.steps.find((row) => row.id === 'review').agent = 'opencode'
+      document.steps.find((row) => row.id === 'review').enabled = false
+      return document
+    })(),
+    agents,
+  )[0].steps[0].enabled,
+  false,
 )
 const withRole = proc.defaultProcess()
 withRole.steps[0].role = 'нет-такой'

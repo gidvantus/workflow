@@ -206,7 +206,7 @@ function readDefaults() {
   for (const match of titlesBlock.matchAll(/"([A-Za-z]+)":\s*"([^"]+)"/g)) {
     titles[match[1]] = match[2]
   }
-  const tags = keys.map((key) => ({ key, name: labels[key], title: titles[key], agent: null }))
+  const tags = keys.map((key) => ({ key, name: labels[key], title: titles[key] }))
 
   const guards = [...guardsBlock.matchAll(/\(\s*"([A-Za-z-]+)",\s*"([^"]+)"\s*\)/g)].map((match) => ({
     id: match[1],
@@ -231,6 +231,7 @@ function readDefaults() {
       title,
       kind: pick('kind', 'session'),
       role: pick('role', null),
+      agent: pick('agent', null),
       when,
       unless: pick('unless', []),
       put: pick('put', []),
@@ -249,7 +250,7 @@ const { document: defaults, guards: defaultGuards } = readDefaults()
 const tagName = (key) => defaults.tags.find((tag) => tag.key === key)?.name ?? ''
 
 // Шапка разбора: если разбор исходника сломался, дальше проверять нечего.
-check('документ умолчаний: версия формата', defaults.version, 2)
+check('документ умолчаний: версия формата', defaults.version, 3)
 check('документ умолчаний: ступеней', defaults.steps.length, 13)
 check('документ умолчаний: ключей тегов', defaults.tags.length, 14)
 check('документ умолчаний: стражей', defaultGuards.length, 7)
@@ -483,7 +484,7 @@ check('все ступени выключены: ступеней', nothingEnabl
 check('все ступени выключены: проводов', nothingEnabled.wires.length, 0)
 check('все ступени выключены: все метки вне схемы', nothingEnabled.unused.length, 14)
 
-const noSteps = buildProcessGraph({ version: 2, tags: defaults.tags, steps: [] }, defaultGuards)
+const noSteps = buildProcessGraph({ version: 3, tags: defaults.tags, steps: [] }, defaultGuards)
 check('пустой документ: ступеней', noSteps.steps.length, 0)
 check('пустой документ: проводов', noSteps.wires.length, 0)
 
@@ -653,7 +654,7 @@ const backwardBase = {
   enabled: true,
 }
 const backwardDocument = {
-  version: 2,
+  version: 3,
   tags: defaults.tags,
   steps: [
     { ...backwardBase, id: 'early', title: 'Ранняя', when: ['progress'], priority: 10 },
@@ -731,44 +732,50 @@ check('подписи причин: две разные строки', new Set(O
 assert('правило провода описано словами', typeof WIRE_RULE === 'string' && WIRE_RULE.length > 20, WIRE_RULE)
 
 // ---------------------------------------------------------------------------
-// 7. Нормализация v1 и таблица процесса: подписи приходят с сервера, колонка агента
-//    стоит на восьмом месте, а ширин таблицы остаётся ровно один набор.
+// 7. Документ процесса версии 3: сервер отдаёт готовую форму, фронт её не переписывает,
+//    колонка агента стоит на восьмом месте, а ширин таблицы остаётся ровно один набор.
 
-const legacyLabels = Object.fromEntries(defaults.tags.map((tag) => [tag.key, tag.name]))
-legacyLabels.review = 'code-review'
-const legacyDocument = { version: 1, labels: legacyLabels, steps: defaults.steps }
 const originalFetch = globalThis.fetch
 try {
-  globalThis.fetch = async () => new Response(JSON.stringify({
-    document: legacyDocument,
-    defaults,
-    roles: [],
-    guards: defaultGuards,
-  }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-  const normalized = await processApi.getProcess(79)
-  check('v1: нормализованная версия', normalized.document?.version, 2)
-  check('v1: имя legacy-тега сохранено', normalized.document?.tags.find((tag) => tag.key === 'review')?.name, 'code-review')
+  const savedV3 = {
+    ...defaults,
+    steps: defaults.steps.map((step, index) =>
+      index === 3 ? { ...step, agent: 'opencode' } : step,
+    ),
+  }
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({ document: savedV3, defaults, roles: [], guards: defaultGuards }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  const loaded = await processApi.getProcess(79)
+  check('v3: версия документа', loaded.document?.version, 3)
   check(
-    'v1: подпись взята из defaults',
-    normalized.document?.tags.find((tag) => tag.key === 'review'),
-    { key: 'review', name: 'code-review', title: defaults.tags.find((tag) => tag.key === 'review').title, agent: null },
+    'v3: агент ступени на месте',
+    loaded.document?.steps.find((step) => step.id === 'review')?.agent,
+    'opencode',
   )
   check(
-    'v1: все 14 подписей совпадают с defaults',
-    normalized.document?.tags.map((tag) => tag.title),
-    processApi.PROCESS_LABEL_KEYS.map((key) => defaults.tags.find((tag) => tag.key === key).title),
+    'v3: у тегов поля agent нет',
+    loaded.document?.tags.every((tag) => !('agent' in tag)),
+    true,
   )
 
   let savedBody = null
   globalThis.fetch = async (_path, init) => {
     savedBody = JSON.parse(init.body)
-    return new Response(JSON.stringify({ revision: 1, document: normalized.document }), {
+    return new Response(JSON.stringify({ revision: 1, document: savedBody }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     })
   }
-  await processApi.saveProcess(79, normalized.document)
-  check('сохранение всегда отправляет v2', savedBody.version, 2)
+  await processApi.saveProcess(79, loaded.document)
+  check('сохранение отправляет версию 3', savedBody.version, 3)
+  check(
+    'сохранение не возвращает агента на тег',
+    savedBody.tags.every((tag) => !('agent' in tag)),
+    true,
+  )
 } finally {
   globalThis.fetch = originalFetch
 }

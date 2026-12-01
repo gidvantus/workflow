@@ -63,6 +63,7 @@ from app.models.department import Department
 from app.models.project import Project
 from app.models.registry import RegistryDocument
 from app.project_refs import project_ref
+from app.schemas.process import to_process_v3
 from app.schemas.registry import RegistryRebuildResponse, RegistryStoredResponse
 
 router = APIRouter(prefix="/api/registry", tags=["registry"])
@@ -529,7 +530,8 @@ def _department_row(department: Department) -> dict[str, Any]:
     # Пустой документ (`{}`) в колонку не попадает: ручка принимает только проверенную форму,
     # а `{}` там отвергается — проверка здесь оставлена на случай правки колонки руками.
     process = department.process
-    row["process"] = process if isinstance(process, dict) and process else None
+    canonical = to_process_v3(process) if isinstance(process, dict) and process else None
+    row["process"] = canonical if canonical else None
     telegram = _telegram(department)
     if telegram is not None:
         row["telegram"] = telegram

@@ -232,13 +232,22 @@ function wouldChange(file, document) {
 }
 
 // `/api/registry` отдаёт ещё и `agents` — реестр агентов DSH с heartbeat
-// (`status.seen_at`), который меняется на каждом тике. Кешу OpenCode он не нужен:
-// проекты от него не зависят, а файл из-за него переписывался бы впустую.
-// Остальные локальные ключи (`default`, …) по-прежнему сохраняет overlay.
+// (`status.seen_at`), который меняется на каждом тике. Живое состояние в кеш не едет:
+// у каждого агента снимается только `status`, а `code`, `title`, `runtime` и `enabled`
+// остаются. Гость должен отличать «я выключен» от «я владелец ступени»; а без heartbeat
+// в кеше файл не переписывается впустую. Остальные локальные ключи (`default`, …)
+// по-прежнему сохраняет overlay.
 function withoutVolatile(document) {
   if (!document || typeof document !== 'object') return document
   const copy = Object.assign({}, document)
-  delete copy.agents
+  if (Array.isArray(copy.agents)) {
+    copy.agents = copy.agents.map((agent) => {
+      if (!agent || typeof agent !== 'object') return agent
+      const { status, ...rest } = agent
+      void status
+      return rest
+    })
+  }
   return copy
 }
 

@@ -10,15 +10,14 @@
  * отдела нет, диспетчер исполняет `defaults`), `defaults` — документ по умолчанию сразу,
  * чтобы кнопка «Сбросить к умолчанию» работала без второго запроса, `roles` и `guards` —
  * справочники для выпадающих списков. Своей копии каталога стражей фронт не держит.
- * Агенты для выбора на теге приходят отдельной ручкой `GET /api/agents`.
+ * Агенты для выбора в строке ступени приходят отдельной ручкой `GET /api/agents`.
  *
- * **Версия документа.** Сервер пишет версию 2 (`tags` вместо `labels`), но стенд может
- * хранить версию 1. `readDocument` нормализует обе в памяти: тег версии 1 получает
- * подпись из `defaults` того же ответа (если её нет — `key`) и `agent = null`.
- * Сохранение всегда отправляет версию 2.
+ * **Версия документа.** Сервер отдаёт и пишет версию 3: агент живёт на ступени
+ * (`steps[].agent`), у тега его больше нет. Старый документ сервер приводит к версии 3
+ * на чтении, поэтому нормализации старого формата на клиенте нет.
  *
- * Ступень ссылается на **ключи** тегов (`dev`, `review`, …), а не на имена: имена, подписи
- * и агенты живут в `tags` документа, и переименование тега не трогает ступени. `priority` —
+ * Ступень ссылается на **ключи** тегов (`dev`, `review`, …), а не на имена: имена и
+ * подписи живут в `tags` документа, и переименование тега не трогает ступени. `priority` —
  * порядок, целое 1..999; шаг между соседними ступенями умолчаний — 60, чтобы новую
  * вставлять между любыми двумя без перенумерации.
  *
@@ -80,6 +79,8 @@ export type ProcessStep = {
   title: string;
   kind: ProcessStepKind;
   role: ProcessStepRole;
+  /** Код агента, который берёт ступень; `null` — ступень берёт диспетчер (`dsh`). */
+  agent: string | null;
   /** Входящие метки: все должны стоять (не пусто — у ступени без входа нет смысла). */
   when: ProcessLabelKey[];
   /** Исключающие метки: ни одной не должно стоять. */
@@ -96,15 +97,13 @@ export type ProcessStep = {
   enabled: boolean;
 };
 
-/** Тег проекта: имя метки на GitHub, подпись для глаза и ответственный агент. */
+/** Тег проекта: имя метки на GitHub и подпись для глаза. */
 export type ProcessTag = {
   key: ProcessLabelKey;
   /** Метка на GitHub (`for-code-review`); переименование не трогает ступени. */
   name: string;
   /** Подпись для глаза («На код-ревью»); приходит с сервера, своей копии у фронта нет. */
   title: string;
-  /** Код живого агента или `null` — «ступень берёт диспетчер». */
-  agent: string | null;
 };
 
 /** Документ процесса: то, что лежит в колонке отдела и уходит в `PUT` целиком. */
@@ -165,6 +164,7 @@ function readSteps(value: unknown): ProcessStep[] {
     title: String(step.title ?? ''),
     kind: (step.kind === 'route' || step.kind === 'auto' ? step.kind : 'session') as ProcessStepKind,
     role: step.role === null || step.role === undefined ? null : String(step.role),
+    agent: typeof step.agent === 'string' && step.agent !== '' ? step.agent : null,
     when: readLabelKeys(step.when),
     unless: readLabelKeys(step.unless),
     put: readLabelKeys(step.put),
@@ -184,7 +184,7 @@ function readLabelKeys(value: unknown): ProcessLabelKey[] {
   );
 }
 
-/** Теги версии 2; недостающий ключ заполняется пустым тегом, чтобы строки не пропали. */
+/** Теги версии 3; недостающий ключ заполняется пустым тегом, чтобы строки не пропали. */
 function readTags(value: unknown): ProcessTag[] {
   const byKey = new Map<ProcessLabelKey, Record<string, unknown>>();
   if (Array.isArray(value)) {
@@ -204,42 +204,17 @@ function readTags(value: unknown): ProcessTag[] {
       key,
       name: typeof tag?.name === 'string' ? tag.name : '',
       title: typeof tag?.title === 'string' && tag.title !== '' ? tag.title : key,
-      agent: typeof tag?.agent === 'string' && tag.agent !== '' ? tag.agent : null,
     };
   });
 }
 
-/** Теги версии 1: `labels` объектом; подпись — из умолчаний, агент — диспетчер. */
-function readLegacyTags(
-  value: Record<string, unknown>,
-  defaults: ProcessDocument | null,
-): ProcessTag[] {
-  const titles = new Map((defaults?.tags ?? []).map((tag) => [tag.key, tag.title]));
-  return PROCESS_LABEL_KEYS.map((key) => ({
-    key,
-    name: typeof value[key] === 'string' ? (value[key] as string) : '',
-    title: titles.get(key) ?? key,
-    agent: null,
-  }));
-}
-
-function readDocument(value: unknown, defaults: ProcessDocument | null = null): ProcessDocument | null {
-  if (!isRecord(value) || !Array.isArray(value.steps)) {
-    return null;
-  }
-  let tags: ProcessTag[] | null = null;
-  if (Array.isArray(value.tags)) {
-    tags = readTags(value.tags);
-  } else if (isRecord(value.labels)) {
-    tags = readLegacyTags(value.labels, defaults);
-  }
-  if (tags === null) {
+function readDocument(value: unknown): ProcessDocument | null {
+  if (!isRecord(value) || !Array.isArray(value.tags) || !Array.isArray(value.steps)) {
     return null;
   }
   return {
-    // Фронт всегда пишет версию 2: старый документ нормализуется в памяти при чтении.
-    version: 2,
-    tags,
+    version: 3,
+    tags: readTags(value.tags),
     steps: readSteps(value.steps),
   };
 }
@@ -258,9 +233,9 @@ function readProcessBody(value: unknown): ProcessResponse {
   const body = isRecord(value) ? value : {};
   const defaults = readDocument(body.defaults);
   return {
-    document: readDocument(body.document, defaults),
+    document: readDocument(body.document),
     // Без умолчаний экран нечего сбрасывать: пустой документ честнее выдуманного.
-    defaults: defaults ?? { version: 2, tags: [], steps: [] },
+    defaults: defaults ?? { version: 3, tags: [], steps: [] },
     roles: Array.isArray(body.roles) ? body.roles.filter((role): role is string => typeof role === 'string') : [],
     guards: readGuards(body.guards),
   };

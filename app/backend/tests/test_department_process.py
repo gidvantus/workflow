@@ -37,7 +37,7 @@ from app.process_defaults import (
 )
 from app.schemas.process import (
     SHAPE_INVALID,
-    STEP_AGENTS_CONFLICT,
+    STEP_AGENT_UNKNOWN,
     STEP_GUARD_UNKNOWN,
     STEP_ID_DUPLICATE,
     STEP_KIND_UNKNOWN,
@@ -46,7 +46,6 @@ from app.schemas.process import (
     STEP_PRIORITY_INVALID,
     STEP_ROLE_UNKNOWN,
     STEP_ROUTE_GUARD,
-    TAG_AGENT_UNKNOWN,
     TAG_NAME_DUPLICATE,
     TAG_NAME_EMPTY,
     TAG_TITLE_EMPTY,
@@ -66,10 +65,8 @@ DEVELOPMENT_KIND_ID = 1
 # `by-findings`) в справочнике не живут — они правила выбора, а не роли.
 ROLE_CODES = [code for code, _ in DEFAULT_ROLES]
 
-# Живые агенты для проверки тегов: диспетчер, два гостя и выключенный агент.
+# Живые агенты для проверки ступени: диспетчер, два гостя и выключенный агент.
 AGENT_CODES = ["dsh", "opencode", "verify-ci", "off"]
-# Владельцем ступени может быть только включённый гость; `dsh` и `off` им не считаются.
-OWNER_AGENT_CODES = ["opencode", "verify-ci"]
 
 # Таблица ступеней по умолчанию — **литерал из постановки** `#67`: id, приоритет, вид,
 # роль, входящие теги, «кроме», ставит, снимает, страж. Порядок строк — порядок
@@ -317,9 +314,11 @@ def test_default_tags_cover_every_key_in_contract_order() -> None:
     assert [tag["key"] for tag in document["tags"]] == list(LABEL_KEYS)
     assert {tag["key"]: tag["name"] for tag in document["tags"]} == DEFAULT_LABELS
     assert {tag["key"]: tag["title"] for tag in document["tags"]} == DEFAULT_LABEL_TITLES
-    assert {tag["agent"] for tag in document["tags"]} == {None}
+    assert all(set(tag) == {"key", "name", "title"} for tag in document["tags"])
     assert list(document) == ["version", "tags", "steps"]
     assert document["version"] == PROCESS_VERSION
+    assert PROCESS_VERSION == 3
+    assert all(step["agent"] is None for step in document["steps"])
 
 
 def test_guards_catalogue_is_fixed() -> None:
@@ -347,9 +346,7 @@ def test_guards_catalogue_is_fixed() -> None:
 def test_defaults_pass_their_own_validation_unchanged() -> None:
     """Документ по умолчанию — уже канонический: проверка не двигает и не теряет ключей."""
     document = default_process()
-    assert (
-        validate_process_document(document, ROLE_CODES, AGENT_CODES, OWNER_AGENT_CODES) == document
-    )
+    assert validate_process_document(document, ROLE_CODES, AGENT_CODES) == document
 
 
 def test_defaults_do_not_leak_between_calls() -> None:
@@ -386,16 +383,19 @@ def test_get_returns_saved_document(client: TestClient, department_id: int) -> N
     assert response.json()["document"] == document
 
 
-def test_get_returns_v1_document_as_is(
+def test_get_converts_v1_document_to_v3(
     client: TestClient,
     department_id: int,
     session_factory: sessionmaker[Session],
 ) -> None:
-    """Стенд с процессом версии 1 получает документ как лежит: конвертирует фронт."""
+    """Стенд с процессом версии 1 получает документ версии 3: ступени без агента."""
     v1 = {
         "version": 1,
         "labels": dict(DEFAULT_LABELS),
-        "steps": default_process()["steps"],
+        "steps": [
+            {key: value for key, value in step.items() if key != "agent"}
+            for step in default_process()["steps"]
+        ],
     }
     with session_factory() as session:
         department = session.get(Department, department_id)
@@ -403,13 +403,46 @@ def test_get_returns_v1_document_as_is(
         department.process = v1
         session.commit()
 
-    response = client.get(_process_url(department_id))
-    assert response.status_code == 200, response.text
-    assert response.json()["document"] == v1
+    body = client.get(_process_url(department_id)).json()["document"]
+    assert body["version"] == PROCESS_VERSION
+    assert all(set(tag) == {"key", "name", "title"} for tag in body["tags"])
+    assert all(step["agent"] is None for step in body["steps"])
+    assert _tag(body, "review")["name"] == DEFAULT_LABELS["review"]
+
+
+def test_get_converts_v2_document_to_v3(
+    client: TestClient,
+    department_id: int,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """Агент тега v2 переезжает в поле ступени при чтении и уходит с тега."""
+    v2 = {
+        "version": 2,
+        "tags": [
+            {**tag, "agent": "opencode" if tag["key"] == "review" else None}
+            for tag in default_process()["tags"]
+        ],
+        "steps": [
+            {key: value for key, value in step.items() if key != "agent"}
+            for step in default_process()["steps"]
+        ],
+    }
+    with session_factory() as session:
+        department = session.get(Department, department_id)
+        assert department is not None
+        department.process = v2
+        session.commit()
+
+    body = client.get(_process_url(department_id)).json()["document"]
+    assert body["version"] == PROCESS_VERSION
+    assert all("agent" not in tag for tag in body["tags"])
+    by_id = {step["id"]: step for step in body["steps"]}
+    assert by_id["review"]["agent"] == "opencode"
+    assert by_id["test"]["agent"] is None
 
 
 def test_put_rejects_v1_document(client: TestClient, department_id: int) -> None:
-    """Сохранение принимает только v2: старый документ обязан пройти через фронт."""
+    """Сохранение v1 не принимает: старая форма отклоняется, клиент шлёт v3."""
     v1 = {
         "version": 1,
         "labels": dict(DEFAULT_LABELS),
@@ -516,12 +549,13 @@ def test_put_normalizes_document(client: TestClient, department_id: int) -> None
     assert "лишний" not in _first_step(saved)
     assert _first_step(saved)["enabled"] is True
     assert _tag(saved, "dev")["name"] == "ready-for-dev"
-    assert set(_tag(saved, "dev")) == {"key", "name", "title", "agent"}
+    assert set(_tag(saved, "dev")) == {"key", "name", "title"}
     assert set(_first_step(saved)) == {
         "id",
         "title",
         "kind",
         "role",
+        "agent",
         "when",
         "unless",
         "put",
@@ -564,34 +598,32 @@ def test_put_accepts_roles_resolvers(client: TestClient, department_id: int) -> 
     assert client.put(_process_url(department_id), json=document).status_code == 200
 
 
-def test_put_accepts_live_agent_on_tag(
+def test_put_accepts_live_agent_on_step(
     client: TestClient,
     department_id: int,
     open_code_agent: None,
 ) -> None:
-    """Тег с кодом живого агента сохраняется и возвращается документом."""
+    """Ступень с кодом живого агента сохраняется и возвращается документом."""
     document = default_process()
-    _tag(document, "review")["agent"] = "opencode"
+    _first_step(document)["agent"] = "opencode"
     response = client.put(_process_url(department_id), json=document)
     assert response.status_code == 200, response.text
-    assert _tag(response.json()["document"], "review")["agent"] == "opencode"
+    assert _first_step(response.json()["document"])["agent"] == "opencode"
 
 
-def test_put_accepts_step_with_disabled_agent_tag(
+def test_put_accepts_step_with_disabled_agent(
     client: TestClient,
     department_id: int,
 ) -> None:
-    """Выключенный агент остаётся допустимым кодом тега, но не владеет ступенью."""
+    """Выключенный агент остаётся допустимым кодом ступени: ступень уходит диспетчеру."""
     for code, enabled in (("opencode", True), ("verify-ci", False)):
         created = client.post("/api/agents", json={"code": code, "title": code, "enabled": enabled})
         assert created.status_code == 201, created.text
     document = default_process()
-    _tag(document, "review")["agent"] = "opencode"
-    _tag(document, "test")["agent"] = "verify-ci"
-    document["steps"][3]["when"] = ["review", "test"]
+    _first_step(document)["agent"] = "verify-ci"
     response = client.put(_process_url(department_id), json=document)
     assert response.status_code == 200, response.text
-    assert response.json()["document"]["steps"][3]["when"] == ["review", "test"]
+    assert _first_step(response.json()["document"])["agent"] == "verify-ci"
 
 
 def test_put_hides_deleted_department(client: TestClient, department_id: int) -> None:
@@ -606,7 +638,7 @@ def test_put_hides_deleted_department(client: TestClient, department_id: int) ->
 def _rejects(document: Any) -> str:
     """Текст отказа на документе: `ProcessError` из чистой проверки."""
     with pytest.raises(ProcessError) as caught:
-        validate_process_document(document, ROLE_CODES, AGENT_CODES, OWNER_AGENT_CODES)
+        validate_process_document(document, ROLE_CODES, AGENT_CODES)
     return str(caught.value)
 
 
@@ -658,10 +690,10 @@ def test_rejects_empty_tag_title(title: Any) -> None:
     assert _rejects(document) == TAG_TITLE_EMPTY.format(key="merged")
 
 
-def test_rejects_unknown_tag_agent() -> None:
+def test_rejects_unknown_step_agent() -> None:
     document = default_process()
-    _tag(document, "review")["agent"] = "нет-такого"
-    assert _rejects(document) == TAG_AGENT_UNKNOWN.format(code="нет-такого")
+    document["steps"][3]["agent"] = "нет-такого"
+    assert _rejects(document) == STEP_AGENT_UNKNOWN.format(id="review", code="нет-такого")
 
 
 def test_rejects_step_without_incoming_tags() -> None:
@@ -725,65 +757,74 @@ def test_rejects_route_step_without_route_guard() -> None:
     assert _rejects(document) == STEP_ROUTE_GUARD.format(id="route")
 
 
-@pytest.mark.parametrize("other_agent", [None, "dsh", "off"], ids=["no-agent", "dsh", "disabled"])
-def test_accepts_step_with_at_most_one_guest_owner(other_agent: str | None) -> None:
-    """Диспетчер, пустой тег и выключенный агент не создают конфликт с гостем."""
+def test_accepts_step_with_any_when_tags() -> None:
+    """Входящие теги больше не задают владельца: конфликта «двух агентов» нет."""
     document = default_process()
-    _tag(document, "review")["agent"] = "opencode"
-    _tag(document, "test")["agent"] = other_agent
     document["steps"][3]["when"] = ["review", "test"]
-    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES, OWNER_AGENT_CODES)
+    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
     assert saved["steps"][3]["when"] == ["review", "test"]
+    assert saved["steps"][3]["agent"] is None
 
 
-def test_rejects_step_with_tags_of_two_agents() -> None:
-    """Входящие теги двух включённых гостей: ступень не знает, кому её отдать."""
+def test_converts_v2_agent_on_tag_to_step_agent() -> None:
+    """v2 → v3: агент ступени — единственный код тега не `dsh` среди её `when`."""
     document = default_process()
-    _tag(document, "review")["agent"] = "opencode"
-    _tag(document, "test")["agent"] = "verify-ci"
-    document["steps"][3]["when"] = ["review", "test"]
-    assert _rejects(document) == STEP_AGENTS_CONFLICT.format(
-        id="review", a="opencode", b="verify-ci"
-    )
+    document["version"] = 2
+    document["tags"] = [
+        {**tag, "agent": "opencode" if tag["key"] == "review" else None} for tag in document["tags"]
+    ]
+    for step in document["steps"]:
+        step.pop("agent")
+    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    assert saved["version"] == 3
+    assert all("agent" not in tag for tag in saved["tags"])
+    by_id = {step["id"]: step for step in saved["steps"]}
+    assert by_id["review"]["agent"] == "opencode"
+    assert by_id["test"]["agent"] is None
+
+
+def test_v2_dsh_tag_does_not_give_agent() -> None:
+    """Тег, отданный диспетчеру, ступень не отбирает: `dsh` — не владелец."""
+    document = default_process()
+    document["version"] = 2
+    document["tags"] = [
+        {**tag, "agent": "dsh" if tag["key"] == "review" else None} for tag in document["tags"]
+    ]
+    for step in document["steps"]:
+        step.pop("agent")
+    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    assert {step["agent"] for step in saved["steps"]} == {None}
 
 
 def test_tags_are_checked_before_steps() -> None:
     """Порядок отказов: опечатка в ключе тега называется раньше ошибки ступени."""
     document = default_process()
-    document["tags"].append({"key": "какая-то", "name": "метка", "title": "Метка", "agent": None})
+    document["tags"].append({"key": "какая-то", "name": "метка", "title": "Метка"})
     _first_step(document)["when"] = []
     assert _rejects(document) == TAG_UNKNOWN.format(key="какая-то")
 
 
-def test_step_when_is_checked_before_duplicate_id() -> None:
-    """Внутри ступени «нет входящих тегов» называется раньше дубля id."""
+def test_step_duplicate_id_is_checked_before_when() -> None:
+    """Внутри ступени дубль id называется раньше пустого `when`."""
     document = default_process()
     document["steps"][1]["id"] = "mockup"
     document["steps"][1]["when"] = []
-    assert _rejects(document) == STEP_NO_WHEN.format(id="mockup")
+    assert _rejects(document) == STEP_ID_DUPLICATE.format(id="mockup")
 
 
-def test_put_rejects_step_with_two_agents_and_keeps_everything(
+def test_put_rejects_unknown_step_agent_and_keeps_everything(
     api_client: TestClient, department_id: int
 ) -> None:
-    """422 по ступени с двумя агентами не пишет ни процесс, ни ревизию реестра."""
-    for code, title in (("opencode", "OpenCode"), ("verify-ci", "Verify CI")):
-        created = api_client.post("/api/agents", json={"code": code, "title": title})
-        assert created.status_code == 201, created.text
-
+    """422 по неизвестному агенту ступени не пишет ни процесс, ни ревизию реестра."""
     _rebuild(api_client)
     before = api_client.get("/api/registry", headers=HEADERS)
     assert before.status_code == 200, before.text
     document = default_process()
-    _tag(document, "review")["agent"] = "opencode"
-    _tag(document, "test")["agent"] = "verify-ci"
-    document["steps"][3]["when"] = ["review", "test"]
+    document["steps"][3]["agent"] = "blabla"
 
     response = api_client.put(_process_url(department_id), json=document)
     assert response.status_code == 422
-    assert response.json()["detail"] == STEP_AGENTS_CONFLICT.format(
-        id="review", a="opencode", b="verify-ci"
-    )
+    assert response.json()["detail"] == STEP_AGENT_UNKNOWN.format(id="review", code="blabla")
     assert api_client.get(_process_url(department_id)).json()["document"] is None
     after = api_client.get("/api/registry", headers=HEADERS)
     assert after.status_code == 200, after.text

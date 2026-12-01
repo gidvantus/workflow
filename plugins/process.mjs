@@ -5,15 +5,18 @@
 // GitHub. Вторая — источник правды: таблица ступеней и имена меток живут в одном месте,
 // а диспетчер только исполняет то, что вернул матчер.
 //
-// Документ процесса: `{version, tags, steps}`. Тег: `{key, name, title, agent}`. Ступень:
-// `{id, title, kind, role, when, unless, put, drop, guard, priority, enabled}`. Тег в
+// Документ процесса: `{version, tags, steps}`. Тег: `{key, name, title}`. Ступень:
+// `{id, title, kind, role, agent, when, unless, put, drop, guard, priority, enabled}`. Тег в
 // ступени — **ключ** из `PROCESS_LABEL_KEYS`, имя тега на GitHub — `tag.name`, подпись для
-// глаза — `tag.title`, агент ступени — `tag.agent`. Поэтому переименование тега в вебе не
-// меняет таблицу ступеней.
+// глаза — `tag.title`, агент ступени — `step.agent` (`null` — её берёт диспетчер). Поэтому
+// переименование тега в вебе не меняет таблицу ступеней.
 //
-// Версия 2 пришла на смену `labels`: диспетчер обязан читать и версию 1 (стенды с
-// сохранённым старым процессом), но внутренняя форма у обеих одна — `tags`. Версия 1
-// переводится так: имя из `labels`, подпись — ключ, агент — `null`.
+// Версия 3 перенесла агента с тега на ступень: одно правило владения вместо вывода из
+// `when`-тегов, и конфликт «входящие теги двух агентов» исчез. Диспетчер обязан читать и
+// версию 2 (агент на теге) и версию 1 (`labels`): обе приводятся к одной внутренней форме
+// версии 3. Версия 1 переводится так: имя из `labels`, подпись — ключ, агент ступени —
+// `null`. Версия 2: имя и подпись из `tags`, агент ступени — единственный код тега, не
+// равный `dsh`, среди её `when`-ключей.
 //
 // Копия таблицы умолчаний есть и в Python (`app/backend/app/process_defaults.py`):
 // `api` собирается из `app/backend`, диспетчер — из `plugins`, и файл репозитория не
@@ -23,13 +26,16 @@
 
 import crypto from 'node:crypto'
 
-/** Версия формата, которую пишет веб. Диспетчер читает ещё и версию 1. */
-export const PROCESS_VERSION = 2
+/** Версия формата, которую пишет веб. Диспетчер читает ещё версии 2 и 1. */
+export const PROCESS_VERSION = 3
 
-/** Версия 1 с `labels`: только для чтения стендов, веб её больше не сохраняет. */
-export const LEGACY_PROCESS_VERSION = 1
+/** Версия 2 с агентом на теге: только для чтения стендов, веб её больше не сохраняет. */
+export const LEGACY_PROCESS_VERSION = 2
 
-/** Код диспетчера: тег, отданный ему, владельцем ступени не считается. */
+/** Версия 1 с `labels`: только для чтения стендов. */
+export const V1_PROCESS_VERSION = 1
+
+/** Код диспетчера: ступень, отданная ему, берёт он сам. */
 export const DISPATCHER_AGENT_CODE = 'dsh'
 
 /** Ключи меток: порядок фиксирован и совпадает с порядком блока имён на экране. */
@@ -160,6 +166,7 @@ function step(priority, id, title, when, extra = {}) {
     title,
     kind: extra.kind || 'session',
     role: extra.role || null,
+    agent: extra.agent || null,
     when: [...when],
     unless: [...(extra.unless || [])],
     put: [...(extra.put || [])],
@@ -264,7 +271,6 @@ export function defaultProcess() {
       key,
       name: DEFAULT_PROCESS_LABELS[key],
       title: DEFAULT_PROCESS_LABEL_TITLES[key],
-      agent: null,
     })),
     steps: DEFAULT_PROCESS_STEPS.map((row) => ({
       ...row,
@@ -335,15 +341,18 @@ function priorityOf(raw, stepId, problems) {
 }
 
 /**
- * Теги документа в одной внутренней форме — для обеих версий.
+ * Теги документа в одной внутренней форме и карта «ключ → агент» для конверсии v2.
  *
- * Версия 2: `tags` массивом, каждый `{key, name, title, agent}`. Версия 1: `labels`
- * объектом, тег из него получает `title = key` и `agent = null`. Возвращает `null`,
- * если набор неполный или чужой: подставлять умолчания вместо опечатки значит молча
- * работать по другим тегам, чем человек сохранил.
+ * Версия 3: `tags` массивом, каждый `{key, name, title}`. Версия 2: то же плюс `agent`
+ * на теге — из него выводится агент ступени. Версия 1: `labels` объектом, тег из него
+ * получает `title = key` и агента не даёт. Возвращает `null`, если набор неполный или
+ * чужой: подставлять умолчания вместо опечатки значит молча работать по другим тегам,
+ * чем человек сохранил.
+ *
+ * @returns {{tags: object[], tagAgents: Record<string, string>}|null}
  */
 function tagsOfDocument(value, problems) {
-  if (value.version === LEGACY_PROCESS_VERSION) {
+  if (value.version === V1_PROCESS_VERSION) {
     if (!isObject(value.labels)) {
       problems.push('Нужен объект процесса с полями version, labels, steps')
       return null
@@ -360,9 +369,9 @@ function tagsOfDocument(value, problems) {
         problems.push(`Имя тега пустое: «${key}»`)
         continue
       }
-      tags.push({ key, name: name.trim(), title: key, agent: null })
+      tags.push({ key, name: name.trim(), title: key })
     }
-    return tags.length === PROCESS_LABEL_KEYS.length ? tags : null
+    return tags.length === PROCESS_LABEL_KEYS.length ? { tags, tagAgents: {} } : null
   }
 
   if (!Array.isArray(value.tags)) {
@@ -388,6 +397,7 @@ function tagsOfDocument(value, problems) {
   }
 
   const tags = []
+  const tagAgents = {}
   const names = new Set()
   for (const key of PROCESS_LABEL_KEYS) {
     const entry = byKey.get(key)
@@ -409,10 +419,14 @@ function tagsOfDocument(value, problems) {
       problems.push(`Подпись тега длиннее 100 символов: «${key}»`)
       continue
     }
-    const agent = entry.agent === undefined ? null : entry.agent
-    if (agent !== null && !isText(agent)) {
-      problems.push(`Агент тега «${key}» задан не кодом`)
-      continue
+    const agent = entry.agent
+    if (agent !== undefined && agent !== null) {
+      if (!isText(agent)) {
+        problems.push(`Агент тега «${key}» задан не кодом`)
+        continue
+      }
+      const code = agent.trim()
+      if (code !== DISPATCHER_AGENT_CODE) tagAgents[key] = code
     }
     const trimmed = name.trim()
     if (names.has(trimmed)) {
@@ -420,17 +434,27 @@ function tagsOfDocument(value, problems) {
       continue
     }
     names.add(trimmed)
-    tags.push({ key, name: trimmed, title: title.trim(), agent: agent === null ? null : agent.trim() })
+    tags.push({ key, name: trimmed, title: title.trim() })
   }
-  return tags.length === PROCESS_LABEL_KEYS.length ? tags : null
+  return tags.length === PROCESS_LABEL_KEYS.length ? { tags, tagAgents } : null
+}
+
+/** Агент ступени версии 2: первый по `when` код тега, не `dsh` и не пустой. */
+function stepAgentFromTags(when, tagAgents) {
+  for (const key of when) {
+    const code = tagAgents[key]
+    if (code) return code
+  }
+  return null
 }
 
 /**
- * Проверить документ процесса и вернуть его каноническим в версии 2.
+ * Проверить документ процесса и вернуть его каноническим в версии 3.
  *
- * Принимаются обе версии: стенды с сохранённым процессом версии 1 обязаны продолжать
+ * Принимаются версии 1, 2 и 3: стенды с сохранённым процессом обязаны продолжать
  * работать после выкатки. Версия 1 переводится в `tags` (`name` из `labels`,
- * `title = key`, `agent = null`) — веб пишет только версию 2.
+ * `title = key`), версия 2 — в `tags` без агента на теге, агент ступени выводится из её
+ * `when`-ключей. Веб пишет только версию 3.
  *
  * `options.roles` — коды ролей, которые хост умеет поднимать (`role-permissions.mjs`), плюс
  * резолверы. Роль, которой нет ни среди пресетов, ни среди резолверов, — валидна на вебе
@@ -440,8 +464,8 @@ function tagsOfDocument(value, problems) {
  * выполняется — так вызывают чистые тесты документа.
  *
  * Живость агентов здесь не проверяется: справочник приезжает отдельным ключом реестра
- * (`agents`), а процесс лишь называет код. Неизвестный код считается тегом без агента —
- * ступень остаётся за диспетчером, а не ждёт несуществующего гостя молча.
+ * (`agents`), а процесс лишь называет код. Неизвестный или выключенный код владения не
+ * даёт — ступень остаётся за диспетчером (`stepOwnerOf`), а не ждёт несуществующего гостя.
  *
  * @param {unknown} value документ из веба
  * @param {{roles?: string[]}} [options]
@@ -452,8 +476,12 @@ export function validateProcess(value, options = {}) {
   if (!isObject(value)) {
     return { document: null, problems: ['Нужен объект процесса с полями version, tags, steps'] }
   }
-  if (value.version !== PROCESS_VERSION && value.version !== LEGACY_PROCESS_VERSION) {
-    return { document: null, problems: ['Поддерживается только версия процесса 2'] }
+  if (
+    value.version !== PROCESS_VERSION &&
+    value.version !== LEGACY_PROCESS_VERSION &&
+    value.version !== V1_PROCESS_VERSION
+  ) {
+    return { document: null, problems: ['Поддерживается только версия процесса 3'] }
   }
   if (!Array.isArray(value.steps)) {
     return { document: null, problems: ['Нужен объект процесса с полями version, tags, steps'] }
@@ -464,6 +492,7 @@ export function validateProcess(value, options = {}) {
   }
   // Без каталога ролей проверять нечем: `null` здесь значит «каталог не передан».
   const roles = options.roles ? new Set([...options.roles, ...ROLE_RESOLVERS]) : null
+  const legacy = value.version === LEGACY_PROCESS_VERSION || value.version === V1_PROCESS_VERSION
   const seen = new Set()
   const steps = []
   for (const raw of value.steps) {
@@ -497,6 +526,17 @@ export function validateProcess(value, options = {}) {
         continue
       }
     }
+    let agent
+    if (legacy) {
+      agent = stepAgentFromTags(when, tags.tagAgents)
+    } else if (raw.agent === undefined || raw.agent === null) {
+      agent = null
+    } else if (typeof raw.agent !== 'string') {
+      problems.push(`Агент ступени «${id}» задан не кодом`)
+      continue
+    } else {
+      agent = raw.agent.trim() === '' ? null : raw.agent.trim()
+    }
     const guard = raw.guard === undefined ? null : raw.guard
     if (guard !== null) {
       if (typeof guard !== 'string' || !GUARD_IDS.includes(guard)) {
@@ -516,6 +556,7 @@ export function validateProcess(value, options = {}) {
       title,
       kind,
       role,
+      agent,
       when,
       unless,
       put,
@@ -528,7 +569,7 @@ export function validateProcess(value, options = {}) {
   if (problems.length > 0) {
     return { document: null, problems }
   }
-  return { document: { version: PROCESS_VERSION, tags, steps }, problems: [] }
+  return { document: { version: PROCESS_VERSION, tags: tags.tags, steps }, problems: [] }
 }
 
 /**
@@ -543,14 +584,15 @@ export function digestOf(document) {
   const canonical = {
     version: document.version,
     tags: PROCESS_LABEL_KEYS.map((key) => {
-      const tag = tags.get(key) || { name: '', title: '', agent: null }
-      return [key, tag.name, tag.title, tag.agent === undefined ? null : tag.agent]
+      const tag = tags.get(key) || { name: '', title: '' }
+      return [key, tag.name, tag.title]
     }),
     steps: document.steps.map((row) => [
       row.id,
       row.title,
       row.kind,
       row.role,
+      row.agent === undefined ? null : row.agent,
       row.when,
       row.unless,
       row.put,
@@ -601,9 +643,9 @@ export function processOf(raw, options = {}) {
 /**
  * Теги проекта: документ (сохранённый в вебе) → локальные `labels` файла → умолчания.
  *
- * Возвращает `{labels, agents}`: `labels` — имена тегов на GitHub, `agents` — код агента
- * на ключ (`null` — «ступень берёт диспетчер»). Локальный `labels` из `projects.json`
- * остаётся переопределением **имени**: агент приходит только из документа.
+ * Возвращает `{labels}`: `labels` — имена тегов на GitHub. Локальный `labels` из
+ * `projects.json` остаётся переопределением **имени**: агент теперь живёт на ступени, и
+ * тегов он не касается.
  *
  * Порядок из постановки. Тонкость одна: у отдела **без** сохранённого процесса
  * `document.tags` — это и есть умолчания, и если поставить их выше файла, локальные
@@ -613,13 +655,11 @@ export function processOf(raw, options = {}) {
  *
  * @param {{document: object, source: string}} process
  * @param {object|null|undefined} localLabels `labels` отдела из `projects.json`
- * @returns {{labels: Record<string, string>, agents: Record<string, string|null>}}
+ * @returns {{labels: Record<string, string>}}
  */
 export function tagsOfProcess(process, localLabels) {
   const fromFile = isObject(localLabels) ? localLabels : {}
   const labels = { ...DEFAULT_PROCESS_LABELS }
-  const agents = {}
-  for (const key of PROCESS_LABEL_KEYS) agents[key] = null
   for (const key of PROCESS_LABEL_KEYS) {
     const name = fromFile[key]
     if (isText(name)) labels[key] = name.trim()
@@ -627,53 +667,63 @@ export function tagsOfProcess(process, localLabels) {
   const fromWeb = process.source === 'web' ? process.document.tags || [] : []
   for (const tag of fromWeb) {
     if (isText(tag.name)) labels[tag.key] = tag.name.trim()
-    agents[tag.key] = typeof tag.agent === 'string' && tag.agent.trim() !== '' ? tag.agent.trim() : null
   }
-  return { labels, agents }
+  return { labels }
 }
 
 /**
- * Владельцы входящих тегов ступени: коды **включённых** агентов, которым отдан хоть один
- * тег из `keys`. Тег без агента, тег `dsh` и тег выключенного агента владельцем не
- * считаются — ступень остаётся за диспетчером.
+ * Владелец ступени: код её агента, если агент живой, включён и не `dsh`, иначе `null`.
  *
- * Это единственное правило владения: им пользуются выбор ступени (`decisionOf`/`planFor`)
- * и карточка статуса. Теги в `put`/`drop` владение не задают — это передача тикета.
+ * Это единственное правило владения: им пользуются выбор ступени (`planFor`), карточка
+ * статуса и очередь. Ступень без агента, с `dsh`, с выключенным или несуществующим
+ * агентом берёт диспетчер.
  *
- * @param {string[]} keys ключи тегов (обычно `step.when`)
- * @param {Record<string, string|null>|undefined} tagAgents код агента на ключ
+ * @param {object} step ступень документа
  * @param {Array<{code: string, enabled?: boolean}>|undefined} liveAgents живые агенты
- * @returns {string[]} коды владельцев в порядке появления ключей
+ * @returns {string|null}
  */
-export function tagOwnersOf(keys, tagAgents, liveAgents) {
-  if (!isObject(tagAgents)) return []
-  const live = new Map((liveAgents || []).map((agent) => [agent.code, agent]))
-  const owners = []
-  for (const key of keys || []) {
-    const code = tagAgents[key]
-    if (!code || code === DISPATCHER_AGENT_CODE) continue
-    const agent = live.get(code)
-    if (!agent || agent.enabled === false) continue
-    if (!owners.includes(code)) owners.push(code)
-  }
-  return owners
-}
-
-/** Владелец ступени: первый включённый агент её входящих тегов или `null`. */
-export function stepOwnerOf(step, tagAgents, liveAgents) {
-  const owners = tagOwnersOf(step.when, tagAgents, liveAgents)
-  return owners.length > 0 ? owners[0] : null
+export function stepOwnerOf(step, liveAgents) {
+  const code = step && typeof step.agent === 'string' ? step.agent : null
+  if (!code || code === DISPATCHER_AGENT_CODE) return null
+  const agent = (liveAgents || []).find((candidate) => candidate.code === code)
+  if (!agent || agent.enabled === false) return null
+  return code
 }
 
 /**
- * Ступени, отданные агентам: `[{id, title, agent}]` по возрастанию приоритета.
- * Нужны карточке статуса, чтобы назвать «ступени разобраны агентами», когда план пуст.
+ * Назначение каждому агенту: `[{code, title, steps}]` по включённым живым агентам с кодом
+ * не `dsh`. `steps` — все его ступени `[{id, title, role, kind, priority, enabled}]` по
+ * возрастанию приоритета; выключенные ступени тоже в списке, наличие подходящего тикета не
+ * учитывается. Нужно карточке статуса: она называет, какие ступени разобраны агентами,
+ * когда план диспетчера пуст.
+ *
+ * @param {object} document
+ * @param {Array<{code: string, title?: string, enabled?: boolean}>|undefined} liveAgents
+ * @returns {Array<{code: string, title: string, steps: object[]}>}
  */
-export function delegatedStepsOf(document, tagAgents, liveAgents) {
-  return sortedSteps(document)
-    .filter((step) => step.enabled !== false)
-    .map((step) => ({ id: step.id, title: step.title, agent: stepOwnerOf(step, tagAgents, liveAgents) }))
-    .filter((entry) => entry.agent !== null)
+export function assignmentOf(document, liveAgents) {
+  const steps = sortedSteps(document)
+  const result = []
+  for (const agent of liveAgents || []) {
+    if (!agent || typeof agent.code !== 'string' || agent.code === DISPATCHER_AGENT_CODE) continue
+    if (agent.enabled === false) continue
+    const owned = steps
+      .filter((step) => step.agent === agent.code)
+      .map((step) => ({
+        id: step.id,
+        title: step.title,
+        role: step.role,
+        kind: step.kind,
+        priority: step.priority,
+        enabled: step.enabled !== false,
+      }))
+    result.push({
+      code: agent.code,
+      title: isText(agent.title) ? agent.title : agent.code,
+      steps: owned,
+    })
+  }
+  return result
 }
 
 /** Ступени включённого процесса по возрастанию приоритета; выключенные — в конце. */
