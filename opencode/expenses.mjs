@@ -213,6 +213,15 @@ function repoOfDirectory(directory) {
   }
 }
 
+function gitAvailable() {
+  try {
+    execFileSync('git', ['--version'], { timeout: 5000, stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
 // ── состояние ───────────────────────────────────────────────────────────────
 
 function readState(file) {
@@ -497,6 +506,12 @@ export async function tick(options = {}) {
     }
   } catch (error) {
     result.error = errorText(error)
+    return result
+  }
+
+  const injectedRepo = options.deps && typeof options.deps.repoOf === 'function'
+  if (!injectedRepo && (opencode.sessions || []).length > 0 && !gitAvailable()) {
+    result.error = 'git не найден — привязать сессии к проектам нельзя, день не закрыт'
     return result
   }
 
