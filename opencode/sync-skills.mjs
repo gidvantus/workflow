@@ -41,20 +41,23 @@ function parseArgs(argv) {
     dshHome: null,
     dshProfile: null,
     target: null,
+    agents: null,
     manifest: null,
     dryRun: false,
     force: false,
+    noPresets: false,
     json: false,
     watch: false,
     interval: DEFAULT_INTERVAL_SECONDS,
     help: false,
   }
-  const valueFlags = new Set(['--config-dir', '--api-url', '--token', '--dsh-home', '--dsh-profile', '--target', '--manifest', '--interval'])
+  const valueFlags = new Set(['--config-dir', '--api-url', '--token', '--dsh-home', '--dsh-profile', '--target', '--agents', '--manifest', '--interval'])
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === '--help' || arg === '-h') { parsed.help = true; continue }
     if (arg === '--dry-run') { parsed.dryRun = true; continue }
     if (arg === '--force') { parsed.force = true; continue }
+    if (arg === '--no-presets') { parsed.noPresets = true; continue }
     if (arg === '--json') { parsed.json = true; continue }
     if (arg === '--watch') { parsed.watch = true; continue }
 
@@ -73,6 +76,7 @@ function parseArgs(argv) {
     else if (name === '--dsh-home') parsed.dshHome = value
     else if (name === '--dsh-profile') parsed.dshProfile = value
     else if (name === '--target') parsed.target = value
+    else if (name === '--agents') parsed.agents = value
     else if (name === '--manifest') parsed.manifest = value
     else {
       const interval = Number(value)
@@ -92,6 +96,8 @@ function printHelp() {
     'Приёмник:',
     '  --config-dir <путь>   каталог конфигурации OpenCode (по умолчанию ~/.config/opencode)',
     '  --target <путь>       каталог скиллов (по умолчанию <config>/skills)',
+    '  --agents <путь>       каталог агентов (по умолчанию <config>/agents)',
+    '  --no-presets          не обновлять описания агентов',
     '  --manifest <путь>     файл учёта разложенных скиллов (по умолчанию <target>/.opencode-skills.json)',
     '',
     'Источник:',
@@ -127,10 +133,14 @@ async function syncOnce(options) {
   const target = options.target
     ? path.resolve(options.target)
     : path.join(settings.configDir, 'skills')
+  const agentsTarget = options.noPresets
+    ? null
+    : (options.agents ? path.resolve(options.agents) : path.join(settings.configDir, 'agents'))
   const result = await syncSkills({
     apiUrl: settings.apiUrl,
     token: settings.token,
     target,
+    agentsTarget,
     manifest: options.manifest ? path.resolve(options.manifest) : null,
     dryRun: Boolean(options.dryRun),
     force: Boolean(options.force),
@@ -158,6 +168,11 @@ function printResult(result, asJson, prefix = '') {
     if (result.skipped) lines.push('  в вебе нет ролей — каталог не тронут')
     if (result.removed.length > 0) lines.push('  удалено: ' + result.removed.join(', '))
     if (result.kept.length > 0) lines.push('  оставлено (правка руками): ' + result.kept.join(', '))
+    if (result.agents && result.agents.target) {
+      lines.push('  агенты: обновлено ' + result.agents.updated + ', без изменений ' + result.agents.unchanged)
+      if (result.agents.missing.length > 0) lines.push('  нет файла агента: ' + result.agents.missing.join(', '))
+      if (result.agents.skipped.length > 0) lines.push('  не агент (нет frontmatter): ' + result.agents.skipped.join(', '))
+    }
     if (result.conflicts.length > 0) {
       lines.push('  расхождения ролей (взят первый): ' + result.conflicts
         .map((item) => item.code + ' — ' + item.roles.join(', ')).join('; '))

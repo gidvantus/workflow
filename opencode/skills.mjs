@@ -30,7 +30,7 @@ const REQUEST_TIMEOUT_MS = 10000
 
 /** Файл учёта: какие скиллы разложил инструмент и с каким содержимым. */
 export const SKILLS_MANIFEST = '.opencode-skills.json'
-export const MANIFEST_VERSION = 1
+export const MANIFEST_VERSION = 2
 
 function errorText(error) {
   return error && error.message ? error.message : String(error)
@@ -173,7 +173,7 @@ export function planSkills(documents) {
 }
 
 function readManifest(file) {
-  const empty = { version: MANIFEST_VERSION, revision: null, skills: {} }
+  const empty = { version: 0, revision: null, skills: {}, agents: {} }
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return empty
@@ -189,10 +189,18 @@ function readManifest(file) {
         }
       }
     }
+    const agents = {}
+    if (raw.agents && typeof raw.agents === 'object' && !Array.isArray(raw.agents)) {
+      for (const [code, hash] of Object.entries(raw.agents)) {
+        if (typeof code !== 'string' || !SLUG_RE.test(code)) continue
+        if (typeof hash === 'string') agents[code] = hash
+      }
+    }
     return {
-      version: MANIFEST_VERSION,
+      version: Number.isInteger(raw.version) ? raw.version : 1,
       revision: typeof raw.revision === 'string' ? raw.revision : null,
       skills,
+      agents,
     }
   } catch (error) {
     return empty
@@ -204,6 +212,49 @@ function writeManifest(file, document) {
   const temporary = file + '.tmp'
   fs.writeFileSync(temporary, JSON.stringify(document, null, 2) + '\n')
   fs.renameSync(temporary, file)
+}
+
+// YAML-скаляр для frontmatter агента: описание — одна строка, а `:`/`#` и
+// спецсимвол в начале без кавычек прочитались бы иначе.
+function yamlScalar(text) {
+  const value = String(text == null ? '' : text).replace(/[ \t]*\n[ \t]*/g, ' ').trim()
+  if (value === '') return '""'
+  const needsQuote = /[:#]/.test(value) ||
+    /^[-?:,[\]{}!&*|>'"%@`]/.test(value) ||
+    /^\s|\s$/.test(value)
+  if (!needsQuote) return value
+  return '"' + value.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
+}
+
+/**
+ * Обновить `description` в frontmatter Markdown-агента. Тело, права и остальные
+ * ключи остаются как есть: веб владеет только описанием роли, а системный
+ * промт агента человек ведёт руками. `null` — файл не похож на агента (нет
+ * frontmatter), его не трогаем.
+ */
+export function setAgentDescription(text, description) {
+  const source = String(text == null ? '' : text)
+  const eol = source.includes('\r\n') ? '\r\n' : '\n'
+  const hadTrailing = /\r?\n$/.test(source)
+  const lines = source.replace(/\r\n?/g, '\n').split('\n')
+  if (hadTrailing) lines.pop()
+  if (lines.length === 0 || lines[0].trim() !== '---') return null
+  let end = -1
+  for (let index = 1; index < lines.length; index += 1) {
+    if (lines[index].trim() === '---') { end = index; break }
+  }
+  if (end === -1) return null
+  const value = 'description: ' + yamlScalar(description)
+  let replaced = false
+  for (let index = 1; index < end; index += 1) {
+    if (/^description\s*:/.test(lines[index])) {
+      lines[index] = value
+      replaced = true
+      break
+    }
+  }
+  if (!replaced) lines.splice(1, 0, value)
+  return lines.join(eol) + (hadTrailing ? eol : '')
 }
 
 function skillFile(target, code) {
@@ -224,6 +275,22 @@ function deployedIntact(target, manifest) {
   for (const [code, entry] of Object.entries(manifest.skills)) {
     const text = readSkill(target, code)
     if (text === null || digest(text) !== entry.hash) return false
+  }
+  return true
+}
+
+// Описания агентов тоже часть разложенного: если файл правили руками, полный
+// цикл перечитает документы и снова сведёт описание с вебом.
+function agentsIntact(agentsTarget, manifest) {
+  if (!agentsTarget) return true
+  const agents = manifest.agents && typeof manifest.agents === 'object' ? manifest.agents : null
+  if (!agents) return false
+  for (const [code, hash] of Object.entries(agents)) {
+    try {
+      if (digest(fs.readFileSync(path.join(agentsTarget, code + '.md'), 'utf8')) !== hash) return false
+    } catch (error) {
+      return false
+    }
   }
   return true
 }
@@ -252,6 +319,7 @@ export async function syncSkills(options = {}) {
     removed: [],
     kept: [],
     conflicts: [],
+    agents: { target: options.agentsTarget || null, updated: 0, unchanged: 0, missing: [], skipped: [] },
     error: null,
   }
   try {
@@ -323,7 +391,8 @@ export async function syncSkills(options = {}) {
     }
 
     // 3. Тот же манифест и всё на месте — работы нет. Самый частый тик.
-    if (!options.force && previous.revision === revision && deployedIntact(target, previous)) {
+    if (!options.force && previous.version === MANIFEST_VERSION && previous.revision === revision
+      && deployedIntact(target, previous) && agentsIntact(result.agents.target, previous)) {
       result.ok = true
       result.skills = Object.keys(previous.skills).sort()
       result.unchanged = result.skills.length
@@ -361,6 +430,39 @@ export async function syncSkills(options = {}) {
     const next = new Map(planned.skills.map((skill) => [skill.code, skill]))
     result.skills = planned.skills.map((skill) => skill.code)
 
+    // 5b. Пресеты: описание роли живёт в frontmatter агента OpenCode. Меняем
+    // только `description`, тело и права не трогаем; файла нет — не создаём.
+    const agentWrites = []
+    const agentFiles = new Map()
+    if (result.agents.target) {
+      for (const doc of documents) {
+        const code = doc.code.trim()
+        const file = path.join(result.agents.target, code + '.md')
+        let current = null
+        try {
+          current = fs.readFileSync(file, 'utf8')
+        } catch (error) {
+          current = null
+        }
+        if (current === null) {
+          result.agents.missing.push(code)
+          continue
+        }
+        const description = typeof doc.description === 'string' ? doc.description : ''
+        const nextText = setAgentDescription(current, description)
+        if (nextText === null) {
+          result.agents.skipped.push(code)
+          continue
+        }
+        agentFiles.set(code, file)
+        if (nextText === current) result.agents.unchanged += 1
+        else {
+          result.agents.updated += 1
+          agentWrites.push({ file, text: nextText })
+        }
+      }
+    }
+
     // 6. Что изменилось и что удаляется. Удаляем только своё и только нетронутое.
     const writes = []
     for (const skill of planned.skills) {
@@ -396,12 +498,22 @@ export async function syncSkills(options = {}) {
       fs.mkdirSync(dir, { recursive: true })
       fs.writeFileSync(path.join(dir, 'SKILL.md'), skill.text)
     }
+    for (const write of agentWrites) {
+      fs.writeFileSync(write.file, write.text)
+    }
     for (const code of removals) {
       fs.rmSync(path.join(target, code), { recursive: true, force: true })
     }
-    const document = { version: MANIFEST_VERSION, revision, skills: {} }
+    const document = { version: MANIFEST_VERSION, revision, skills: {}, agents: {} }
     for (const skill of planned.skills) {
       document.skills[skill.code] = { hash: digest(skill.text), roles: skill.roles }
+    }
+    for (const [code, file] of agentFiles) {
+      try {
+        document.agents[code] = digest(fs.readFileSync(file, 'utf8'))
+      } catch (error) {
+        // Файл исчез между чтением и записью — не обещаем его в манифесте.
+      }
     }
     writeManifest(manifestFile, document)
 
