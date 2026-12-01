@@ -13,10 +13,13 @@
 
 - `sync.mjs` — сам процесс синхронизации;
 - `sync.test.mjs` — набор проверок на поддельном HTTP-сервере;
+- `sync-skills.mjs` — синхронизация скиллов ролей в каталог OpenCode;
+- `skills.mjs` — план и запись `SKILL.md` (без CLI);
+- `skills.test.mjs` — проверки синхронизации скиллов на поддельном API;
 - `poller.mjs` — тик поллера: задачи из GitHub по репозиториям реестра;
 - `poller.test.mjs` — проверки решений поллера (окно, метки, выбор, счётчики);
 - `deploy.mjs` — раскладка кода в рабочую копию OpenCode;
-- `install.mjs` — регистрация автоматизаций `Pipeline: registry` и `Pipeline: poller`;
+- `install.mjs` — регистрация автоматизаций `Pipeline: registry`, `Pipeline: skills` и `Pipeline: poller`;
 - `README.md` — этот файл.
 
 ## Зачем
@@ -106,6 +109,7 @@ node opencode/sync.mjs --config-dir D:\opencode-config
 | `opencode/` этого репозитория | источник кода и логики |
 | `<config>/workflow/opencode/` | рабочая копия, её пишет `deploy.mjs` |
 | `<config>/projects.json` | кеш реестра, его обновляет `sync.mjs` |
+| `<config>/skills/<id>/SKILL.md` | скиллы ролей, их обновляет `sync-skills.mjs` |
 | `<config>/workflow/opencode/poller.json` | состояние поллера: паузы по задачам, рядом с кодом |
 
 Рабочую копию руками не правят: правка в ней теряется при следующем deploy.
@@ -115,18 +119,50 @@ node opencode/sync.mjs --config-dir D:\opencode-config
 
 ```bash
 node opencode/deploy.mjs          # разложить код в <config>/workflow
-node opencode/install.mjs         # зарегистрировать Pipeline: registry и Pipeline: poller
+node opencode/install.mjs         # зарегистрировать Pipeline: registry, skills и poller
 ```
 
-Обе автоматизации — shell, раз в 5 минут, каждая в своей сессии в каталоге
+Автоматизации — shell, раз в 5 минут, каждая в своей сессии в каталоге
 конфигурации; команды указывают на рабочую копию, а не на репозиторий. Ручной
 прогон без записи: `node <config>/workflow/opencode/poller.mjs --dry-run --force`
 (`--force` игнорирует рабочее окно).
 
+## Скиллы ролей из веба
+
+`sync-skills.mjs` забирает `GET /api/presets` и документы ролей, собирает
+`SKILL.md` тем же рендером, что DSH (`plugins/presets.mjs`), и кладёт их в
+глобальный источник скиллов OpenCode:
+
+```text
+<config>/skills/<code>/SKILL.md
+```
+
+Адрес и токен те же, что у `sync.mjs` (ключи, окружение, блок `registry` DSH).
+Скилл адресуется каталогом: ID — имя каталога, поэтому агенты OpenCode
+(`agents/*.md`) продолжают ссылаться на привычные `dev-workflow`,
+`role-boundaries` и остальные.
+
+Правила:
+
+- пустой манифест ролей каталог не стирает;
+- список разложенного — `<config>/skills/.opencode-skills.json`; удаляются
+  только скиллы из этого списка и только если файл не правили руками (hash);
+- чужие каталоги в `skills/` (например `project-work-rules`) не трогаются;
+- один ID живёт один раз. Если роли дают разные тела (так у `dev-workflow` и
+  `role-boundaries`), побеждает первая роль манифеста, а расхождение печатается;
+- пока ревизия манифеста та же и файлы на месте, документы ролей не перечитываются.
+
+```bash
+node opencode/sync-skills.mjs --dry-run
+node opencode/sync-skills.mjs --json
+node opencode/sync-skills.mjs --force      # перечитать документы ролей
+```
+
 ## Постоянный процесс
 
 Штатный способ — `node opencode/install.mjs`: он снимает старые автоматизации
-пайплайна и заводит `Pipeline: registry` и `Pipeline: poller` раз в 5 минут.
+пайплайна и заводит `Pipeline: registry`, `Pipeline: skills` и
+`Pipeline: poller` раз в 5 минут.
 
 Варианты:
 
@@ -150,8 +186,12 @@ schtasks /Create /TN "OpenCode projects sync" /SC MINUTE /MO 5 `
 
 ```bash
 node opencode/sync.test.mjs
+node opencode/skills.test.mjs
+node opencode/poller.test.mjs
 ```
 
-Набор поднимает поддельный HTTP-сервер на loopback и проверяет удачный цикл,
-идемпотентность, `401`, `404`, битый JSON, чужую версию документа, защиту от
-потери локальных проектов, `--prune`, `--dry-run` и запасные настройки DSH.
+`sync.test.mjs` поднимает поддельный HTTP-сервер на loopback и проверяет удачный
+цикл, идемпотентность, `401`, `404`, битый JSON, чужую версию документа, защиту
+от потери локальных проектов, `--prune`, `--dry-run` и запасные настройки DSH.
+`skills.test.mjs` проверяет план скиллов, запись `SKILL.md`, удаление только
+своего, защиту правок руками и отказ API без порчи каталога.

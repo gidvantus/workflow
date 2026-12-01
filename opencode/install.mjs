@@ -10,7 +10,8 @@
 //   1. снимает старые автоматизации пайплайна (`GitHub: *`, `Pipeline: *` и
 //      shell-команды, которые зовут `opencode/sync.mjs` из репозитория);
 //   2. создаёт `Pipeline: registry` — `sync.mjs` раз в 5 минут;
-//   3. создаёт `Pipeline: poller` — `poller.mjs` раз в 5 минут.
+//   3. создаёт `Pipeline: skills` — `sync-skills.mjs` раз в 5 минут;
+//   4. создаёт `Pipeline: poller` — `poller.mjs` раз в 5 минут.
 //
 // Запуск:
 //   node opencode/install.mjs
@@ -152,7 +153,8 @@ function plan(configDir, options) {
   const deployRoot = path.join(configDir, 'workflow')
   const poller = path.join(deployRoot, 'opencode', 'poller.mjs')
   const sync = path.join(deployRoot, 'opencode', 'sync.mjs')
-  const missing = [poller, sync].filter((file) => !fs.existsSync(file))
+  const skills = path.join(deployRoot, 'opencode', 'sync-skills.mjs')
+  const missing = [poller, sync, skills].filter((file) => !fs.existsSync(file))
   if (missing.length > 0) {
     throw new Error('в рабочей копии нет ' + missing.join(', ') + ' — сначала node opencode/deploy.mjs')
   }
@@ -164,6 +166,13 @@ function plan(configDir, options) {
       directory: configDir,
       trigger: { type: 'every', every: EVERY },
       action: { type: 'shell', command: commandOf(process.execPath, sync, ['--config-dir', '"' + configDir + '"']) },
+    },
+    {
+      name: 'Pipeline: skills',
+      sessionTitle: 'Pipeline: skills — сессия',
+      directory: configDir,
+      trigger: { type: 'every', every: EVERY },
+      action: { type: 'shell', command: commandOf(process.execPath, skills, ['--config-dir', '"' + configDir + '"']) },
     },
     {
       name: 'Pipeline: poller',
@@ -200,7 +209,7 @@ async function main() {
     console.log([
       'node opencode/install.mjs [ключи]',
       '',
-      'Регистрирует `Pipeline: registry` и `Pipeline: poller` в OpenCode.',
+      'Регистрирует `Pipeline: registry`, `Pipeline: skills` и `Pipeline: poller` в OpenCode.',
       '',
       '  --config-dir <путь>   каталог конфигурации OpenCode (по умолчанию ~/.config/opencode)',
       '  --service <путь>      service.json локального сервера OpenCode',
