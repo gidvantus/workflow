@@ -332,6 +332,23 @@ function webUrl(origin, pathname) {
 
 // ── проекты ─────────────────────────────────────────────────────────────────
 
+/**
+ * Все четыре цены проекта нулевые: журнал такую запись отвергнет, и ходить в
+ * API незачем. Поля приходят в `GET /api/projects` строками с шестью знаками.
+ */
+export function noPrices(project) {
+  const fields = ['price_input', 'price_output', 'price_cache_read', 'price_cache_write']
+  if (!project || typeof project !== 'object') return false
+  let seen = false
+  for (const field of fields) {
+    if (!(field in project)) return false
+    const value = Number(project[field])
+    if (!Number.isFinite(value) || value !== 0) return false
+    seen = true
+  }
+  return seen
+}
+
 /** Каталог проекта OpenCode для сессии: по `projectID`, затем по префиксу пути. */
 export function opencodeProjectOf(session, projects) {
   const list = Array.isArray(projects) ? projects : []
@@ -568,6 +585,11 @@ export async function tick(options = {}) {
       const code = entry.project.code || String(entry.project.id)
       const tokens = contractTokens(entry.tokens)
       const record = { code, projectId: entry.project.id, tokens }
+
+      if (noPrices(entry.project)) {
+        item.projects.push({ ...record, status: 'skipped', reason: 'цены проекта не заполнены' })
+        continue
+      }
 
       if (options.missingManualCheck !== true) {
         let journal

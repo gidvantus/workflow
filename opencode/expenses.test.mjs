@@ -13,6 +13,7 @@ import {
   contractTokens,
   isDay,
   messagesSince,
+  noPrices,
   normalizeRepo,
   opencodePages,
   tick,
@@ -94,6 +95,18 @@ test('репозиторий: ссылки с хостом, git@ и слаг с�
   assert.equal(normalizeRepo('git@github.com:gidvantus/workflow.git'), 'gidvantus/workflow')
   assert.equal(normalizeRepo('gidvantus/workflow'), 'gidvantus/workflow')
   assert.equal(normalizeRepo(''), '')
+})
+
+test('нулевые цены проекта: строка не пишется', () => {
+  const zero = {
+    price_input: '0.000000',
+    price_output: '0.000000',
+    price_cache_read: '0.000000',
+    price_cache_write: '0.000000',
+  }
+  assert.equal(noPrices(zero), true)
+  assert.equal(noPrices({ ...zero, price_output: '0.600000' }), false)
+  assert.equal(noPrices({ price_input: '0' }), false)
 })
 
 test('OpenCode: страницы склеиваются, ходы старше суток не читаются дальше', async () => {
@@ -203,6 +216,32 @@ test('тик: незаполненные цены — окончательный
   assert.equal(result.days[0].projects[0].status, 'skipped')
   assert.equal(result.lastDayAfter, '2026-11-30')
   assert.equal(result.error, null)
+})
+
+test('тик: нулевые цены — пропуск без POST, день закрыт', async () => {
+  const state = statePath()
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: { updated: at(2026, 11, 30, 23) },
+    messages: [message(at(2026, 11, 30), tokens(10, 2))],
+  }], {
+    loadWebProjects: async () => [{
+      id: 5,
+      code: 'workflow',
+      repo_url: 'https://github.com/gidvantus/workflow',
+      price_input: '0.000000',
+      price_output: '0.000000',
+      price_cache_read: '0.000000',
+      price_cache_write: '0.000000',
+    }],
+  })
+
+  const result = await tick({ state, now: new Date(2026, 11, 1, 0, 5), settings: SETTINGS, deps })
+  assert.equal(posts.length, 0)
+  assert.equal(result.days[0].projects[0].status, 'skipped')
+  assert.match(result.days[0].projects[0].reason, /цены/)
+  assert.equal(result.lastDayAfter, '2026-11-30')
 })
 
 test('тик: сеть упала — день не закрыт и повторяется', async () => {
