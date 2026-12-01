@@ -542,6 +542,7 @@ export async function tick(options = {}) {
   const latestEnd = dayStart(addDays(planned.days[planned.days.length - 1], 1))
   const usage = new Map(planned.days.map((day) => [day, new Map()]))
   const unmapped = new Map()
+  let unfinished = null
 
   for (const session of opencode.sessions || []) {
     const updated = session && session.time && typeof session.time.updated === 'number' ? session.time.updated : null
@@ -563,6 +564,16 @@ export async function tick(options = {}) {
       if (place) unmapped.set(place, (unmapped.get(place) || 0) + 1)
       continue
     }
+
+    // Ход, начатый до конца собираемых суток и ещё не закрытый, может дописать
+    // токены вчерашнего дня. Ждём его: закрытый день токены уже не догонит.
+    const time = session.time || {}
+    const busy = typeof time.busy === 'number' && typeof time.idle === 'number' && time.busy > time.idle
+    if (busy && time.busy < latestEnd) {
+      unfinished = session.id
+      break
+    }
+
     let messages
     try {
       messages = await opencode.messagesOf(session)
@@ -585,6 +596,11 @@ export async function tick(options = {}) {
         byProject.set(target.project.id, { ...target, tokens: { ...tokens } })
       }
     }
+  }
+
+  if (unfinished) {
+    result.error = 'сессия ' + unfinished + ' ещё пишет ход собираемых суток — день остался на следующий тик'
+    return result
   }
 
   result.unmapped = [...unmapped.entries()]

@@ -184,6 +184,26 @@ test('тик: вчерашние ходы одного проекта — одн
   assert.equal(second.note, 'прошедшие сутки уже обработаны')
 })
 
+test('тик: незакрытый ход прошлых суток откладывает день', async () => {
+  const state = statePath()
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: {
+      created: at(2026, 11, 30, 10),
+      updated: at(2026, 11, 30, 23),
+      busy: at(2026, 11, 30, 23),
+      idle: at(2026, 11, 30, 22),
+    },
+    messages: [message(at(2026, 11, 30), tokens(10, 2))],
+  }])
+
+  const result = await tick({ state, now: new Date(2026, 11, 1, 0, 5), settings: SETTINGS, deps })
+  assert.equal(posts.length, 0)
+  assert.match(result.error, /ещё пишет/)
+  assert.equal(result.lastDayAfter, null)
+})
+
 test('тик: ручная запись за день останавливает авто-запись', async () => {
   const state = statePath()
   const { deps, posts, journals } = fake([{
