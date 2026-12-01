@@ -35,7 +35,6 @@ from app.process_defaults import (
     PROCESS_VERSION,
     default_process,
 )
-
 from app.schemas.process import (
     SHAPE_INVALID,
     STEP_AGENT_UNKNOWN,
@@ -347,9 +346,7 @@ def test_guards_catalogue_is_fixed() -> None:
 def test_defaults_pass_their_own_validation_unchanged() -> None:
     """Документ по умолчанию — уже канонический: проверка не двигает и не теряет ключей."""
     document = default_process()
-    assert (
-        validate_process_document(document, ROLE_CODES, AGENT_CODES) == document
-    )
+    assert validate_process_document(document, ROLE_CODES, AGENT_CODES) == document
 
 
 def test_defaults_do_not_leak_between_calls() -> None:
@@ -395,7 +392,10 @@ def test_get_converts_v1_document_to_v3(
     v1 = {
         "version": 1,
         "labels": dict(DEFAULT_LABELS),
-        "steps": [{key: value for key, value in step.items() if key != "agent"} for step in default_process()["steps"]],
+        "steps": [
+            {key: value for key, value in step.items() if key != "agent"}
+            for step in default_process()["steps"]
+        ],
     }
     with session_factory() as session:
         department = session.get(Department, department_id)
@@ -422,7 +422,10 @@ def test_get_converts_v2_document_to_v3(
             {**tag, "agent": "opencode" if tag["key"] == "review" else None}
             for tag in default_process()["tags"]
         ],
-        "steps": [{key: value for key, value in step.items() if key != "agent"} for step in default_process()["steps"]],
+        "steps": [
+            {key: value for key, value in step.items() if key != "agent"}
+            for step in default_process()["steps"]
+        ],
     }
     with session_factory() as session:
         department = session.get(Department, department_id)
@@ -439,7 +442,7 @@ def test_get_converts_v2_document_to_v3(
 
 
 def test_put_rejects_v1_document(client: TestClient, department_id: int) -> None:
-    """Сохранение принимает только v2: старый документ обязан пройти через фронт."""
+    """Сохранение v1 не принимает: старая форма отклоняется, клиент шлёт v3."""
     v1 = {
         "version": 1,
         "labels": dict(DEFAULT_LABELS),
@@ -768,8 +771,7 @@ def test_converts_v2_agent_on_tag_to_step_agent() -> None:
     document = default_process()
     document["version"] = 2
     document["tags"] = [
-        {**tag, "agent": "opencode" if tag["key"] == "review" else None}
-        for tag in document["tags"]
+        {**tag, "agent": "opencode" if tag["key"] == "review" else None} for tag in document["tags"]
     ]
     for step in document["steps"]:
         step.pop("agent")
@@ -786,8 +788,7 @@ def test_v2_dsh_tag_does_not_give_agent() -> None:
     document = default_process()
     document["version"] = 2
     document["tags"] = [
-        {**tag, "agent": "dsh" if tag["key"] == "review" else None}
-        for tag in document["tags"]
+        {**tag, "agent": "dsh" if tag["key"] == "review" else None} for tag in document["tags"]
     ]
     for step in document["steps"]:
         step.pop("agent")

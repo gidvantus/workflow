@@ -402,9 +402,9 @@ check(
   'merged',
 )
 check(
-  'агенты приходят только из документа',
-  proc.tagsOfProcess(renamedProcess, { test: 'из-файла' }).agents.test,
-  null,
+  'агента у тега нет: только имена',
+  Object.keys(proc.tagsOfProcess(renamedProcess, { test: 'из-файла' })),
+  ['labels'],
 )
 
 console.log('\n=== версия 1 читается и переводится в теги ===')

@@ -412,7 +412,5 @@ def validate_process_document(
     tags, tag_agents = _tags(raw_tags)
     roles = list(role_codes) + list(ROLE_RESOLVERS)
     seen: set[str] = set()
-    steps = [
-        _step(raw, roles, seen, agent_codes, version, tag_agents) for raw in raw_steps
-    ]
+    steps = [_step(raw, roles, seen, agent_codes, version, tag_agents) for raw in raw_steps]
     return {"version": PROCESS_VERSION, "tags": tags, "steps": steps}

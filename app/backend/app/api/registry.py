@@ -63,8 +63,8 @@ from app.models.department import Department
 from app.models.project import Project
 from app.models.registry import RegistryDocument
 from app.project_refs import project_ref
-from app.schemas.registry import RegistryRebuildResponse, RegistryStoredResponse
 from app.schemas.process import to_process_v3
+from app.schemas.registry import RegistryRebuildResponse, RegistryStoredResponse
 
 router = APIRouter(prefix="/api/registry", tags=["registry"])
 

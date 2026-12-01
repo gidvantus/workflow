@@ -143,7 +143,7 @@ function tagText(tag: ProcessTag | undefined, key: string): string {
   return tag !== undefined && tag.title !== '' ? tag.title : key;
 }
 
-/** Список галочек под строкой: подписи — подпись тега и код агента. */
+/** Список галочек под строкой: подписи — подпись тега. */
 function LabelPicker({
   id,
   testId,
