@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { planSkills, syncSkills, SKILLS_MANIFEST } from './skills.mjs'
+import { planSkills, syncSkills, setAgentDescription, SKILLS_MANIFEST } from './skills.mjs'
 
 function skill(code, title, body = 'Тело ' + code) {
   return {
@@ -159,4 +159,60 @@ test('dry-run: решения показаны, файлов нет', async () =
   assert.equal(result.ok, true)
   assert.equal(result.written, 1)
   assert.equal(fs.existsSync(path.join(box.target, 'task-analysis', 'SKILL.md')), false)
+})
+
+test('описание агента: меняется только description, тело и права целы', () => {
+  const source = [
+    '---',
+    'description: "Старое описание"',
+    'mode: subagent',
+    'permissions:',
+    '  - action: skill',
+    '    resource: dev-workflow',
+    '    effect: allow',
+    '---',
+    '',
+    '# Бэкенд',
+    '',
+    'Тело агента.',
+  ].join('\n')
+  const next = setAgentDescription(source, 'Роль: бэкенд, API и данные')
+  assert.match(next, /^---\ndescription: "Роль: бэкенд, API и данные"\nmode: subagent\n/)
+  assert.match(next, /permissions:\n {2}- action: skill\n {4}resource: dev-workflow/)
+  assert.match(next, /# Бэкенд\n\nТело агента\.$/)
+  assert.equal(setAgentDescription('# без frontmatter', 'x'), null)
+
+  const crlf = '---\r\nmode: subagent\r\n---\r\n\r\n# Роль\r\n'
+  assert.equal(setAgentDescription(crlf, 'Простое'), '---\r\ndescription: Простое\r\nmode: subagent\r\n---\r\n\r\n# Роль\r\n')
+})
+
+test('синхронизация пресетов: описание из API, отсутствующий агент назван', async () => {
+  const box = sandbox()
+  fs.mkdirSync(path.join(box.dir, 'agents'), { recursive: true })
+  fs.writeFileSync(path.join(box.dir, 'agents', 'analyst.md'), [
+    '---',
+    'description: "Старое"',
+    'mode: all',
+    '---',
+    '',
+    '# Аналитик',
+  ].join('\n'))
+  const state = {
+    roles: {
+      analyst: role('analyst', [skill('task-analysis', 'Анализ')]),
+      tester: role('tester', [skill('testing-contract', 'Приёмка')]),
+    },
+  }
+  const result = await syncSkills({
+    ...base,
+    target: box.target,
+    agentsTarget: path.join(box.dir, 'agents'),
+    fetchImpl: fakeWeb(state),
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.agents.updated, 1)
+  assert.deepEqual(result.agents.missing, ['tester'])
+  const text = fs.readFileSync(path.join(box.dir, 'agents', 'analyst.md'), 'utf8')
+  assert.match(text, /description: Роль analyst/)
+  assert.match(text, /mode: all\n---\n\n# Аналитик/)
 })
