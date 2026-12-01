@@ -104,6 +104,16 @@ def create_app() -> FastAPI:
     application.include_router(usage.machine_router)
 
     @application.get(
+        f"{API_PREFIX}/schema",
+        response_model=None,
+        summary="Документ OpenAPI для страницы «API»",
+    )
+    def schema() -> JSONResponse:
+        """Полный документ OpenAPI 3.1, из которого страница «API» собирает список ручек;
+        база не нужна."""
+        return JSONResponse(application.openapi())
+
+    @application.get(
         f"{API_PREFIX}/health",
         summary="Живость API и доступность базы",
         response_model=HealthOk,

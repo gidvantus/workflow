@@ -247,6 +247,11 @@ def delete_agent(agent_id: int, db: DbSession) -> Response:
     response_model=AgentStatusResponse,
     summary="Heartbeat агента",
     dependencies=[Depends(require_registry_token)],
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {
+            "description": "Нет токена надстройки: «Токен реестра не принят»."
+        },
+    },
 )
 def put_agent_status(
     code: str,
