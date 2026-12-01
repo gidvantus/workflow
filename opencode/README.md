@@ -13,6 +13,10 @@
 
 - `sync.mjs` — сам процесс синхронизации;
 - `sync.test.mjs` — набор проверок на поддельном HTTP-сервере;
+- `poller.mjs` — тик поллера: задачи из GitHub по репозиториям реестра;
+- `poller.test.mjs` — проверки решений поллера (окно, метки, выбор, счётчики);
+- `deploy.mjs` — раскладка кода в рабочую копию OpenCode;
+- `install.mjs` — регистрация автоматизаций `Pipeline: registry` и `Pipeline: poller`;
 - `README.md` — этот файл.
 
 ## Зачем
@@ -76,7 +80,41 @@ node opencode/sync.mjs --config-dir D:\opencode-config
 - Пустой реестр в вебе (`projects: []`) — ошибка, а не очистка кеша: так же
   ведёт себя DSH.
 
+## Пайплайн отдела
+
+`poller.mjs` — тик поллера. Он читает `<config>/projects.json`, берёт
+включённые отделы `kind: development`, проверяет рабочее окно `windows` и
+опрашивает `https://api.github.com/repos/<repo>/issues`. Готовую задачу поллер
+отдаёт роли (`dev-backend`, `dev-frontend`, `dev-fullstack`) дочерней сессией
+диспетчера проекта; когда лимит возвратов исчерпан — снимает метки и зовёт
+человека комментарием.
+
+Раскладка:
+
+| Где | Что |
+|---|---|
+| `opencode/` этого репозитория | источник кода и логики |
+| `<config>/workflow/opencode/` | рабочая копия, её пишет `deploy.mjs` |
+| `<config>/projects.json` | кеш реестра, его обновляет `sync.mjs` |
+| `<config>/state/poller.json` | состояние поллера: паузы по задачам |
+
+Рабочую копию руками не правят: правка в ней теряется при следующем deploy.
+Цикл обновления:
+
+```bash
+node opencode/deploy.mjs          # разложить код в <config>/workflow
+node opencode/install.mjs         # зарегистрировать Pipeline: registry и Pipeline: poller
+```
+
+Обе автоматизации — shell, раз в 5 минут, каждая в своей сессии в каталоге
+конфигурации; команды указывают на рабочую копию, а не на репозиторий. Ручной
+прогон без записи: `node <config>/workflow/opencode/poller.mjs --dry-run --force`
+(`--force` игнорирует рабочее окно).
+
 ## Постоянный процесс
+
+Штатный способ — `node opencode/install.mjs`: он снимает старые автоматизации
+пайплайна и заводит `Pipeline: registry` и `Pipeline: poller` раз в 5 минут.
 
 Варианты:
 
