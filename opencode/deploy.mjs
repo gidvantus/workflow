@@ -13,6 +13,8 @@
 //   <config>/workflow/opencode/skills.mjs
 //   <config>/workflow/plugins/registry.mjs
 //   <config>/workflow/plugins/presets.mjs
+//   <config>/plugins/attach-image/index.js
+//   <config>/plugins/attach-image/attach-image-core.mjs
 //   <config>/workflow/deploy.json      — манифест: источник, коммит, хеши файлов
 //
 // Рабочую копию руками не правят: правка в ней теряется при следующем deploy.
@@ -40,6 +42,14 @@ const FILES = [
   ['opencode/skills.mjs', 'opencode/skills.mjs'],
   ['plugins/registry.mjs', 'plugins/registry.mjs'],
   ['plugins/presets.mjs', 'plugins/presets.mjs'],
+]
+
+// Глобальные плагины OpenCode: сервер сам находит immediate-каталоги в
+// `<config>/plugins/`, поэтому этот файл кладётся не в рабочую копию workflow,
+// а прямо в конфиг. Конфиг править не нужно.
+const GLOBAL_FILES = [
+  ['opencode/plugins/attach-image/index.js', 'plugins/attach-image/index.js'],
+  ['opencode/plugins/attach-image/attach-image-core.mjs', 'plugins/attach-image/attach-image-core.mjs'],
 ]
 
 function errorText(error) {
@@ -105,9 +115,16 @@ function deploy(options) {
     error: null,
   }
 
-  for (const [from, to] of FILES) {
-    const source = path.join(REPO, from)
-    const destination = path.join(target, to)
+  // `root` — каталог, от которого считается приёмник: рабочая копия workflow
+  // или сам конфиг для глобальных плагинов.
+  const entries = [
+    ...FILES.map(([from, to]) => ({ from, to, root: target })),
+    ...GLOBAL_FILES.map(([from, to]) => ({ from, to, root: configDir })),
+  ]
+
+  for (const entry of entries) {
+    const source = path.join(REPO, entry.from)
+    const destination = path.join(entry.root, entry.to)
     let content
     try {
       content = fs.readFileSync(source)
@@ -116,7 +133,12 @@ function deploy(options) {
       result.error = 'нет исходника ' + source + ' — ' + errorText(error)
       return result
     }
-    result.files.push({ path: to, sha256: digest(content), changed: !sameFile(destination, content) })
+    result.files.push({
+      path: entry.to,
+      global: entry.root === configDir,
+      sha256: digest(content),
+      changed: !sameFile(destination, content),
+    })
   }
 
   if (options.dryRun) {
@@ -125,9 +147,9 @@ function deploy(options) {
   }
 
   try {
-    for (const [from, to] of FILES) {
-      const source = path.join(REPO, from)
-      const destination = path.join(target, to)
+    for (const entry of entries) {
+      const source = path.join(REPO, entry.from)
+      const destination = path.join(entry.root, entry.to)
       const content = fs.readFileSync(source)
       if (sameFile(destination, content)) continue
       fs.mkdirSync(path.dirname(destination), { recursive: true })
@@ -140,7 +162,7 @@ function deploy(options) {
       source: REPO,
       commit: result.commit,
       deployedAt: new Date().toISOString(),
-      files: result.files.map((file) => ({ path: file.path, sha256: file.sha256 })),
+      files: result.files.map((file) => ({ path: file.path, global: Boolean(file.global), sha256: file.sha256 })),
     }
     fs.mkdirSync(target, { recursive: true })
     const manifestFile = path.join(target, 'deploy.json')
@@ -169,7 +191,8 @@ function print(result, asJson) {
   console.log('  приёмник: ' + result.target)
   for (const file of result.files) {
     const mark = result.dryRun ? (file.changed ? 'обновил бы' : 'без изменений') : (file.changed ? 'обновлён' : 'без изменений')
-    console.log('  ' + file.path.padEnd(28) + ' ' + mark + '  ' + file.sha256.slice(0, 12))
+    const label = (file.global ? '[config] ' : '') + file.path
+    console.log('  ' + label.padEnd(36) + ' ' + mark + '  ' + file.sha256.slice(0, 12))
   }
 }
 
@@ -185,7 +208,8 @@ async function main() {
     console.log([
       'node opencode/deploy.mjs [ключи]',
       '',
-      'Раскладывает opencode/ и plugins/registry.mjs в <config>/workflow/.',
+      'Раскладывает opencode/ и plugins/registry.mjs в <config>/workflow/,',
+      'а плагин attach_image — в <config>/plugins/attach-image/.',
       '',
       '  --config-dir <путь>   каталог конфигурации OpenCode (по умолчанию ~/.config/opencode)',
       '  --dry-run             показать, что изменилось бы',

@@ -20,7 +20,9 @@
 - `poller.test.mjs` — проверки решений поллера (окно, метки, выбор, счётчики);
 - `expenses.mjs` — суточный расход сессий OpenCode в журнал проекта;
 - `expenses.test.mjs` — проверки календаря, разложения токенов и записи в журнал;
-- `deploy.mjs` — раскладка кода в рабочую копию OpenCode;
+- `plugins/attach-image/` — инструмент `attach_image` для OpenCode (перенос из DSH);
+- `attach-image.test.mjs` — проверки загрузки картинки без сети;
+- `deploy.mjs` — раскладка кода в рабочую копию OpenCode и глобальные плагины;
 - `install.mjs` — регистрация автоматизаций `Pipeline: registry`, `Pipeline: skills`,
   `Pipeline: poller` и `Pipeline: expenses`;
 - `README.md` — этот файл.
@@ -124,6 +126,7 @@ OpenCode) просто не прикрепляются.
 | `<config>/agents/<role>.md` | агенты ролей; `sync-skills.mjs` обновляет их `description` |
 | `<config>/workflow/opencode/poller.json` | состояние поллера: паузы по задачам, рядом с кодом |
 | `<config>/workflow/opencode/expenses.json` | последние записанные сутки расхода |
+| `<config>/plugins/attach-image/` | инструмент `attach_image`, его находит сам OpenCode |
 
 Рабочую копию руками не правят: правка в ней теряется при следующем deploy.
 Состояние поллера (`poller.json`) лежит рядом с ним; другой путь задаётся
@@ -131,7 +134,7 @@ OpenCode) просто не прикрепляются.
 Цикл обновления:
 
 ```bash
-node opencode/deploy.mjs          # разложить код в <config>/workflow
+node opencode/deploy.mjs          # разложить код в <config>/workflow и <config>/plugins
 node opencode/install.mjs         # зарегистрировать Pipeline: registry, skills, poller и expenses
 ```
 
@@ -193,6 +196,33 @@ node opencode/expenses.mjs --json
 Адрес и токен веба — те же, что у `sync.mjs` (ключи, окружение, блок `registry`
 DSH). Адрес сервера OpenCode — `~/.local/state/opencode/service.json`, другой
 путь задаётся `--service`.
+
+## Инструмент attach_image
+
+Плагин OpenCode `<config>/plugins/attach-image/` переносит из DSH инструмент
+`attach_image`: загружает локальный PNG/JPG в user-attachments GitHub и
+возвращает готовую markdown-строку `![alt](https://github.com/user-attachments/assets/<uuid>)`.
+Её роль вставляет в комментарий к issue или PR.
+
+Почему плагин, а не скилл: роли вызывают именно инструмент, а MCP-сервер GitHub
+вложений не умеет. OpenCode сам находит immediate-каталоги в глобальном
+`<config>/plugins/`, поэтому `opencode.jsonc` править не нужно.
+
+- Вход: `path` (абсолютный или относительный от рабочей области сессии) и
+  необязательный `alt`; принимаются `.png`, `.jpg`, `.jpeg` до 8 МиБ.
+- Репозиторий — рабочий области вызывающей сессии: сначала
+  `git remote get-url origin`, затем `<config>/projects.json` (workspace,
+  humanClone и `<workspace>-worktrees`). Так снимок уходит в свой проект, а не
+  в соседний.
+- Токен: `<config>/github.env` (тот же, что у MCP-сервера GitHub), затем
+  окружение `GITHUB_PERSONAL_ACCESS_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`, затем
+  файл токена DSH. В ответ токен не попадает.
+- Отказ называет причину: файла нет, не картинка, больше 8 МиБ, нет токена,
+  нет `repository_id`, GitHub ответил `401`/`404`/`422`.
+
+Ядро — `opencode/plugins/attach-image/attach-image-core.mjs`, оболочка OpenCode —
+`index.js`. Раскладка — `node opencode/deploy.mjs`; проверка без сети —
+`node opencode/attach-image.test.mjs`.
 
 ## Скиллы ролей из веба
 
@@ -264,6 +294,7 @@ node opencode/sync.test.mjs
 node opencode/skills.test.mjs
 node opencode/poller.test.mjs
 node opencode/expenses.test.mjs
+node opencode/attach-image.test.mjs
 ```
 
 `sync.test.mjs` поднимает поддельный HTTP-сервер на loopback и проверяет удачный
@@ -271,6 +302,7 @@ node opencode/expenses.test.mjs
 от потери локальных проектов, `--prune`, `--dry-run` и запасные настройки DSH.
 `skills.test.mjs` проверяет план скиллов, запись `SKILL.md`, удаление только
 своего, защиту правок руками и отказ API без порчи каталога.
-`poller.test.mjs` проверяет выбор задачи по меткам и стадиям, а
+`poller.test.mjs` проверяет выбор задачи по меткам и стадиям,
 `expenses.test.mjs` — календарь суток, разложение ходов по дням, привязку
-сессии к проекту и запись в журнал без сети.
+сессии к проекту и запись в журнал без сети, а `attach-image.test.mjs` — путь,
+токен, выбор проекта и загрузку картинки на поддельном GitHub.
