@@ -34,6 +34,7 @@ import process from 'node:process'
 import http from 'node:http'
 import https from 'node:https'
 import crypto from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import * as registry from '../plugins/registry.mjs'
 
 const DEFAULT_API_URL = 'http://127.0.0.1:8092/api/registry'
@@ -159,7 +160,7 @@ function readDshRegistry(options) {
   return { file, apiUrl, token }
 }
 
-function resolveSettings(options) {
+export function resolveSettings(options) {
   const dsh = readDshRegistry(options)
   const apiUrl = firstNonEmpty(
     options.apiUrl,
@@ -416,4 +417,12 @@ async function main() {
   return result.ok ? 0 : 1
 }
 
-process.exitCode = await main()
+// Модуль импортируют `sync-skills.mjs` и тесты: `main()` исполняется только при
+// запуске файла, а не при импорте.
+const invoked = process.argv[1] ? path.resolve(process.argv[1]) : ''
+const self = fileURLToPath(import.meta.url)
+export const isMain = invoked !== '' && invoked.toLowerCase() === self.toLowerCase()
+
+if (isMain) {
+  process.exitCode = await main()
+}

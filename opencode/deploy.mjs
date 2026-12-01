@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 // Раскладывает код пайплайна из репозитория в рабочую копию OpenCode.
 //
-// Источник — этот репозиторий (`Workflow`): `opencode/` и `plugins/registry.mjs`.
+// Источник — этот репозиторий (`Workflow`): `opencode/`, `plugins/registry.mjs`
+// и `plugins/presets.mjs`.
 // Приёмник — `<config>/workflow/` с той же раскладкой, чтобы относительные
 // импорты (`../plugins/registry.mjs`) работали без правок:
 //
 //   <config>/workflow/opencode/poller.mjs
 //   <config>/workflow/opencode/sync.mjs
+//   <config>/workflow/opencode/sync-skills.mjs
+//   <config>/workflow/opencode/skills.mjs
 //   <config>/workflow/plugins/registry.mjs
+//   <config>/workflow/plugins/presets.mjs
 //   <config>/workflow/deploy.json      — манифест: источник, коммит, хеши файлов
 //
 // Рабочую копию руками не правят: правка в ней теряется при следующем deploy.
@@ -30,7 +34,10 @@ const REPO = path.resolve(HERE, '..')
 const FILES = [
   ['opencode/poller.mjs', 'opencode/poller.mjs'],
   ['opencode/sync.mjs', 'opencode/sync.mjs'],
+  ['opencode/sync-skills.mjs', 'opencode/sync-skills.mjs'],
+  ['opencode/skills.mjs', 'opencode/skills.mjs'],
   ['plugins/registry.mjs', 'plugins/registry.mjs'],
+  ['plugins/presets.mjs', 'plugins/presets.mjs'],
 ]
 
 function errorText(error) {
