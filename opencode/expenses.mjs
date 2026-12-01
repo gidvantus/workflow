@@ -58,13 +58,6 @@ function stripBom(text) {
   return value.charCodeAt(0) === 0xFEFF ? value.slice(1) : value
 }
 
-function firstNonEmpty(...values) {
-  for (const value of values) {
-    if (typeof value === 'string' && value.trim() !== '') return value.trim()
-  }
-  return null
-}
-
 function resolveConfigDir(explicit) {
   if (explicit) return path.resolve(explicit)
   if (process.env.OPENCODE_CONFIG_DIR) return path.resolve(process.env.OPENCODE_CONFIG_DIR)
