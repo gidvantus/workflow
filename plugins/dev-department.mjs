@@ -37,7 +37,9 @@
 // с код-ревью и повторный тест продолжаются в том же диалоге: у агента уже есть
 // ветка, коммиты и разбор прошлого вердикта. Карта диалогов лежит в
 // <DSH_HOME>/profiles/desktop/dsh-dev-department/dev-department-dialogs.json и
-// переживает перезапуск приложения.
+// переживает перезапуск приложения. Значение — `{ session, workspace }`; диалог
+// продолжается только в той же рабочей копии, иначе ключ ротируется (см.
+// `startSessionWork`).
 //
 // Прогоны идут, пока запущен DSH Desktop. Приложение закрыто — прогонов нет,
 // и это ожидаемое поведение, а не сбой.
@@ -135,16 +137,19 @@ import {
 // документа, имена меток и матчер. Диспетчер её только исполняет — порядок
 // ступеней и переходы меток задаёт документ, а не ветвления `dispatch()`.
 import {
+  DISPATCHER_AGENT_CODE,
   PROCESS_LABEL_KEYS,
   activeOfPlan,
   areaRoleOfLabels,
+  assignmentOf,
   isActiveStep,
   isEntryStep,
-  labelsOfProcess,
   nextOfPlan,
   planOfProcess,
   processOf,
   queueOfPlan,
+  stepOwnerOf,
+  tagsOfProcess,
 } from './process.mjs'
 // Журнал расхода: смена уезжает в веб снимком (сессии, тарифы, итог), а не
 // пересчитывается там. Модуль держит и очередь недоотправленного: смена
@@ -349,7 +354,7 @@ const INFRA_BACKOFF_MAX_MS = 40 * 60 * 1000
 // Метки конвейера по умолчанию — данные процесса отдела (`plugins/process.mjs`):
 // конвейер исполняет документ из веба, и второй копии набора меток в диспетчере
 // быть не должно. Проект переопределяет имена полем `labels` реестра или
-// документом процесса — см. `labelsOfProcess`.
+// документом процесса — см. `tagsOfProcess`.
 
 // Причина закрытия смены. Различать важно: окно закрывается само по часам,
 // а вручную смену закрывает человек инструментом dev_department_summary.
@@ -685,7 +690,7 @@ function projectRow(registry, id, shared) {
   // Поля проекта в прежней внутренней форме собирает `registry.mjs`: форма записи
   // отдела — его достояние. Здесь добавляется только то, что принадлежит
   // диспетчеру: расписание, лимиты и собранные проблемы.
-  const fields = projectFields(project)
+  const fields = projectFields(project, registry.document ? registry.document.agents : undefined)
   const problems = []
   if (found.problem) problems.push(id + ': ' + found.problem)
 
@@ -716,12 +721,13 @@ function projectRow(registry, id, shared) {
   // `problems` и в статусе. Останавливать смену из-за опечатки в вебе нельзя.
   const process = processOf(dept.process, { roles: hostRoleCodes() })
   for (const problem of process.problems) problems.push(id + ': процесс: ' + problem)
+  const tags = tagsOfProcess(process, fields.labels)
 
   return Object.assign({}, fields, {
     id,
     title: typeof project.title === 'string' && project.title ? project.title : id,
-    // Имена меток: сохранённый процесс → локальные `labels` файла → умолчания.
-    labels: labelsOfProcess(process, fields.labels),
+    // Имена тегов: сохранённый процесс → локальные `labels` файла → умолчания.
+    labels: tags.labels,
     process,
     problems,
     department: {
@@ -791,6 +797,9 @@ function loadProjects(shared) {
     disabled: rows.filter((row) => !row.department.enabled).map((row) => row.id),
     problem: problems.length > 0 ? problems.join('; ') : null,
     defaultId: registry.defaultId,
+    // Справочник агентов верхнего уровня: карточка статуса называет его поимённо, а
+    // ступени берут владельца из своего поля `agent`.
+    agents: registry.document.agents || [],
   }
 }
 
@@ -1271,10 +1280,16 @@ function appendShiftLog(text) {
   }
 }
 
-// Карта диалогов: 'проект:роль:номер тикета' → id сессии. Без неё каждая
-// доработка и каждый повторный тест открывали новый диалог, и агент начинал с
-// нуля. Номер тикета уникален только внутри проекта, поэтому проект входит в
-// ключ: у vahta #52 и у brain #52 — разные задачи.
+// Карта диалогов: 'проект:роль:номер тикета' → { session, workspace }. Без неё
+// каждая доработка и каждый повторный тест открывали новый диалог, и агент
+// начинал с нуля. Номер тикета уникален только внутри проекта, поэтому проект
+// входит в ключ: у vahta #52 и у brain #52 — разные задачи.
+//
+// Путь рабочей копии хранится рядом с id не для красоты: сессия живёт в каталоге,
+// где её создали, и после переезда копии подпроцесс-слой (`pwsh`, ripgrep) в ней
+// мёртв. Сверка пути при переиспользовании — в `startSessionWork`; без неё роль
+// молча теряет возможность грепать и запускать команды, а её вердикт выглядит
+// как проверка «по чтению».
 function dialogsFile() {
   return stateFile(STATE_FILES.dialogs)
 }
@@ -1285,7 +1300,20 @@ function readDialogs() {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
     const map = {}
     for (const key of Object.keys(raw)) {
-      if (typeof raw[key] === 'string' && raw[key] !== '') map[key] = raw[key]
+      const value = raw[key]
+      // Старый формат — строка с одним id. Путь рабочей копии в нём не записан,
+      // поэтому значение считается «путь неизвестен» и диалог ротируется при
+      // первом использовании (`startSessionWork`), а не продолжается вслепую.
+      if (typeof value === 'string' && value !== '') {
+        map[key] = { session: value, workspace: null }
+        continue
+      }
+      if (value && typeof value === 'object' && typeof value.session === 'string' && value.session !== '') {
+        map[key] = {
+          session: value.session,
+          workspace: typeof value.workspace === 'string' && value.workspace !== '' ? value.workspace : null,
+        }
+      }
     }
     return map
   } catch (error) {
@@ -1295,10 +1323,32 @@ function readDialogs() {
 
 function writeDialogs(map) {
   try {
-    fs.writeFileSync(dialogsFile(), JSON.stringify(map, null, 2))
+    const out = {}
+    for (const key of Object.keys(map)) {
+      const entry = map[key]
+      if (!entry) continue
+      if (typeof entry.session !== 'string' || entry.session === '') continue
+      out[key] = {
+        session: entry.session,
+        workspace: typeof entry.workspace === 'string' && entry.workspace !== '' ? entry.workspace : null,
+      }
+    }
+    fs.writeFileSync(dialogsFile(), JSON.stringify(out, null, 2))
   } catch (error) {
     // Карта не должна ломать смену: в худшем случае заведётся новый диалог.
   }
+}
+
+// Внешний вид статуса не меняется: `dev_department_status` отдаёт карту
+// `ключ → id сессии` строками, хотя внутри значение — объект с рабочей копией.
+function dialogSessionIds(map) {
+  const out = {}
+  for (const key of Object.keys(map)) {
+    const entry = map[key]
+    const id = entry && entry.session
+    if (typeof id === 'string' && id !== '') out[key] = id
+  }
+  return out
 }
 
 async function sendTelegram(bot, text) {
@@ -1497,7 +1547,7 @@ export default {
     // активная сессия и свои счётчики. Общего state.run здесь больше нет.
     const state = {
       projects: {},       // id → { run, lastShiftKey, session, rework, attempts }
-      dialogs: readDialogs(), // 'проект:роль:номер' → id диалога, который ведёт этот тикет
+      dialogs: readDialogs(), // 'проект:роль:номер' → { session, workspace } — диалог, который ведёт этот тикет
       projectProblem: null,
       servedIds: [],
       disabledIds: [],
@@ -1528,6 +1578,16 @@ export default {
         sent: 0,
         dropped: 0,
         line: null,
+      },
+      // Heartbeat диспетчера в веб: `ok: null` — записи в этом процессе ещё не было.
+      // Сбой веба смену не срывает — причина остаётся здесь и в `lastError`.
+      agentSync: {
+        ok: null,
+        at: null,
+        code: null,
+        state: null,
+        issue_number: null,
+        error: null,
       },
     }
 
@@ -2140,8 +2200,17 @@ export default {
     // План на тик: ступени по приоритету и тикеты по порядку GitHub. Вне смены
     // исполняется только маршрутная ступень (`kinds`) — работа сессий требует
     // открытого окна.
+    //
+    // Владение ступенью — одно правило на всех (`stepOwnerOf`): ступень, отданную
+    // включённому агенту, чей код не `dsh`, диспетчер не берёт. Через `planFor` это видят
+    // и выдача, и карточка статуса, и очередь: второго правила выбора в файле нет.
     function planFor(project, issues, options = {}) {
-      return planOfProcess(project.process.document, processItems(project, issues), options)
+      const callerSkip = typeof options.skip === 'function' ? options.skip : null
+      return planOfProcess(project.process.document, processItems(project, issues), Object.assign({}, options, {
+        skip: (step, item) =>
+          stepOwnerOf(step, project.agents) !== null ||
+          Boolean(callerSkip && callerSkip(step, item)),
+      }))
     }
 
     // Тикет и ступень, которые тик должен обслужить: первая ступень плана. Маршрутную
@@ -2485,6 +2554,61 @@ export default {
       }
     }
 
+    // Один путь — одно имя: регистр и хвостовые слэши Windows не различает, а
+    // прямые и обратные пишутся в одной строке. Пустая строка путём не считается:
+    // у значения старого формата путь неизвестен, и это повод ротировать диалог.
+    function sameWorkspacePath(left, right) {
+      const normalize = (value) => String(value == null ? '' : value)
+        .replace(/\\/g, '/')
+        .replace(/\/+$/, '')
+        .toLowerCase()
+      const a = normalize(left)
+      const b = normalize(right)
+      return a !== '' && b !== '' && a === b
+    }
+
+    // Каталог рабочей копии обязан существовать: сессия из удалённого каталога —
+    // ровно та мёртвая среда, в которой не живут `pwsh` и ripgrep.
+    function workspaceDirectoryExists(value) {
+      try {
+        return fs.statSync(value).isDirectory()
+      } catch (error) {
+        return false
+      }
+    }
+
+    // Страж переиспользования: диалог продолжаем только в той же самой и ещё
+    // существующей рабочей копии. Любая ошибка сверки — повод завести новый
+    // диалог, а не сорвать выдачу задачи: страж падает в сторону «новый».
+    function dialogWorkspaceFits(entry, workspace) {
+      try {
+        if (!entry || !entry.workspace) return false
+        if (!sameWorkspacePath(entry.workspace, workspace)) return false
+        return workspaceDirectoryExists(workspace)
+      } catch (error) {
+        return false
+      }
+    }
+
+    // «Предыдущий диалог жив в той же рабочей копии?» — для фразы задания о
+    // продолжении. Признак «есть запись» здесь не годится: страж может завести
+    // новую сессию, и роль получила бы задание про историю, которой у неё нет.
+    // Живость самой сессии (`dialogIsResumable`) здесь не проверяется: это
+    // отдельный асинхронный вопрос стража, а фраза строится синхронно.
+    function dialogReusable(project, presetId, issueNumber) {
+      const entry = existingDialog(project, presetId, issueNumber)
+      return !!(entry && dialogWorkspaceFits(entry, project.workspace))
+    }
+
+    // История диалога не должна теряться молча: причина ротации идёт в тот же
+    // канал, что и остальные проблемы диспетчера — `state.lastError` и журнал смены.
+    function noteDialogRotation(sessionId, oldWorkspace, newWorkspace) {
+      const line = 'диалог ' + sessionId + ' жил в рабочей копии ' + (oldWorkspace || 'неизвестна') +
+        ' — заведён новый в ' + newWorkspace
+      state.lastError = line
+      appendShiftLog(line)
+    }
+
     // requestId должен быть новым на каждый запрос: у одного диалога теперь
     // много заданий, а повторный id может быть отброшен как дубль. Одного
     // счётчика мало: после перезапуска приложения он начинается заново, и
@@ -2767,19 +2891,136 @@ export default {
       return written
     }
 
+    // ── heartbeat диспетчера ────────────────────────────────────────────────
+    //
+    // Агент `dsh` — это сам диспетчер. Он пишет себе `busy` с номером тикета перед
+    // каждым ходом и `idle` после него, а ещё отмечается на связи каждый тик: экран
+    // «Агенты» и `dev_department_status` отличают простаивающего диспетчера от не
+    // выходившего на связь, не заглядывая в журнал. Сбой веба **не срывает ход**: та же
+    // политика, что у `registrySync` — причина уходит в `lastError`, конвейер
+    // продолжается на локальном состоянии.
+    const AGENT_HEARTBEAT_TIMEOUT_MS = 5 * 1000
+
+    function sendAgentStatus(code, agentState, issueNumber) {
+      return new Promise((resolve) => {
+        const settings = config.values.registry
+        if (!settings || !settings.apiUrl) {
+          resolve({ skipped: 'адрес API не задан' })
+          return
+        }
+        const base = presetsApiBase(settings.apiUrl)
+        if (!base) {
+          resolve({ error: 'адрес API не разобран: ' + settings.apiUrl })
+          return
+        }
+        let target
+        try {
+          target = new URL(base + '/api/agents/' + encodeURIComponent(code) + '/status')
+        } catch (error) {
+          resolve({ error: 'адрес heartbeat не разобран: ' + messageOf(error) })
+          return
+        }
+        const transport = target.protocol === 'https:' ? https : http
+        const headers = { Accept: 'application/json', 'Content-Type': 'application/json' }
+        if (settings.token) headers['X-Registry-Token'] = settings.token
+        const payload = JSON.stringify({ state: agentState, issue_number: issueNumber })
+        const request = transport.request(target, { method: 'PUT', headers }, (response) => {
+          let body = ''
+          response.setEncoding('utf8')
+          response.on('data', (chunk) => { body += chunk })
+          response.on('end', () => {
+            resolve(response.statusCode === 200
+              ? { ok: true, status: response.statusCode }
+              : { error: 'веб ответил кодом ' + response.statusCode })
+          })
+        })
+        request.setTimeout(AGENT_HEARTBEAT_TIMEOUT_MS, () => request.destroy(new Error('таймаут ответа')))
+        request.on('error', (error) => resolve({ error: messageOf(error) }))
+        request.write(payload)
+        request.end()
+      })
+    }
+
+    async function reportAgentStatus(code, agentState, issueNumber) {
+      const result = await sendAgentStatus(code, agentState, issueNumber)
+      state.agentSync = {
+        ok: result.error ? false : (result.skipped ? null : true),
+        at: new Date().toISOString(),
+        code,
+        state: agentState,
+        issue_number: issueNumber,
+        error: result.error || null,
+      }
+      if (result.error) state.lastError = 'агент ' + code + ': ' + result.error
+      return result
+    }
+
+    // Занятость отдела считается по `st.session`, а не по флагу «сейчас тикаю»:
+    // сессия ставится после старта хода и снимается сторожем, поэтому тик и
+    // `startSession` видят одно состояние. Иначе `idle` тика затёр бы `busy`
+    // идущей сессии. Проекты вне `state.servedIds` не считаются: отдел их больше
+    // не обслуживает, их `st.session` уже не снимет сторож, и висящий `busy` врал бы
+    // человеку бессрочно.
+    function dispatcherPresence() {
+      for (const [id, st] of Object.entries(state.projects)) {
+        if (!state.servedIds.includes(id)) continue
+        const session = st && st.session
+        if (!session) continue
+        return {
+          state: 'busy',
+          issue_number: Number.isInteger(session.issue) ? session.issue : null,
+        }
+      }
+      return { state: 'idle', issue_number: null }
+    }
+
+    // Тик отмечается на связи каждый раз, а не только вокруг сессии: иначе живой,
+    // но простаивающий диспетчер в «Агентах» выглядел бы как не выходивший на
+    // связь. Сбой веба тик не срывает — причина уходит в `lastError`, как у
+    // `registrySync`.
+    async function reportDispatcherPresence() {
+      const presence = dispatcherPresence()
+      return reportAgentStatus(DISPATCHER_AGENT_CODE, presence.state, presence.issue_number)
+    }
+
+    // Ход отдела: heartbeat `busy` ставится до подъёма сессии, `idle` — после того как
+    // ход закончился. `finally` держит `idle` и на отказе сессии: висящий `busy` врал бы
+    // человеку, что отдел всё ещё работает над тикетом.
     async function startSession(project, presetId, prompt, issue) {
+      const number = issue && Number.isInteger(issue.number) ? issue.number : null
+      if (number !== null) await reportAgentStatus(DISPATCHER_AGENT_CODE, 'busy', number)
+      try {
+        return await startSessionWork(project, presetId, prompt, issue)
+      } finally {
+        if (number !== null) await reportAgentStatus(DISPATCHER_AGENT_CODE, 'idle', null)
+      }
+    }
+
+    async function startSessionWork(project, presetId, prompt, issue) {
       const key = dialogKey(project, presetId, issue.number)
       const known = state.dialogs[key]
-      if (known && await dialogIsResumable(known)) {
-        // Продолжаем тот же диалог, а не начинаем с нуля. Запись книги — на обоих
-        // путях и до первого хода: возврат в доработку тоже расходует токены.
-        try {
-          await recordUsageBinding(project, presetId, issue, known)
-          await promptSession(project, known, prompt)
-          return known
-        } catch (error) {
-          // Диалог не ожил — смену не срываем, заводим новый.
-          state.lastError = 'продолжение диалога ' + known + ': ' + (error && error.message ? error.message : String(error))
+      const knownId = known && known.session
+      if (knownId && await dialogIsResumable(knownId)) {
+        // Продолжаем диалог только если он жил в той же рабочей копии, что задана
+        // проекту сейчас. Иначе подпроцесс-слой сессии привязан к переехавшему или
+        // удалённому каталогу, и роль молча теряет `pwsh` и ripgrep.
+        if (dialogWorkspaceFits(known, project.workspace)) {
+          // Продолжаем тот же диалог, а не начинаем с нуля. Запись книги — на обоих
+          // путях и до первого хода: возврат в доработку тоже расходует токены.
+          try {
+            await recordUsageBinding(project, presetId, issue, knownId)
+            await promptSession(project, knownId, prompt)
+            return knownId
+          } catch (error) {
+            // Диалог не ожил — смену не срываем, заводим новый.
+            state.lastError = 'продолжение диалога ' + knownId + ': ' + (error && error.message ? error.message : String(error))
+            delete state.dialogs[key]
+            writeDialogs(state.dialogs)
+          }
+        } else {
+          // Рабочая копия диалога не та (или неизвестна): ключ удаляем и заводим
+          // новую сессию существующим путём ниже. Ротация пишется в журнал.
+          noteDialogRotation(knownId, known.workspace, project.workspace)
           delete state.dialogs[key]
           writeDialogs(state.dialogs)
         }
@@ -2808,7 +3049,7 @@ export default {
       } catch (error) {
         state.lastError = 'разрешения роли: ' + (error && error.message ? error.message : String(error))
       }
-      state.dialogs[key] = sessionId
+      state.dialogs[key] = { session: sessionId, workspace: workspace.path }
       writeDialogs(state.dialogs)
       await recordUsageBinding(project, presetId, issue, sessionId)
       await promptSession(project, sessionId, prompt)
@@ -2955,7 +3196,10 @@ export default {
       return lines.join('\n')
     }
 
-    function testerPrompt(project, issue, repeat) {
+    // `repeat` — «тикет уже был в круге» (история тикета), `sameDialog` — «продолжаешь
+    // тот же диалог». Это разные вопросы: после ротации диалог новый, а тикет всё
+    // равно возвращался в доработку, и сверка с прошлым вердиктом нужна.
+    function testerPrompt(project, issue, repeat, sameDialog) {
       const L = project.labels
       const lines = [
         (repeat ? 'Отдел разработки: ПОВТОРНО проверь issue #' : 'Отдел разработки: проверь issue #') + issue.number + ' «' + issue.title + '» (метка ' + L.test + ').',
@@ -2975,7 +3219,8 @@ export default {
       // россыпь, из-за которой затевался тикет.
       lines.push('При `VERDICT: RED` дефекты идут чеклистом в ТОМ ЖЕ вердикте, двумя секциями `### Бэкенд` и `### Фронтенд`, пункты `- [ ] Б1 · <path:line> — что сломано · Случай: … · Правка: … · Воспроизведение: <команда>`: номер — префикс половины (Б/Ф) и сквозной номер по секции. Закрывать пункты будет разработчик галочками в твоём комментарии, поэтому по одному комментарию на дефект не пиши. `GREEN` — без пунктов и без секций.')
       if (repeat) {
-        lines.splice(2, 0, 'Это тот же диалог, где ты уже проверял этот тикет: тикет возвращался в доработку. Сверься со своим прошлым вердиктом в комментариях и проверь в первую очередь то, что тогда сломалось.')
+        lines.splice(2, 0, (sameDialog ? 'Это тот же диалог, где ты уже проверял этот тикет. ' : '') +
+          'Тикет возвращался в доработку: сверься со своим прошлым вердиктом в комментариях и проверь в первую очередь то, что тогда сломалось.')
         lines.push('Если прошлый дефект исправлен и новых нет — метка ' + L.ok + '.')
       }
       lines.push(reworkCounterLine(project, issue))
@@ -2998,7 +3243,10 @@ export default {
 
     // Код-ревьюер: читает PR и код вокруг него, замечания пишет в PR, а решение
     // отдаёт меткой. Продуктовый код он не правит и стенд не поднимает.
-    function reviewPrompt(project, issue, repeat) {
+    // `repeat` — история тикета (круг не первый), `sameDialog` — диалог тот же.
+    // После ротации рабочей копии ревьюер получает новый диалог, но обязан
+    // сохранить контракт повторного круга: прошлые пункты он читает в PR.
+    function reviewPrompt(project, issue, repeat, sameDialog) {
       const L = project.labels
       const lines = [
         (repeat ? 'Отдел разработки: ПОВТОРНО проверь код по issue #' : 'Отдел разработки: проверь код по issue #') + issue.number + ' «' + issue.title + '» (метка ' + L.review + ').',
@@ -3017,7 +3265,11 @@ export default {
           (project.humanClone ? ' В клон человека ' + project.humanClone + ' не заходить.' : ''),
         'Поставь себе цель, чтобы довести ревью до конца: тикет не должен остаться без метки.',
       ]
-      if (repeat) lines.splice(2, 0, 'Это тот же диалог, где ты уже ревьюил этот тикет: твои прошлые замечания и правки разработчика в его истории — проверь в первую очередь то, что тогда вернул.')
+      if (repeat) {
+        lines.splice(2, 0, sameDialog
+          ? 'Это тот же диалог, где ты уже ревьюил этот тикет: твои прошлые замечания и правки разработчика в его истории — проверь в первую очередь то, что тогда вернул.'
+          : 'Тикет уже ревьюился: прошлые замечания и правки разработчика — в истории тикета. Проверь в первую очередь то, что ты тогда вернул.')
+      }
       // Повторный круг читается сверху вниз: сначала закрыты ли прошлые пункты,
       // потом новое по диффу, и только потом всё, что не блокирует. Секции —
       // часть контракта: по `### Повторная проверка` и `### Новое` диспетчер
@@ -3565,7 +3817,7 @@ export default {
           state.lastError = 'метка фазы фронтенда: ' + (error && error.message ? error.message : String(error))
         }
       }
-      const prompt = implementerPrompt(project, issue, kind, !!existingDialog(project, role, issue.number), role, findingPaths, findings.source)
+      const prompt = implementerPrompt(project, issue, kind, dialogReusable(project, role, issue.number), role, findingPaths, findings.source)
       const sessionId = await startSession(project, role, prompt, issue)
       st.session = { role: role, issue: issue.number, title: issue.title, sessionId, startedAt: new Date().toISOString() }
       st.run.sessions = (st.run.sessions || 0) + 1
@@ -3709,7 +3961,7 @@ export default {
       // ready-for-dev не снимается: человек мог поставить его заранее, и по
       // готовому макету задача уйдёт в разработку сама.
       if (role === 'design') {
-        const repeat = existingDialog(project, 'design', issue.number)
+        const repeat = dialogReusable(project, 'design', issue.number)
         await applyStepLabels(project, issue, step)
         const sessionId = await startSession(project, 'design', mockupPrompt(project, issue, repeat), issue)
         st.session = { role: 'design', issue: issue.number, title: issue.title, sessionId, startedAt: new Date().toISOString() }
@@ -3723,14 +3975,16 @@ export default {
       }
 
       if (role === 'devops-delivery') {
-        const sessionId = await startSession(project, 'devops-delivery', mergePrompt(project, issue, !!existingDialog(project, 'devops-delivery', issue.number)), issue)
+        const sessionId = await startSession(project, 'devops-delivery', mergePrompt(project, issue, dialogReusable(project, 'devops-delivery', issue.number)), issue)
         st.session = { role: 'devops-delivery', issue: issue.number, title: issue.title, sessionId, startedAt: new Date().toISOString() }
         st.run.sessions = (st.run.sessions || 0) + 1
         return { action: 'dispatched', project: project.id, role: 'devops-delivery', issue: issue.number, sessionId }
       }
 
       if (role === 'code-review') {
-        const sessionId = await startSession(project, 'code-review', reviewPrompt(project, issue, !!existingDialog(project, 'code-review', issue.number)), issue)
+        // История тикета и признак «тот же диалог» считаются по отдельности:
+        // ротация диалога не отменяет того, что круг ревью уже не первый.
+        const sessionId = await startSession(project, 'code-review', reviewPrompt(project, issue, !!existingDialog(project, 'code-review', issue.number), dialogReusable(project, 'code-review', issue.number)), issue)
         // Сессия создана — только теперь ревизия считается показанной ревьюеру;
         // новый коммит обнуляет накопленные пустые круги.
         if (reviewSha) {
@@ -3744,7 +3998,7 @@ export default {
         return { action: 'dispatched', project: project.id, role: 'code-review', issue: issue.number, sessionId }
       }
 
-      const sessionId = await startSession(project, 'tester', testerPrompt(project, issue, !!existingDialog(project, 'tester', issue.number)), issue)
+      const sessionId = await startSession(project, 'tester', testerPrompt(project, issue, !!existingDialog(project, 'tester', issue.number), dialogReusable(project, 'tester', issue.number)), issue)
       st.session = { role: 'tester', issue: issue.number, title: issue.title, sessionId, startedAt: new Date().toISOString() }
       st.run.sessions = (st.run.sessions || 0) + 1
       return { action: 'dispatched', project: project.id, role: 'tester', issue: issue.number, sessionId }
@@ -4019,12 +4273,20 @@ export default {
       }).join('; ')
     }
 
-    // Отпечаток документа. Ревизию наружу отдаёт только запись (`PUT`/`rebuild`),
-    // а `GET` возвращает сам документ; поэтому «на какой ревизии стоит кеш»
-    // отвечает отпечаток содержимого: он меняется ровно тогда, когда меняется
-    // документ, и его видно в статусе рядом с `ok`.
+    // Отпечаток настроек реестра. Ревизию наружу отдаёт только запись (`PUT`/`rebuild`),
+    // а `GET` возвращает сам документ; поэтому «на какой ревизии стоит кеш» отвечает
+    // отпечаток содержимого. Heartbeat агентов в нём не участвует: `busy`/`idle` меняется
+    // на каждом ходу, но не означает правку реестра и не должен двигать `changedAt`.
     function registryDigest(document) {
-      return crypto.createHash('sha1').update(JSON.stringify(document)).digest('hex').slice(0, 12)
+      const stable = Object.assign({}, document)
+      if (Array.isArray(document.agents)) {
+        stable.agents = document.agents.map((agent) => {
+          const copy = Object.assign({}, agent)
+          delete copy.status
+          return copy
+        })
+      }
+      return crypto.createHash('sha1').update(JSON.stringify(stable)).digest('hex').slice(0, 12)
     }
 
     // `registry.apiUrl` — полный адрес ручки (`http://localhost:8096/api/registry`),
@@ -4135,8 +4397,11 @@ export default {
       registrySync.ok = true
       registrySync.error = null
       registrySync.fetchedAt = new Date().toISOString()
+      const previousRevision = registrySync.revision
       registrySync.revision = registryDigest(merged.document)
-      if (written.changed) registrySync.changedAt = registrySync.fetchedAt
+      if (written.changed && (previousRevision === null || previousRevision !== registrySync.revision)) {
+        registrySync.changedAt = registrySync.fetchedAt
+      }
       return { ok: true, changed: written.changed, revision: registrySync.revision, localKeys: merged.localKeys }
     }
 
@@ -4335,6 +4600,10 @@ export default {
       config = loadConfig()
       const now = new Date()
       state.lastTickAt = now.toISOString()
+
+      // Отметка «на связи» — каждый тик, до всякого запуска сессии: по ней экран
+      // «Агенты» отличает простаивающего диспетчера от не выходившего на связь.
+      await reportDispatcherPresence()
 
       // Кеш реестра обновляется до чтения проектов: тик должен работать на том
       // документе, который только что пришёл из веба.
@@ -4610,6 +4879,9 @@ export default {
             defaultId: loaded.defaultId,
             serving: loaded.projects.map((p) => p.id),
             disabled: loaded.disabled,
+            // Справочник агентов с последним heartbeat: его же видит раздел «Агенты» в
+            // вебе. Пустой массив — «агентов нет»; `dsh` заводит миграция.
+            agents: loaded.agents || [],
             // Тревога по реестру: отдел не обслуживает ни одного проекта. `since` —
             // когда отдел впервые увидели без проектов, `lastSentAt` — когда об этом
             // последний раз сказали (журнал и Telegram), `channel` — где сказали:
@@ -4638,6 +4910,17 @@ export default {
             // перечень, а не пересказ.
             lost: registrySync.lost,
             error: registrySync.error,
+          },
+          // Heartbeat диспетчера: `ok: null` — записей в этом процессе ещё не было.
+          // Отказ виден рядом с `registrySync`/`presetsSync` и остаётся в `lastError`,
+          // но ход из-за него не срывается.
+          agentSync: {
+            ok: state.agentSync.ok,
+            at: state.agentSync.at,
+            code: state.agentSync.code,
+            state: state.agentSync.state,
+            issue_number: state.agentSync.issue_number,
+            error: state.agentSync.error,
           },
           // Раскладка пресетов ролей: `ok: null` — синхронизации в этом процессе
           // ещё не было. `roles` — что разложено, `removed` — роли, которых в вебе
@@ -4672,7 +4955,7 @@ export default {
           },
           lastTickAt: state.lastTickAt,
           lastError: state.lastError,
-          dialogs: state.dialogs,
+          dialogs: dialogSessionIds(state.dialogs),
           projects: [],
         }
         // Настоящее состояние конвейера — в метках GitHub, поэтому оно переживает
@@ -4681,6 +4964,8 @@ export default {
           const st = projectState(project.id)
           const dept = project.department
           const inWin = inWindow(dept.windows, now)
+          const assignments = assignmentOf(project.process.document, project.agents)
+          const assigned = assignments.filter((entry) => entry.steps.length > 0)
           const row = {
             id: project.id,
             title: project.title,
@@ -4710,6 +4995,10 @@ export default {
               steps: project.process.document.steps.filter((step) => step.enabled !== false).length,
               problems: project.process.problems,
             },
+            // Ступени, отданные агентам: диспетчер их не берёт, и карточка обязана
+            // назвать это, когда план пуст, — иначе пустой тик выглядит как «тикетов нет».
+            // `agents` — назначение каждого агента: его ступени приходят с сервера.
+            agents: assignments,
             session: st.session,
             attempts: st.attempts,
             reworkCounters: st.rework,
@@ -4740,7 +5029,11 @@ export default {
                   : 'поднять ' + active.role + ' по issue #' + active.issue.number + ' (' + active.kind + ')')
               : (queued.length > 0
                 ? (inWin ? 'в окне — взять issue #' + queued[0].number : 'вне окна — ждать расписания, тогда issue #' + queued[0].number)
-                : 'делать нечего: очередь пуста')
+                : (assigned.length > 0
+                  ? 'делать нечего: ступени разобраны агентами — ' +
+                    assigned.slice(0, 5).map((entry) => entry.steps.map((step) => step.title).join(', ') + ' (' + entry.code + ')').join(', ') +
+                    (assigned.length > 5 ? ', …' : '')
+                  : 'делать нечего: очередь пуста'))
           } catch (error) {
             row.github = { error: String(error && error.message ? error.message : error) }
             row.nextStep = 'состояние GitHub не прочитано'

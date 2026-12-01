@@ -62,6 +62,7 @@ from app.api.registry import (
     publish_registry,
 )
 from app.db import get_db
+from app.models.agent import Agent
 from app.models.department import DEFAULT_MAX_REWORK, Department
 from app.models.department_kind import DepartmentKind
 from app.models.role import Role
@@ -72,6 +73,7 @@ from app.schemas.process import (
     ProcessGuard,
     ProcessResponse,
     ProcessSaveResponse,
+    to_process_v3,
     validate_process_document,
 )
 
@@ -354,6 +356,18 @@ def _role_codes(db: Session) -> list[str]:
     return [code for code in db.scalars(statement) if code]
 
 
+def _process_agent_codes(db: Session) -> list[str]:
+    """Коды живых агентов: ими ограничен `agent` ступени.
+
+    Агент с удалённой или несуществующей строкой не принимается: ступень молча ждала бы
+    гостя, которого нет. Включённость здесь не проверяется — выключенный агент допустим
+    кодом ступени, но ступень в этом случае остаётся за диспетчером (правило плагина).
+    Порядок — по `id`, как у `GET /api/agents`.
+    """
+    agents = db.scalars(select(Agent).where(Agent.deleted_at.is_(None)).order_by(Agent.id)).all()
+    return [agent.code for agent in agents if agent.code]
+
+
 @router.get(
     "",
     response_model=list[DepartmentResponse],
@@ -522,12 +536,13 @@ def get_process(department_id: int, db: DbSession) -> ProcessResponse:
     нормальное состояние только что заведённого отдела, а не ошибка. `defaults` приходят
     всегда: по ним экран рисует «Сбросить к умолчанию» без второго запроса.
 
-    Документ отдаётся как лежит в колонке, без пересборки: сохранённое и показанное на
-    экране обязано совпадать, иначе первое же «Сохранить» перепишет таблицу «само».
+    Документ приводится к версии 3 на чтении: в колонке может лежать v2 с агентом на
+    теге, но экран и диспетчер обязаны видеть одну форму. Нечитаемый документ отдаётся
+    как есть, чтобы его можно было увидеть и исправить, а не потерять молча.
     """
     department = _get_alive_department(db, department_id)
     return ProcessResponse(
-        document=department.process,
+        document=to_process_v3(department.process) or department.process,
         defaults=default_process(),
         roles=_role_codes(db),
         guards=[ProcessGuard(id=guard_id, title=title) for guard_id, title in GUARDS],
@@ -562,7 +577,7 @@ def save_process(
     """
     department = _get_alive_department(db, department_id)
     try:
-        document = validate_process_document(payload, _role_codes(db))
+        document = validate_process_document(payload, _role_codes(db), _process_agent_codes(db))
     except ProcessError as error:
         raise _reject(str(error)) from None
     department.process = document

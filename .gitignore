@@ -51,5 +51,11 @@ sync.local.json
 Thumbs.db
 desktop.ini
 
+
 # Состояние поллера при ручном запуске из репозитория
 opencode/poller.json
+
+# Реестр стендов задач (`task-stand up`): слоты, порты, agent.env и состояние
+# opencode живут на машине, в git им не место.
+.tasks/
+

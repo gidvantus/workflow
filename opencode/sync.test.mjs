@@ -178,7 +178,9 @@ check('порт остался локальным', [department().frontendPort, 
 check('areas остались локальными', department().areas, { backend: ['backend/'], frontend: ['frontend/'] })
 check('бот остался локальным', department().telegram, { token: 'bot-token', chatId: 1, projects: ['vahta'] })
 check('default остался локальным', readCache().default, 'vahta')
-check('agents (heartbeat) в кеш не едут', readCache().agents, undefined)
+check('agents в кеше: настройки есть, heartbeat нет', readCache().agents, [
+  { code: 'dsh', title: 'Диспетчер', runtime: 'dsh', enabled: true },
+])
 check('ревизия — короткий отпечаток', /^[0-9a-f]{12}$/.test(result.json.revision), true)
 check('локальные ключи названы', result.json.localKeys.includes('vahta.departments[development].telegram'), true)
 check('токен в вывод не попал', result.stdout.includes(TOKEN), false)
