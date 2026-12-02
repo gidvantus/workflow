@@ -374,6 +374,10 @@ const broken = proc.processOf({
 check('битый документ процессом не становится', broken.source, 'default')
 check('причина названа', broken.problems.length > 0, true)
 check('служебный документ не прошёл проверку', proc.validateProcess({ version: 7 }).document, null)
+// Нечитаемый v3 реестр отдаёт исходным (а не `null`), чтобы причина была слышна.
+const brokenV3 = proc.processOf({ version: 3, tags: [], steps: [] })
+check('нечитаемый v3 — отдел на умолчаниях', brokenV3.source, 'default')
+check('нечитаемый v3 — проблема названа', brokenV3.problems.length > 0, true)
 
 console.log('\n=== версия 1 читается и переводится в имена ===')
 const LEGACY_KEYS = [
@@ -392,8 +396,32 @@ const LEGACY_KEYS = [
   'areaFrontend',
   'areaFullstack',
 ]
-const LEGACY_NAMES = Object.fromEntries(LEGACY_KEYS.map((key, index) => [key, proc.DEFAULT_TAGS[index]]))
-const LEGACY_BY_NAME = Object.fromEntries(Object.entries(LEGACY_NAMES).map(([key, name]) => [name, key]))
+const DEFAULT_NAMES = Object.fromEntries(LEGACY_KEYS.map((key, index) => [key, proc.DEFAULT_TAGS[index]]))
+// Нестандартные имена старого стенда: конвертер обязан брать их из `tags[key].name`,
+// а не из зашитой таблицы умолчаний.
+const LEGACY_NAMES = Object.fromEntries(
+  LEGACY_KEYS.map((key) => {
+    const renamed = {
+      mockup: 'needs-design',
+      mockupsReady: 'design-ready',
+      progress: 'in-work',
+      dev: 'ready-for-develop',
+      frontend: 'ready-for-frontend-me',
+      phaseFrontend: 'phase:frontend-me',
+      review: 'review-me',
+      test: 'test-me',
+      ok: 'accepted',
+      failed: 'rework-me',
+      merged: 'shipped',
+      areaBackend: 'area:backend-me',
+      areaFrontend: 'area:frontend-me',
+      areaFullstack: 'area:fullstack-me',
+    }
+    return [key, renamed[key]]
+  }),
+)
+// Ступени в фикстурах строятся из умолчаний, поэтому имена → ключи идут по умолчаниям.
+const LEGACY_BY_NAME = Object.fromEntries(Object.entries(DEFAULT_NAMES).map(([key, name]) => [name, key]))
 const v1 = {
   version: 1,
   labels: { ...LEGACY_NAMES },
@@ -409,9 +437,13 @@ const v1 = {
 const legacyProcess = proc.processOf(v1)
 check('старый документ — источник web', legacyProcess.source, 'web')
 check('версия внутренней формы — 4', legacyProcess.document.version, 4)
-check('теги версии 1 — имена из labels', legacyProcess.document.tags, [...proc.DEFAULT_TAGS])
+check('теги версии 1 — имена из labels', legacyProcess.document.tags, Object.values(LEGACY_NAMES))
 check('ступень версии 1 остаётся за диспетчером', legacyProcess.document.steps.find((row) => row.id === 'review').agent, null)
-check('ступени версии 1 читаются по именам', legacyProcess.document.steps.find((row) => row.id === 'review').when, [N.review])
+check(
+  'ступени версии 1 читаются по именам',
+  legacyProcess.document.steps.find((row) => row.id === 'review').when,
+  [LEGACY_NAMES.review],
+)
 
 console.log('\n=== версия 2: агент на теге переезжает на ступень ===')
 const v2 = {
@@ -439,7 +471,15 @@ check(
   converted.document.steps.find((row) => row.id === 'review').agent,
   'opencode',
 )
-check('v2 → v4: теги — имена', converted.document.tags, [...proc.DEFAULT_TAGS])
+check('v2 → v4: теги — имена', converted.document.tags, Object.values(LEGACY_NAMES))
+check(
+  'v2 → v4: имена доехали до when',
+  [
+    converted.document.steps.find((row) => row.id === 'review').when,
+    converted.document.steps.find((row) => row.id === 'dev-backend').when,
+  ],
+  [[LEGACY_NAMES.review], [LEGACY_NAMES.dev, LEGACY_NAMES.areaBackend]],
+)
 check(
   'v2 → v4: чужая ступень остаётся за диспетчером',
   converted.document.steps.find((row) => row.id === 'test').agent,
@@ -461,9 +501,30 @@ const v3 = {
 }
 const fromV3 = proc.processOf(v3)
 check('v3 → v4: версия', fromV3.document.version, 4)
-check('v3 → v4: имена тегов', fromV3.document.tags, [...proc.DEFAULT_TAGS])
+check('v3 → v4: имена тегов', fromV3.document.tags, Object.values(LEGACY_NAMES))
 check('v3 → v4: агент ступени на месте', fromV3.document.steps.find((row) => row.id === 'review').agent, 'opencode')
-check('v3 → v4: ключей в ступени нет', fromV3.document.steps.find((row) => row.id === 'review').when, [N.review])
+check('v3 → v4: ключей в ступени нет', fromV3.document.steps.find((row) => row.id === 'review').when, [LEGACY_NAMES.review])
+check(
+  'v3 → v4: нестандартное имя из tags доехало до ступени',
+  fromV3.document.steps.find((row) => row.id === 'dev-backend').when,
+  [LEGACY_NAMES.dev, LEGACY_NAMES.areaBackend],
+)
+
+console.log('\n=== версия 3 с именами по умолчанию читается как v4 ===')
+const v3Defaults = {
+  version: 3,
+  tags: LEGACY_KEYS.map((key) => ({ key, name: DEFAULT_NAMES[key], title: key })),
+  steps: proc.defaultProcess().steps.map((step) => ({
+    ...step,
+    when: step.when.map((name) => LEGACY_BY_NAME[name]),
+    unless: step.unless.map((name) => LEGACY_BY_NAME[name]),
+    put: step.put.map((name) => LEGACY_BY_NAME[name]),
+    drop: step.drop.map((name) => LEGACY_BY_NAME[name]),
+  })),
+}
+const fromV3Defaults = proc.processOf(v3Defaults)
+check('v3 по умолчанию → имена тегов', fromV3Defaults.document.tags, [...proc.DEFAULT_TAGS])
+check('v3 по умолчанию → те же ступени, что v4', fromV3Defaults.document.steps, proc.defaultProcess().steps)
 
 console.log('\n=== отказы справочника: имя ступени обязано быть в tags ===')
 const unknown = proc.defaultProcess()

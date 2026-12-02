@@ -83,8 +83,29 @@ LEGACY_KEYS = [
     "areaFrontend",
     "areaFullstack",
 ]
-LEGACY_NAMES = dict(zip(LEGACY_KEYS, DEFAULT_TAGS, strict=True))
-LEGACY_BY_NAME = {name: key for key, name in LEGACY_NAMES.items()}
+DEFAULT_LEGACY_NAMES = dict(zip(LEGACY_KEYS, DEFAULT_TAGS, strict=True))
+
+# Старые стенды почти никогда не совпадают с умолчаниями по именам. Нестандартные имена
+# ловят конвертер, который берёт их из зашитой таблицы вместо `tags[key].name`.
+_LEGACY_RENAMES = {
+    "mockup": "needs-design",
+    "mockupsReady": "design-ready",
+    "progress": "in-work",
+    "dev": "ready-for-develop",
+    "frontend": "ready-for-frontend-me",
+    "phaseFrontend": "phase:frontend-me",
+    "review": "review-me",
+    "test": "test-me",
+    "ok": "accepted",
+    "failed": "rework-me",
+    "merged": "shipped",
+    "areaBackend": "area:backend-me",
+    "areaFrontend": "area:frontend-me",
+    "areaFullstack": "area:fullstack-me",
+}
+LEGACY_NAMES = {key: _LEGACY_RENAMES[key] for key in LEGACY_KEYS}
+# Ступени в фикстурах строятся из умолчаний, поэтому имена → ключи идут по умолчаниям.
+LEGACY_BY_NAME = {name: key for key, name in DEFAULT_LEGACY_NAMES.items()}
 
 # Таблица ступеней по умолчанию — **литерал из постановки**: id, приоритет, вид, роль,
 # входящие теги, «кроме», ставит, снимает, страж. Порядок строк — порядок конвейера;
@@ -289,12 +310,15 @@ def _legacy_step(step: dict[str, Any], version: int) -> dict[str, Any]:
     return out
 
 
-def _v3_document(*, review_agent: str | None = None) -> dict[str, Any]:
+def _v3_document(
+    *, review_agent: str | None = None, names: dict[str, str] | None = None
+) -> dict[str, Any]:
     """Документ версии 3: теги `{key, name, title}`, ступени на ключах."""
+    names = names or LEGACY_NAMES
     document = default_process()
     return {
         "version": V3_PROCESS_VERSION,
-        "tags": [{"key": key, "name": LEGACY_NAMES[key], "title": key} for key in LEGACY_KEYS],
+        "tags": [{"key": key, "name": names[key], "title": key} for key in LEGACY_KEYS],
         "steps": [
             {**_legacy_step(step, 3), "agent": review_agent if step["id"] == "review" else None}
             for step in document["steps"]
@@ -302,15 +326,21 @@ def _v3_document(*, review_agent: str | None = None) -> dict[str, Any]:
     }
 
 
-def _v2_document(*, agent_key: str = "review", agent_code: str = "opencode") -> dict[str, Any]:
+def _v2_document(
+    *,
+    agent_key: str = "review",
+    agent_code: str = "opencode",
+    names: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Документ версии 2: агент на теге, у ступени поля агента нет."""
+    names = names or LEGACY_NAMES
     document = default_process()
     return {
         "version": 2,
         "tags": [
             {
                 "key": key,
-                "name": LEGACY_NAMES[key],
+                "name": names[key],
                 "title": key,
                 "agent": agent_code if key == agent_key else None,
             }
@@ -320,11 +350,11 @@ def _v2_document(*, agent_key: str = "review", agent_code: str = "opencode") -> 
     }
 
 
-def _v1_document() -> dict[str, Any]:
+def _v1_document(*, names: dict[str, str] | None = None) -> dict[str, Any]:
     """Документ версии 1: имена лежат в `labels`."""
     return {
         "version": 1,
-        "labels": dict(LEGACY_NAMES),
+        "labels": dict(names or LEGACY_NAMES),
         "steps": [_legacy_step(step, 1) for step in default_process()["steps"]],
     }
 
@@ -463,9 +493,9 @@ def test_get_converts_v1_document_to_v4(
 
     body = client.get(_process_url(department_id)).json()["document"]
     assert body["version"] == 4
-    assert body["tags"] == list(DEFAULT_TAGS)
+    assert body["tags"] == list(LEGACY_NAMES.values())
     assert all(step["agent"] is None for step in body["steps"])
-    assert _step(body, "review")["when"] == ["for-code-review"]
+    assert _step(body, "review")["when"] == [LEGACY_NAMES["review"]]
 
 
 def test_get_converts_v2_document_to_v4(
@@ -482,10 +512,10 @@ def test_get_converts_v2_document_to_v4(
 
     body = client.get(_process_url(department_id)).json()["document"]
     assert body["version"] == 4
-    assert body["tags"] == list(DEFAULT_TAGS)
+    assert body["tags"] == list(LEGACY_NAMES.values())
     by_id = {step["id"]: step for step in body["steps"]}
     assert by_id["review"]["agent"] == "opencode"
-    assert by_id["review"]["when"] == ["for-code-review"]
+    assert by_id["review"]["when"] == [LEGACY_NAMES["review"]]
     assert by_id["test"]["agent"] is None
 
 
@@ -503,10 +533,10 @@ def test_get_converts_v3_document_to_v4(
 
     body = client.get(_process_url(department_id)).json()["document"]
     assert body["version"] == 4
-    assert body["tags"] == list(DEFAULT_TAGS)
+    assert body["tags"] == list(LEGACY_NAMES.values())
     by_id = {step["id"]: step for step in body["steps"]}
     assert by_id["review"]["agent"] == "opencode"
-    assert by_id["review"]["when"] == ["for-code-review"]
+    assert by_id["review"]["when"] == [LEGACY_NAMES["review"]]
 
 
 def test_put_accepts_v2_v3_and_writes_v4(
@@ -833,9 +863,11 @@ def test_converts_v2_agent_on_tag_to_step_agent() -> None:
     """v2 → v4: агент ступени — единственный код тега не `dsh` среди её `when`."""
     saved = validate_process_document(_v2_document(), ROLE_CODES, AGENT_CODES)
     assert saved["version"] == 4
-    assert saved["tags"] == list(DEFAULT_TAGS)
+    assert saved["tags"] == list(LEGACY_NAMES.values())
     by_id = {step["id"]: step for step in saved["steps"]}
     assert by_id["review"]["agent"] == "opencode"
+    assert by_id["review"]["when"] == [LEGACY_NAMES["review"]]
+    assert by_id["test"]["when"] == [LEGACY_NAMES["test"]]
     assert by_id["test"]["agent"] is None
 
 
@@ -856,9 +888,18 @@ def test_v3_conversion_keeps_step_agent() -> None:
 
 
 def test_v3_converted_names_match_defaults() -> None:
-    """v3 с теми же именами читается как v4 — по составу тегов и ступеней."""
-    saved = to_process_v4(_v3_document())
+    """Один кейс с именами по умолчанию: v3 читается как v4 построчно."""
+    saved = to_process_v4(_v3_document(names=DEFAULT_LEGACY_NAMES))
     assert saved == default_process()
+
+
+def test_v3_nonstandard_names_reach_tags_and_steps() -> None:
+    """Имена берутся из `tags[key].name`, а не из зашитой таблицы умолчаний."""
+    saved = to_process_v4(_v3_document())
+    assert saved is not None
+    assert saved["tags"] == list(LEGACY_NAMES.values())
+    assert _step(saved, "review")["when"] == ["review-me"]
+    assert _step(saved, "dev-backend")["when"] == ["ready-for-develop", "area:backend-me"]
 
 
 def test_tags_are_checked_before_steps() -> None:
@@ -900,6 +941,29 @@ def test_to_process_v4_returns_none_for_unparsed_document() -> None:
     """Нечитаемый старый документ не превращается в выдуманную таблицу."""
     assert to_process_v4({"version": 3, "tags": [], "steps": []}) is None
     assert to_process_v4({"version": 1, "labels": {}, "steps": []}) is None
+
+
+def test_unreadable_process_is_kept_in_registry_with_reason(
+    api_client: TestClient,
+    department_id: int,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """Нечитаемый v3 остаётся в реестре как есть, чтобы `processOf` назвал проблему.
+
+    Если отдавать `process: null`, диспетчер решает, что процесса нет, и молча
+    работает на умолчаниях: человек не видит, что сохранённый документ повреждён.
+    """
+    broken = {"version": 3, "tags": [], "steps": []}
+    with session_factory() as session:
+        department = session.get(Department, department_id)
+        assert department is not None
+        department.process = broken
+        session.commit()
+
+    _rebuild(api_client)
+    row = _registry_department(api_client, department_id)
+    assert row["process"] == broken
+    assert to_process_v4(row["process"]) is None
 
 
 @pytest.mark.parametrize(

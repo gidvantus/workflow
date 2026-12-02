@@ -255,18 +255,31 @@ export function inWindow(windows, now = new Date()) {
 
 // ── метки и выбор задачи ────────────────────────────────────────────────────
 
-/** Имена меток отдела: умолчания, поверх — process.labels, поверх — process.tags. */
+/**
+ * Имена меток отдела: умолчания, поверх — `process.labels` (v1), поверх — `process.tags`.
+ *
+ * v4 хранит `tags` массивом имён, поэтому имя отображается само в себя: `when`/`unless`/
+ * `put`/`drop` ступени — уже имена GitHub. v3/v2 (`tags: [{key, name}]`) по-прежнему
+ * отображают ключ в имя, а имя — в себя, чтобы поллер читал старый документ стенда.
+ */
 export function labelsOf(process) {
   const labels = Object.assign({}, DEFAULT_LABELS)
   if (process && process.labels && typeof process.labels === 'object') {
     for (const [key, value] of Object.entries(process.labels)) {
-      if (typeof value === 'string' && value.trim() !== '') labels[key] = value
+      if (typeof value === 'string' && value.trim() !== '') {
+        labels[key] = value
+        labels[value] = value
+      }
     }
   }
   if (process && Array.isArray(process.tags)) {
     for (const tag of process.tags) {
-      if (tag && typeof tag.key === 'string' && typeof tag.name === 'string' && tag.name) {
+      if (typeof tag === 'string') {
+        const name = tag.trim()
+        if (name !== '') labels[name] = name
+      } else if (tag && typeof tag.key === 'string' && typeof tag.name === 'string' && tag.name) {
         labels[tag.key] = tag.name
+        labels[tag.name] = tag.name
       }
     }
   }
@@ -401,11 +414,15 @@ export function loadAgentProfile(configDir, code) {
   return result
 }
 
-/** Вид работы для задания и журнала: доработка с тестов, с ревью или обычная. */
-export function stepType(step) {
+/**
+ * Вид работы для задания и журнала: доработка с тестов, с ревью или обычная.
+ *
+ * `when` v4 хранит имена меток, v3 — ключи, поэтому проверяются оба варианта.
+ */
+export function stepType(step, labels = DEFAULT_LABELS) {
   const when = step && Array.isArray(step.when) ? step.when : []
-  if (when.includes('failed')) return 'test'
-  if (when.includes('review')) return 'review'
+  if (when.includes('failed') || when.includes(labels.failed)) return 'test'
+  if (when.includes('review') || when.includes(labels.review)) return 'review'
   return 'dev'
 }
 
@@ -434,15 +451,19 @@ export function pickIssue(issues, labels, now = Date.now(), maxActive = DEFAULT_
       const incoming = labelNames(candidate.when, labels)
       if (incoming.length === 0 || !incoming.every(has)) return false
       if (labelNames(candidate.unless, labels).some(has)) return false
-      // Макет ещё рисуется — в разработку такую задачу отдавать рано.
-      if (has(labels.mockup) && !(candidate.when || []).includes('mockup')) return false
+      // Макет ещё рисуется — в разработку такую задачу отдавать рано. `when` v4 —
+      // имя метки, v3 — ключ `mockup`; проверяются оба.
+      const when = candidate.when || []
+      if (has(labels.mockup) && !when.includes('mockup') && !when.includes(labels.mockup)) {
+        return false
+      }
       return Boolean(stepAgent(candidate, names, labels))
     })
     if (!step) continue
 
     const agent = stepAgent(step, names, labels)
     if (!agent) continue
-    candidates.push({ issue, agent, via: step.id, step, type: stepType(step) })
+    candidates.push({ issue, agent, via: step.id, step, type: stepType(step, labels) })
   }
 
   return { active, candidate: candidates[0] || null, queued: candidates.length }

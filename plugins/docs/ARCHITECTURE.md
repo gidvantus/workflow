@@ -158,7 +158,6 @@ API. Старый ключ `department.labels` больше не поддерж�
           "frontendPort": 8080,
           "apiPort": 8001,
           "areas": {"backend": ["operator/backend"], "frontend": ["operator/frontend"]},
-          "labels": {"dev": "ready-for-dev"},
           "windows": [{"start": "13:00", "stop": "04:00"}],
           "maxRework": 3,
           "maxAttempts": 4,

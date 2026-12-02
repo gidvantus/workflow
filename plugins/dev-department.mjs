@@ -4955,7 +4955,6 @@ export default {
             base: project.base,
             workspace: project.workspace,
             composeProject: project.composeProject,
-            labels: PIPELINE_TAGS,
             department: {
               enabled: dept.enabled,
               windows: windowsLabel(dept.windows),
