@@ -151,6 +151,10 @@ export default Plugin.define({
 
     let bots = loadBots()
     const state = core.readState(STATE_FILE)
+    // Токены, у которых getUpdates занят другим потребителем (DSH). Пока так,
+    // шлём уведомление без кнопок: нажатие всё равно не дойдёт до OpenCode.
+    const conflictBots = new Set()
+    const notifyNote = '\n\n⚠️ Кнопки недоступны: Telegram-бота опрашивает DSH. Реши вопрос в OpenCode.'
     const save = () => {
       try { core.writeState(STATE_FILE, state) } catch (error) { core.trace('state не записан: ' + errorText(error), CONFIG_DIR) }
     }
@@ -175,11 +179,12 @@ export default Plugin.define({
         return
       }
       const short = nextShort()
+      const notifyOnly = conflictBots.has(hit.bot.key)
       const sent = await tgSend(
         hit.bot,
         hit.project.chatId,
-        core.permissionText({ project: hit.project, session, request: data }),
-        core.permissionKeyboard(short),
+        core.permissionText({ project: hit.project, session, request: data }) + (notifyOnly ? notifyNote : ''),
+        notifyOnly ? [] : core.permissionKeyboard(short),
       )
       state.permissions[short] = {
         requestID: data.id,
@@ -291,8 +296,8 @@ export default Plugin.define({
       const sent = await tgSend(
         hit.bot,
         hit.project.chatId,
-        formView(st),
-        core.formKeyboard(short, formSnapshot(st), st.answers, st.selected),
+        formView(st) + (conflictBots.has(hit.bot.key) ? notifyNote : ''),
+        conflictBots.has(hit.bot.key) ? [] : core.formKeyboard(short, formSnapshot(st), st.answers, st.selected),
       )
       st.messageId = sent.message_id
       state.forms[short] = st
@@ -460,11 +465,13 @@ export default Plugin.define({
           const description = response.body && response.body.description ? response.body.description : ''
           if (response.status === 409 && !conflict) {
             conflict = true
+            conflictBots.add(bot.key)
             core.trace('getUpdates 409: бот занят другим потребителем (DSH?). Кнопки не будут работать.', CONFIG_DIR)
           }
           await sleep(10000, loop.signal)
           continue
         }
+        conflictBots.delete(bot.key)
         if (conflict) {
           conflict = false
           core.trace('getUpdates снова работает', CONFIG_DIR)
