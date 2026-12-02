@@ -15,6 +15,7 @@ import {
   pickIssue,
   readCounters,
   developmentDepartments,
+  brief,
 } from './poller.mjs'
 
 const LABELS = labelsOf(null)
@@ -268,4 +269,30 @@ test('реестр: только включённые отделы development �
   const pairs = developmentDepartments(registry)
   assert.equal(pairs.length, 1)
   assert.equal(pairs[0].dept.repo, 'o/a')
+})
+
+test('бриф: put задаёт «взято», завершение — по роли ступени', () => {
+  const labels = labelsOf(null)
+  const project = { id: 'p' }
+  const dept = { repo: 'o/r', workspace: 'C:/work/repo', base: 'main', areas: {} }
+  const story = issue(1, ['ready-for-dev'])
+  const make = (agent, step, type = 'dev') => brief(project, dept, { issue: story, agent, step }, labels, type)
+
+  const dev = make('dev-fullstack', { id: 'dev', when: ['dev'], put: ['progress'], drop: ['dev'] })
+  assert.match(dev, /МИНУС "ready-for-dev", ПЛЮС "in-progress"/)
+  assert.match(dev, /убрать "in-progress", добавить "for-code-review"/)
+  assert.match(dev, /PR не сливать/)
+
+  const test = make('tester', { id: 'test', when: ['test'], put: ['progress'], drop: [] })
+  assert.match(test, /убрать "in-progress"; GREEN → добавить "tested", RED → добавить "test-failed"/)
+  assert.match(test, /Вердикт — комментарием в issue/)
+
+  const review = make('code-review', { id: 'review', when: ['review'], put: [], drop: [] })
+  assert.match(review, /ПЛЮС "in-progress"/)
+  assert.match(review, /SHIP → добавить "ready-for-test", FIX → добавить "ready-for-dev"/)
+
+  const merge = make('devops-delivery', { id: 'merge', when: ['ok'], put: ['progress'], drop: ['ok'] })
+  assert.match(merge, /МИНУС "tested", ПЛЮС "in-progress"/)
+  assert.match(merge, /убрать "in-progress", добавить "merged"/)
+  assert.doesNotMatch(merge, /PR не сливать/)
 })

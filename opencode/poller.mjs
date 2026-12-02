@@ -47,6 +47,7 @@ const STATE_VERSION = 1
 const SELF_DIR = path.dirname(fileURLToPath(import.meta.url))
 
 const AGENTS = { backend: 'dev-backend', frontend: 'dev-frontend', fullstack: 'dev-fullstack' }
+const DEV_ROLES = new Set(Object.values(AGENTS))
 const DEFAULT_MODEL = { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'low' }
 
 const DEFAULT_LABELS = {
@@ -649,7 +650,7 @@ function quote(value) {
   return '"' + value + '"'
 }
 
-function brief(project, dept, candidate, labels, type) {
+export function brief(project, dept, candidate, labels, type) {
   const issue = candidate.issue
   const workspace = dept.workspace || dept.directory
   const base = dept.base || 'main'
@@ -678,11 +679,16 @@ function brief(project, dept, candidate, labels, type) {
   }
 
   const step = (candidate && candidate.step) || null
+  const role = (candidate && candidate.agent) || ''
   const dropNames = labelNames(step && step.drop, labels)
+  const putNames = labelNames(step && step.put, labels)
+  // Метки, которыми ступень забирает задачу: `put` из документа процесса,
+  // а если он пуст — прежний `progress`.
+  const takenNames = putNames.length > 0 ? putNames : [labels.progress]
   const drop = dropNames.map(quote).join(' и ')
-  const reserve = dropNames.length > 0
-    ? 'labels = ВСЕ текущие метки issue, МИНУС ' + drop + ', ПЛЮС ' + quote(labels.progress) + '.'
-    : 'labels = ВСЕ текущие метки issue, ПЛЮС ' + quote(labels.progress) + '.'
+  const reserve = 'labels = ВСЕ текущие метки issue'
+    + (dropNames.length > 0 ? ', МИНУС ' + drop : '')
+    + ', ПЛЮС ' + takenNames.map(quote).join(' и ') + '.'
   lines.push('ПЕРВЫМ ДЕЛОМ, до любого кода:')
   lines.push('1) Оставь в issue #' + issue.number + ' короткий комментарий, что берёшь задачу в работу. В КОНЦЕ комментария добавь ровно эту строку: <!-- opencode:run:' + type + ' -->')
   lines.push('2) Прочитай issue #' + issue.number + ' целиком — тело и все комментарии.')
@@ -704,20 +710,55 @@ function brief(project, dept, candidate, labels, type) {
   lines.push('ГРАНИЦЫ')
   lines.push('- Бэкенд: ' + backend + '.')
   lines.push('- Фронтенд: ' + frontend + '.')
-  lines.push('- PR не сливать, в ' + base + ' не пушить, чужие ветки и worktree не трогать, чужой браузер не закрывать.')
+  lines.push(role === 'devops-delivery'
+    ? '- Слей PR merge-коммитом, ветку задачи убери; чужие ветки и worktree не трогай.'
+    : '- PR не сливать, в ' + base + ' не пушить, чужие ветки и worktree не трогать, чужой браузер не закрывать.')
   lines.push('- Чего нет в постановке — не выдумывать: вопрос в комментарии к issue.')
   lines.push('')
   lines.push('ГОТОВО, КОГДА')
-  lines.push('- Изменения закоммичены, ветка запушена, PR обновлён (или открыт, если его ещё не было) — обычный, не черновик, в ' + base + ', с "Closes #' + issue.number + '" в теле.')
-  lines.push('- Активных PR по задаче ровно один: второй не открывай.')
-  lines.push('- Затем метки: убрать ' + quote(labels.progress) + ', добавить ' + quote(labels.review) + ' (остальные сохранить).')
-  lines.push('- В отчёт: изменённые файлы, точные команды проверок, что НЕ проверено.')
+  if (DEV_ROLES.has(role)) {
+    lines.push('- Изменения закоммичены, ветка запушена, PR обновлён (или открыт, если его ещё не было) — обычный, не черновик, в ' + base + ', с "Closes #' + issue.number + '" в теле.')
+    lines.push('- Активных PR по задаче ровно один: второй не открывай.')
+  } else if (role === 'tester') {
+    lines.push('- Затронутые слои прогнаны, артефакты на месте, в сессии ровно одна строка вердикта.')
+  } else if (role === 'code-review') {
+    lines.push('- Первой строкой вердикт: SHIP, FIX: <n> или BLOCKED.')
+  } else if (role === 'devops-delivery') {
+    lines.push('- CI зелёный, PR слит merge-коммитом, ветка задачи убрана.')
+  }
+  lines.push('- ' + transitionText(role, takenNames, labels))
+  if (DEV_ROLES.has(role)) lines.push('- В отчёт: изменённые файлы, точные команды проверок, что НЕ проверено.')
   lines.push('')
   lines.push('ЕСЛИ НЕ ПОЛУЧИЛОСЬ')
-  lines.push('- Комментарий в issue с тем, что мешает; убери ' + quote(labels.progress)
+  lines.push('- Комментарий в issue с тем, что мешает; убери ' + takenNames.map(quote).join(' и ')
     + (dropNames.length > 0 ? ' и НЕ возвращай ' + drop : '')
     + ' — иначе поллер возьмёт задачу снова. Метку вернёт человек.')
   return lines.join('\n')
+}
+
+/**
+ * Переход меток после работы ступени. Берётся из роли: у разработки — ревью,
+ * у ревью — тест, у теста — `tested`/`test-failed`, у слияния — `merged`.
+ * Снимаются метки, которыми ступень взяла задачу (`put`, иначе `progress`).
+ */
+export function transitionText(role, takenNames, labels) {
+  const take = takenNames.map(quote).join(' и ')
+  const add = (key) => quote(labels[key])
+  if (role === 'tester') {
+    return 'Метки: убрать ' + take + '; GREEN → добавить ' + add('ok')
+      + ', RED → добавить ' + add('failed') + '. Вердикт — комментарием в issue.'
+  }
+  if (role === 'code-review') {
+    return 'Метки: убрать ' + take + '; SHIP → добавить ' + add('test')
+      + ', FIX → добавить ' + add('dev') + ' (остальные сохранить).'
+  }
+  if (role === 'devops-delivery') {
+    return 'Метки: убрать ' + take + ', добавить ' + add('merged') + ' (остальные сохранить).'
+  }
+  if (role === 'design') {
+    return 'Метки: убрать ' + take + ', добавить ' + add('mockupsReady') + ' (остальные сохранить).'
+  }
+  return 'Метки: убрать ' + take + ', добавить ' + add('review') + ' (остальные сохранить).'
 }
 
 function stopText(project, dept, issue, type, labels, step) {
