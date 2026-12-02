@@ -191,9 +191,9 @@ test('тик: незакрытый ход прошлых суток отклад
     projectID: 'pid',
     time: {
       created: at(2026, 11, 30, 10),
-      updated: at(2026, 11, 30, 23),
-      busy: at(2026, 11, 30, 23),
-      idle: at(2026, 11, 30, 22),
+      updated: new Date(2026, 10, 30, 23, 55).getTime(),
+      busy: new Date(2026, 10, 30, 23, 50).getTime(),
+      idle: new Date(2026, 10, 30, 22).getTime(),
     },
     messages: [message(at(2026, 11, 30), tokens(10, 2))],
   }])
@@ -202,6 +202,26 @@ test('тик: незакрытый ход прошлых суток отклад
   assert.equal(posts.length, 0)
   assert.match(result.error, /ещё пишет/)
   assert.equal(result.lastDayAfter, null)
+})
+
+test('тик: завершённая сессия с busy > idle день не блокирует', async () => {
+  const state = statePath()
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    outcome: 'succeeded',
+    time: {
+      created: at(2026, 11, 30, 10),
+      updated: at(2026, 11, 30, 23),
+      busy: at(2026, 11, 30, 23),
+      idle: at(2026, 11, 30, 22),
+    },
+    messages: [message(at(2026, 11, 30), tokens(10, 2))],
+  }])
+
+  const result = await tick({ state, now: new Date(2026, 11, 1, 0, 5), settings: SETTINGS, deps })
+  assert.equal(posts.length, 1)
+  assert.equal(result.lastDayAfter, '2026-11-30')
 })
 
 test('тик: ручная запись за день останавливает авто-запись', async () => {
