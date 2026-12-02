@@ -2557,6 +2557,20 @@ body {
   color: var(--muted);
 }
 
+/* Скрытый, но озвучиваемый хвост имени кнопки: подпись правила, ступень и полный список.
+   Визуальный поток и раскладку не занимает. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .tag {
   display: inline-flex;
   align-items: center;

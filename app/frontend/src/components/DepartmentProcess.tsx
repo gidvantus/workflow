@@ -165,23 +165,23 @@ function RulePicker({
   const rest = value.length - shown.length;
   const needle = query.trim().toLowerCase();
   const filtered = needle === '' ? tags : tags.filter((name) => name.toLowerCase().includes(needle));
-  const labelId = `process-rule-${step.id}-${field}`;
+  // Контекст для скринридера — скрытым хвостом содержимого, а не `aria-label`: `aria-label`
+  // перекрывает видимые чипсы и ломает `label-content-name-mismatch` при двух и более
+  // именах. Имя кнопки по-прежнему начинается с видимого текста и дополняется подписью
+  // правила, ступенью и полным списком (имена за «+N» иначе не звучат).
+  const spoken = `, ${RULE_TITLES[field]}, ступень «${step.title}», значения: ${
+    value.length === 0 ? 'нет' : value.join(', ')
+  }`;
 
   return (
     <div className="rule">
-      <span className="rule__label" id={labelId}>
-        {RULE_TITLES[field]}
-      </span>
-      {/* `aria-label` не задаём: он перекрывал видимые чипсы и «+ тег», и имя кнопки
-          расходилось с текстом (`label-content-name-mismatch`, WCAG 2.5.3). Имя
-          складывается из содержимого, а подпись поля приходит описанием. */}
+      <span className="rule__label">{RULE_TITLES[field]}</span>
       <button
         className="multi"
         type="button"
         data-testid={`process-step-${field}`}
         aria-expanded={open}
         aria-controls={panelId}
-        aria-describedby={labelId}
         onClick={onToggle}
       >
         {value.length === 0 ? (
@@ -201,6 +201,7 @@ function RulePicker({
         <span className="multi__plus" aria-hidden="true">
           +
         </span>
+        <span className="sr-only">{spoken}</span>
       </button>
       {open && (
         <div className="pick" id={panelId} role="dialog" aria-label={`Теги поля «${RULE_TITLES[field]}»`}>
