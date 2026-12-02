@@ -138,9 +138,9 @@ import {
 // ступеней и переходы меток задаёт документ, а не ветвления `dispatch()`.
 import {
   DISPATCHER_AGENT_CODE,
-  PROCESS_LABEL_KEYS,
+  PIPELINE_TAGS,
   activeOfPlan,
-  areaRoleOfLabels,
+  areaRoleOfNames,
   assignmentOf,
   isActiveStep,
   isEntryStep,
@@ -149,7 +149,6 @@ import {
   processOf,
   queueOfPlan,
   stepOwnerOf,
-  tagsOfProcess,
 } from './process.mjs'
 // Журнал расхода: смена уезжает в веб снимком (сессии, тарифы, итог), а не
 // пересчитывается там. Модуль держит и очередь недоотправленного: смена
@@ -351,10 +350,10 @@ const START_GRACE_MS = 2 * 60 * 1000
 const INFRA_BACKOFF_MS = 10 * 60 * 1000
 const INFRA_BACKOFF_MAX_MS = 40 * 60 * 1000
 
-// Метки конвейера по умолчанию — данные процесса отдела (`plugins/process.mjs`):
+// Имена меток конвейера — данные процесса отдела (`plugins/process.mjs`):
 // конвейер исполняет документ из веба, и второй копии набора меток в диспетчере
-// быть не должно. Проект переопределяет имена полем `labels` реестра или
-// документом процесса — см. `tagsOfProcess`.
+// быть не должно. Проект задаёт имена справочником `tags` своего процесса; карты
+// `labels` в реестре больше нет.
 
 // Причина закрытия смены. Различать важно: окно закрывается само по часам,
 // а вручную смену закрывает человек инструментом dev_department_summary.
@@ -721,13 +720,9 @@ function projectRow(registry, id, shared) {
   // `problems` и в статусе. Останавливать смену из-за опечатки в вебе нельзя.
   const process = processOf(dept.process, { roles: hostRoleCodes() })
   for (const problem of process.problems) problems.push(id + ': процесс: ' + problem)
-  const tags = tagsOfProcess(process, fields.labels)
-
   return Object.assign({}, fields, {
     id,
     title: typeof project.title === 'string' && project.title ? project.title : id,
-    // Имена тегов: сохранённый процесс → локальные `labels` файла → умолчания.
-    labels: tags.labels,
     process,
     problems,
     department: {
@@ -1749,11 +1744,11 @@ export default {
     // попавшейся. Полный стек проходит две половины: сначала бэкенд, затем
     // фронтенд — вторая половина помечена phaseFrontend.
     //
-    // Само правило выбора половины живёт в `areaRoleOfLabels`: порядок ветвлений
+    // Само правило выбора половины живёт в `areaRoleOfNames`: порядок ветвлений
     // (передача фронтенду раньше `area:*`) закреплён эталонным тестом, а не
     // повторяется здесь третьим списком условий.
-    function implementer(issue, L) {
-      return areaRoleOfLabels(labelsOf(issue), L)
+    function implementer(issue) {
+      return areaRoleOfNames(labelsOf(issue))
     }
 
     // Пустой ход половины: роль вернулась без ветки и PR, метку перехода при этом
@@ -1762,7 +1757,7 @@ export default {
     // которые кончились»: когда помечены все, тикет снимается со всеми метками.
     function markNoWork(project, issue) {
       const st = projectState(project.id)
-      st.noWork[issue.number] = Object.assign(st.noWork[issue.number] || {}, { [implementer(issue, project.labels)]: true })
+      st.noWork[issue.number] = Object.assign(st.noWork[issue.number] || {}, { [implementer(issue)]: true })
       return st.noWork[issue.number]
     }
 
@@ -2124,7 +2119,7 @@ export default {
         const noPathsAtAll = (findings.items || []).length > 0 && !findings.items.some((item) => item.path)
         if (!fromTest && findings.source !== 'тестировщика' && noPathsAtAll) return null
       }
-      return implementer(issue, L)
+      return implementer(issue)
     }
 
     // Пути замечаний, относящиеся к половине исполнителя, и источник, из которого
@@ -2170,19 +2165,7 @@ export default {
     //
     // Порядок ступеней и переходы меток задаёт документ процесса отдела
     // (`plugins/process.mjs`), а не ветвления этого файла. Здесь остаётся только
-    // перевод «метки GitHub → ключи контракта» и выбор роли ступени.
-
-    // Ключ контракта по стоящей метке: имена меток проекта — тоже данные (`labels`
-    // файла или документа), поэтому обратное отображение строится каждый раз от
-    // текущих имён, а не от констант.
-    function keysOfIssue(project, issue) {
-      const L = project.labels
-      const keys = []
-      for (const key of PROCESS_LABEL_KEYS) {
-        if (L[key] && has(issue, L[key])) keys.push(key)
-      }
-      return keys
-    }
+    // выбор роли ступени: ступень и метки тикета — уже имена меток GitHub.
 
     // Тикеты в форме, которую ждёт матчер: снятый с конвейера тикет ждёт человека,
     // и диспетчер его не берёт, пока человек не вернёт ready-for-dev (блок
@@ -2192,7 +2175,7 @@ export default {
       const st = projectState(project.id)
       return issues.map((issue) => ({
         item: issue,
-        labels: keysOfIssue(project, issue),
+        labels: labelsOf(issue),
         dropped: Boolean(st.dropped[issue.number]),
       }))
     }
@@ -2235,7 +2218,7 @@ export default {
     // правила выбора роли, а не отдельные ступени.
     async function stepRole(project, step, issue, L, kind) {
       if (step.role === 'by-findings') return roleForRework(project, issue, L)
-      if (step.role === 'by-area') return (await roleForRework(project, issue, L)) || implementer(issue, L)
+      if (step.role === 'by-area') return (await roleForRework(project, issue, L)) || implementer(issue)
       // Возврат в работу: маршрут доработки по замечаниям сильнее роли ступени.
       // Null от резолвера — «пункты есть, путей не назвал ни один»: такую
       // доработку снимает dropUnroutableRework в dispatch(), а не подстановка
@@ -2249,9 +2232,9 @@ export default {
     // входящим меткам ступени, а не по её id.
     function stepKind(project, step, issue) {
       if (isActiveStep(step)) {
-        if (step.when.includes('failed')) return 'rework'
-        if (step.when.includes('frontend')) return 'stage'
-        if (step.when.includes('progress')) return 'continue'
+        if (step.when.includes(PIPELINE_TAGS.failed)) return 'rework'
+        if (step.when.includes(PIPELINE_TAGS.frontend)) return 'stage'
+        if (step.when.includes(PIPELINE_TAGS.progress)) return 'continue'
         return 'new'
       }
       // Вход, но диалог исполнителя по тикету уже был: это доработка, а не новая
@@ -2262,9 +2245,8 @@ export default {
     // Переходы меток ступени: что поставить и что снять. Один запрос на метку,
     // потому что набор меток тикета правится целиком.
     async function applyStepLabels(project, issue, step) {
-      const L = project.labels
-      const put = (step.put || []).map((key) => L[key]).filter(Boolean)
-      const drop = (step.drop || []).map((key) => L[key]).filter(Boolean)
+      const put = (step.put || []).filter(Boolean)
+      const drop = (step.drop || []).filter(Boolean)
       for (const name of put) {
         await addLabel(project, issue.number, name)
       }
@@ -2279,7 +2261,7 @@ export default {
       const active = activeOfPlan(planFor(project, issues))
       if (!active) return null
       const kind = stepKind(project, active.step, active.item)
-      const role = await stepRole(project, active.step, active.item, project.labels, kind)
+      const role = await stepRole(project, active.step, active.item, PIPELINE_TAGS, kind)
       return { role, issue: active.item, step: active.step, kind }
     }
 
@@ -2382,7 +2364,7 @@ export default {
     // Маршрут одному тикету: разметка постановки и след в тикете. Возвращает
     // действие, чтобы следующий тик уже раздал задачу по метке, а не гадал повторно.
     async function routeIssue(project, issue) {
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const verdict = classifyArea(project, issue)
       if (!verdict.area) return null
       const label = areaLabelOf(verdict.area, L)
@@ -2414,7 +2396,7 @@ export default {
     // Маршрут тикетам, которых ждёт маршрутная ступень процесса: вне смены это
     // единственная работа, которая идёт без сессии.
     async function assignArea(project, issues) {
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const routed = planFor(project, issues, { kinds: ['route'] }).map((entry) => entry.item)
       const open = routed.filter((i) => !hasAnyArea(i, L))
       if (open.length === 0) return null
@@ -3088,7 +3070,7 @@ export default {
     // работы. Финальный шаг одинаков у всех — PR и for-code-review: передачу
     // полного стека фронтенду делает диспетчер по меткам, а не агент.
     function implementerPrompt(project, issue, kind, repeat, role, findingPaths, findingSource) {
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const isBackend = role === 'dev-backend'
       const isFrontend = role === 'dev-frontend'
       const fullstack = has(issue, L.areaFullstack)
@@ -3172,7 +3154,7 @@ export default {
     // чем человек поставит ready-for-dev, поэтому финал другой: комментарий со
     // скриншотами и метка mockups-ready вместо for-code-review и PR.
     function mockupPrompt(project, issue, repeat) {
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const artifacts = project.artifacts || (project.workspace + '\\.dsh-artifacts')
       const shot = artifacts + '\\mockups-' + issue.number
       const lines = [
@@ -3200,7 +3182,7 @@ export default {
     // тот же диалог». Это разные вопросы: после ротации диалог новый, а тикет всё
     // равно возвращался в доработку, и сверка с прошлым вердиктом нужна.
     function testerPrompt(project, issue, repeat, sameDialog) {
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const lines = [
         (repeat ? 'Отдел разработки: ПОВТОРНО проверь issue #' : 'Отдел разработки: проверь issue #') + issue.number + ' «' + issue.title + '» (метка ' + L.test + ').',
         '',
@@ -3247,7 +3229,7 @@ export default {
     // После ротации рабочей копии ревьюер получает новый диалог, но обязан
     // сохранить контракт повторного круга: прошлые пункты он читает в PR.
     function reviewPrompt(project, issue, repeat, sameDialog) {
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const lines = [
         (repeat ? 'Отдел разработки: ПОВТОРНО проверь код по issue #' : 'Отдел разработки: проверь код по issue #') + issue.number + ' «' + issue.title + '» (метка ' + L.review + ').',
         '',
@@ -3296,7 +3278,7 @@ export default {
     // задачи и переводит тикет в merged. Слияние — единственная запись в базовую
     // ветку, которую делает агент.
     function mergePrompt(project, issue, repeat) {
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const lines = [
         (repeat ? 'Отдел разработки: ПОВТОРНО слей PR по issue #' : 'Отдел разработки: слей PR по issue #') + issue.number + ' «' + issue.title + '» (метка ' + L.ok + ').',
         '',
@@ -3321,7 +3303,7 @@ export default {
     // меткой tested и ручной мерж. Гонять на такой тикет сессию DevOps-инженера
     // бессмысленно — состояние дописывается по факту.
     async function settleAlreadyMerged(project, issues) {
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const waiting = issues.filter((i) => has(i, L.ok))
       if (waiting.length === 0) return null
       for (const issue of waiting) {
@@ -3364,7 +3346,7 @@ export default {
     //      тратя круг ревью.
     // Комментарий, сброс счётчика и пустой ход половины одинаковы для обоих путей.
     async function handOffFullstack(project, issue, reason) {
-      const L = project.labels
+      const L = PIPELINE_TAGS
       await dropLabels(project, issue.number, [L.review, L.test])
       await addLabel(project, issue.number, L.frontend)
       // Передача — это прогресс диспетчера, а не неудачная попытка агента:
@@ -3552,7 +3534,7 @@ export default {
     // комментарий называет номера пунктов.
     async function dropUnroutableRework(project, issue) {
       const st = projectState(project.id)
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const findings = st.findings[issue.number] || null
       const ids = ((findings && findings.items) || []).map((item) => item.id).filter(Boolean)
       const list = ids.length > 0 ? ids.join(', ') : 'Б1, Б2…'
@@ -3578,7 +3560,7 @@ export default {
     // позван»; null — звать как раньше (fail-open: нет чеклиста, нет прошлого
     // круга, формат не распознан, сеть).
     async function reviewChecklistGate(project, issue, head, st) {
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const hadRound = (st.rework[issue.number] || 0) > 0 || !!st.reviewedHead[issue.number]
       const pr = head.pr
       if (!hadRound || !pr || !pr.number) return null
@@ -3658,7 +3640,7 @@ export default {
       // иначе повторный круг по `plugins/*` сам же снимает тикет. `null` остаётся
       // только для «путь не назвал ни один пункт».
       const owner = halfOwner(refused)
-      const target = owner || (refused.some((item) => item.path) ? implementer(issue, L) : null)
+      const target = owner || (refused.some((item) => item.path) ? implementer(issue) : null)
       // Маршрута нет ни по половинам, ни по метке — повторный круг снимет тикет
       // штатным путём: это тот же случай, что у пустых замечаний в dispatch().
       if (!target) return dropUnroutableRework(project, issue)
@@ -3673,8 +3655,8 @@ export default {
     // человеку.
     async function noCodeBranch(project, issue, note) {
       const st = projectState(project.id)
-      const L = project.labels
-      const emptyHanded = implementer(issue, L)
+      const L = PIPELINE_TAGS
+      const emptyHanded = implementer(issue)
       const noWork = markNoWork(project, issue)
       if (has(issue, L.areaFullstack) && !has(issue, L.phaseFrontend) && !noWork['dev-frontend']) {
         // Вторая половина маршрута ещё не работала: тикет не снимаем, а передаём
@@ -3727,7 +3709,7 @@ export default {
     // остальными метками: после возврата человеком диспетчер выведет его заново
     // по постановке.
     async function dropFromPipeline(project, issue) {
-      const L = project.labels
+      const L = PIPELINE_TAGS
       // Одна правка на всю уборку: набор меток тикета пишется целиком.
       await dropLabels(project, issue.number, [L.progress, L.review, L.failed, L.test, L.frontend, L.phaseFrontend, L.ok, L.dev, L.mockup, L.mockupsReady, L.areaBackend, L.areaFrontend, L.areaFullstack])
       for (const presetId of ['dev-fullstack', 'dev-backend', 'dev-frontend', 'design', 'tester', 'code-review', 'devops-delivery']) {
@@ -3750,7 +3732,7 @@ export default {
 
     async function startImplementer(project, issue, role, kind) {
       const st = projectState(project.id)
-      const L = project.labels
+      const L = PIPELINE_TAGS
       // Ревьюер написал BLOCKED — проверять ему было нечего. Такой возврат
       // доработкой не считается: сессия половины не создаётся, бюджет не растёт
       // (выход идёт ДО увеличения счётчика, поэтому откатывать нечего), а тикету
@@ -3827,7 +3809,7 @@ export default {
     // строки таблицы, а работа с GitHub, счётчиками и сессиями остаётся здесь.
     async function dispatch(project, decision) {
       const st = projectState(project.id)
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const issue = decision.issue
       const step = decision.step
       // Вид работы для задания и журнала читается по входящим меткам ступени, а не
@@ -3839,12 +3821,12 @@ export default {
       // возврата тестировщика маршрут обязан остаться: там берётся метка.
       if (role === null) {
         if (kind === 'rework') return dropUnroutableRework(project, issue)
-        role = implementer(issue, L)
+        role = implementer(issue)
       }
       // Ступень без сессии: диспетчер только переставляет метки и оставляет след.
       // Передача фронтенду — та же ступень, но с передачей половины работы.
       if (step.kind === 'auto') {
-        if (step.put.includes('frontend') && has(issue, L.areaFullstack) && !has(issue, L.phaseFrontend)) {
+        if (step.put.includes(PIPELINE_TAGS.frontend) && has(issue, L.areaFullstack) && !has(issue, L.phaseFrontend)) {
           return handOffFullstack(project, issue, 'бэкенд-часть прошла код-ревью')
         }
         await applyStepLabels(project, issue, step)
@@ -4007,7 +3989,7 @@ export default {
     // Смена проекта: своё расписание, свой ключ, своя сводка.
     async function stepProject(project, opts, now) {
       const st = projectState(project.id)
-      const L = project.labels
+      const L = PIPELINE_TAGS
       const windows = project.department.windows
       const inWin = inWindow(windows, now)
 
@@ -4973,7 +4955,7 @@ export default {
             base: project.base,
             workspace: project.workspace,
             composeProject: project.composeProject,
-            labels: project.labels,
+            labels: PIPELINE_TAGS,
             department: {
               enabled: dept.enabled,
               windows: windowsLabel(dept.windows),

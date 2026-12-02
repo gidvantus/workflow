@@ -5,18 +5,15 @@
 // GitHub. Вторая — источник правды: таблица ступеней и имена меток живут в одном месте,
 // а диспетчер только исполняет то, что вернул матчер.
 //
-// Документ процесса: `{version, tags, steps}`. Тег: `{key, name, title}`. Ступень:
-// `{id, title, kind, role, agent, when, unless, put, drop, guard, priority, enabled}`. Тег в
-// ступени — **ключ** из `PROCESS_LABEL_KEYS`, имя тега на GitHub — `tag.name`, подпись для
-// глаза — `tag.title`, агент ступени — `step.agent` (`null` — её берёт диспетчер). Поэтому
-// переименование тега в вебе не меняет таблицу ступеней.
+// Документ процесса: `{version, tags, steps}`. Тег — **имя метки на GitHub** (`tags` —
+// массив строк, справочник проекта). Ступень: `{id, title, kind, role, agent, when,
+// unless, put, drop, guard, priority, enabled}`, где `when`/`unless`/`put`/`drop` —
+// массивы имён из `tags`. Агент ступени — `step.agent` (`null` — её берёт диспетчер).
 //
-// Версия 3 перенесла агента с тега на ступень: одно правило владения вместо вывода из
-// `when`-тегов, и конфликт «входящие теги двух агентов» исчез. Диспетчер обязан читать и
-// версию 2 (агент на теге) и версию 1 (`labels`): обе приводятся к одной внутренней форме
-// версии 3. Версия 1 переводится так: имя из `labels`, подпись — ключ, агент ступени —
-// `null`. Версия 2: имя и подпись из `tags`, агент ступени — единственный код тега, не
-// равный `dsh`, среди её `when`-ключей.
+// Версия 4 убрала ключи, подписи и карту «ключ → имя». Диспетчер обязан читать и версии
+// 3, 2, 1: v3 (`tags: [{key, name, title}]`, ступени на ключах) и v2 (то же плюс агент на
+// теге) переводятся по карте «ключ → имя»; v2 ещё выводит агента ступени из её
+// `when`-ключей. v1 (`labels`) читается так же, агент ступени — `null`.
 //
 // Копия таблицы умолчаний есть и в Python (`app/backend/app/process_defaults.py`):
 // `api` собирается из `app/backend`, диспетчер — из `plugins`, и файл репозитория не
@@ -26,10 +23,13 @@
 
 import crypto from 'node:crypto'
 
-/** Версия формата, которую пишет веб. Диспетчер читает ещё версии 2 и 1. */
-export const PROCESS_VERSION = 3
+/** Версия формата, которую пишет веб. Диспетчер читает ещё версии 3, 2 и 1. */
+export const PROCESS_VERSION = 4
 
-/** Версия 2 с агентом на теге: только для чтения стендов, веб её больше не сохраняет. */
+/** Версия 3 с тегами `{key, name, title}`: только для чтения стендов. */
+export const V3_PROCESS_VERSION = 3
+
+/** Версия 2 с агентом на теге: только для чтения стендов. */
 export const LEGACY_PROCESS_VERSION = 2
 
 /** Версия 1 с `labels`: только для чтения стендов. */
@@ -38,29 +38,11 @@ export const V1_PROCESS_VERSION = 1
 /** Код диспетчера: ступень, отданная ему, берёт он сам. */
 export const DISPATCHER_AGENT_CODE = 'dsh'
 
-/** Ключи меток: порядок фиксирован и совпадает с порядком блока имён на экране. */
-export const PROCESS_LABEL_KEYS = [
-  'mockup',
-  'mockupsReady',
-  'progress',
-  'dev',
-  'frontend',
-  'phaseFrontend',
-  'review',
-  'test',
-  'ok',
-  'failed',
-  'merged',
-  'areaBackend',
-  'areaFrontend',
-  'areaFullstack',
-]
-
 /**
- * Имена меток по умолчанию — те же, что у зашитого конвейера. Это последний источник:
- * сохранённый в вебе документ отдела и локальный `labels` файла `projects.json` стоят выше.
+ * Канонические имена служебных меток. Это константы поведения диспетчера, а не слой
+ * документа: переименование тега в справочнике не переименовывает служебные действия.
  */
-export const DEFAULT_PROCESS_LABELS = {
+export const PIPELINE_TAGS = {
   mockup: 'needs-mockup',
   mockupsReady: 'mockups-ready',
   progress: 'in-progress',
@@ -77,29 +59,26 @@ export const DEFAULT_PROCESS_LABELS = {
   areaFullstack: 'area:fullstack',
 }
 
-/**
- * Подписи тегов для глаза: приходят из документа процесса, а не из констант фронта.
- * Здесь — последний источник для стенда без сохранённого процесса.
- */
-export const DEFAULT_PROCESS_LABEL_TITLES = {
-  dev: 'К разработке',
-  frontend: 'Фронтенд',
-  areaBackend: 'Половина: бэкенд',
-  areaFrontend: 'Половина: фронтенд',
-  areaFullstack: 'Половина: полный стек',
-  phaseFrontend: 'Фаза фронтенда',
-  mockup: 'Нужен макет',
-  mockupsReady: 'Макет готов',
-  progress: 'В работе',
-  review: 'На код-ревью',
-  test: 'На тестирование',
-  ok: 'Проверено',
-  failed: 'Тест не прошёл',
-  merged: 'Слито',
-}
+/** Имена тегов по умолчанию в порядке справочника (совпадает с Python-копией). */
+export const DEFAULT_TAGS = Object.values(PIPELINE_TAGS)
 
-/** Предел подписи тега: тот же, что у проверки веба. */
-export const TAG_TITLE_MAX_LENGTH = 100
+/** Ключи тегов версий 1–3 в порядке старого документа: нужны только конверсии. */
+const LEGACY_KEYS = [
+  'mockup',
+  'mockupsReady',
+  'progress',
+  'dev',
+  'frontend',
+  'phaseFrontend',
+  'review',
+  'test',
+  'ok',
+  'failed',
+  'merged',
+  'areaBackend',
+  'areaFrontend',
+  'areaFullstack',
+]
 
 /**
  * Каталог стражей: id и заголовок. Страж — код, а не данные: документ выбирает страж по
@@ -130,19 +109,31 @@ export const ROLE_RESOLVERS = [ROLE_BY_AREA, ROLE_BY_FINDINGS]
 /**
  * Метки «работа уже начата». Ступень, у которой такая метка в `when`, — ступень
  * продолжения: она берёт тикет, по которому работа идёт, а не свежий из очереди.
- * По этому признаку статус отличает активный тикет от ожидающего.
  */
-export const ACTIVE_LABEL_KEYS = ['progress', 'review', 'test', 'ok', 'failed', 'frontend']
+export const ACTIVE_TAGS = [
+  'in-progress',
+  'for-code-review',
+  'ready-for-test',
+  'tested',
+  'test-failed',
+  'ready-for-frontend',
+]
 
 /**
  * Метки, при которых ступень макета не берётся: по тикету уже шла работа.
  *
  * Это содержимое стража `mockup-stage` — прежний фильтр `mockupStage()` отсекал
- * `progress|review|test|ok|merged|failed` и снятые с конвейера тикеты (снятие приходит в
- * план отдельным полем `dropped`). Без этой проверки ступень приоритета 1 забирала бы
- * тикет, который прямо сейчас стоит в ревью или в тесте, и макет перебивал бы живую работу.
+ * `in-progress|for-code-review|ready-for-test|tested|merged|test-failed` и снятые с
+ * конвейера тикеты (снятие приходит в план отдельным полем `dropped`).
  */
-export const MOCKUP_STAGE_BLOCKED_KEYS = ['progress', 'review', 'test', 'ok', 'failed', 'merged']
+export const MOCKUP_STAGE_BLOCKED_TAGS = [
+  'in-progress',
+  'for-code-review',
+  'ready-for-test',
+  'tested',
+  'test-failed',
+  'merged',
+]
 
 /** Приоритет ступени: целое от 1 до 999, как в проверке веба. */
 export const PRIORITY_MIN = 1
@@ -180,84 +171,118 @@ function step(priority, id, title, when, extra = {}) {
 /**
  * Таблица ступеней по умолчанию — сегодняшний конвейер строка в строку: порядок строк
  * таблицы §4.5 `plugins/docs/DEPARTMENT-PROCESS.md` и есть порядок `priority`.
- *
- * Порядок ветвлений тот же, что был зашит в `dispatch()`: макет → маршрут → передача
- * фронтенду → ревью → тест → слияние → доработка → выдача → продолжение. Единственное
- * отличие от старого кода — ступень макета стоит первой: постановка первична, и тикет,
- * ждущий макет, не должен ждать, пока освободится чужая ступень.
  */
 export const DEFAULT_PROCESS_STEPS = [
-  step(1, 'mockup', 'Макет постановки', ['mockup'], {
+  step(1, 'mockup', 'Макет постановки', [PIPELINE_TAGS.mockup], {
     role: 'design',
-    unless: ['mockupsReady'],
-    put: ['progress'],
+    unless: [PIPELINE_TAGS.mockupsReady],
+    put: [PIPELINE_TAGS.progress],
     guard: 'mockup-stage',
   }),
-  step(61, 'route', 'Маршрут по постановке', ['dev'], {
+  step(61, 'route', 'Маршрут по постановке', [PIPELINE_TAGS.dev], {
     kind: 'route',
     unless: [
-      'progress',
-      'review',
-      'test',
-      'ok',
-      'failed',
-      'areaBackend',
-      'areaFrontend',
-      'areaFullstack',
+      PIPELINE_TAGS.progress,
+      PIPELINE_TAGS.review,
+      PIPELINE_TAGS.test,
+      PIPELINE_TAGS.ok,
+      PIPELINE_TAGS.failed,
+      PIPELINE_TAGS.areaBackend,
+      PIPELINE_TAGS.areaFrontend,
+      PIPELINE_TAGS.areaFullstack,
     ],
     guard: 'route',
   }),
-  step(121, 'handoff-frontend', 'Передача фронтенду', ['test', 'areaFullstack'], {
+  step(121, 'handoff-frontend', 'Передача фронтенду', [PIPELINE_TAGS.test, PIPELINE_TAGS.areaFullstack], {
     kind: 'auto',
-    unless: ['phaseFrontend'],
-    put: ['frontend'],
-    drop: ['test'],
+    unless: [PIPELINE_TAGS.phaseFrontend],
+    put: [PIPELINE_TAGS.frontend],
+    drop: [PIPELINE_TAGS.test],
   }),
-  step(181, 'review', 'Код-ревью', ['review'], { role: 'code-review', guard: 'no-code' }),
-  step(241, 'test', 'Тестирование', ['test'], { role: 'tester' }),
-  step(301, 'merge', 'Слияние', ['ok'], { role: 'devops-delivery', guard: 'merged-already' }),
-  step(361, 'rework-test', 'Доработка после тестировщика', ['failed'], {
+  step(181, 'review', 'Код-ревью', [PIPELINE_TAGS.review], { role: 'code-review', guard: 'no-code' }),
+  step(241, 'test', 'Тестирование', [PIPELINE_TAGS.test], { role: 'tester' }),
+  step(301, 'merge', 'Слияние', [PIPELINE_TAGS.ok], {
+    role: 'devops-delivery',
+    guard: 'merged-already',
+  }),
+  step(361, 'rework-test', 'Доработка после тестировщика', [PIPELINE_TAGS.failed], {
     role: ROLE_BY_FINDINGS,
-    put: ['progress'],
-    drop: ['failed'],
+    put: [PIPELINE_TAGS.progress],
+    drop: [PIPELINE_TAGS.failed],
     guard: 'dispatch',
   }),
-  step(421, 'dev-backend', 'Бэкенд', ['dev', 'areaBackend'], {
+  step(421, 'dev-backend', 'Бэкенд', [PIPELINE_TAGS.dev, PIPELINE_TAGS.areaBackend], {
     role: 'dev-backend',
-    unless: ['progress', 'review', 'test', 'ok', 'failed'],
-    put: ['progress'],
-    drop: ['dev'],
+    unless: [
+      PIPELINE_TAGS.progress,
+      PIPELINE_TAGS.review,
+      PIPELINE_TAGS.test,
+      PIPELINE_TAGS.ok,
+      PIPELINE_TAGS.failed,
+    ],
+    put: [PIPELINE_TAGS.progress],
+    drop: [PIPELINE_TAGS.dev],
     guard: 'dispatch',
   }),
-  step(481, 'dev-frontend', 'Фронтенд', ['dev', 'areaFrontend'], {
+  step(481, 'dev-frontend', 'Фронтенд', [PIPELINE_TAGS.dev, PIPELINE_TAGS.areaFrontend], {
     role: 'dev-frontend',
-    unless: ['progress', 'review', 'test', 'ok', 'failed'],
-    put: ['progress'],
-    drop: ['dev'],
+    unless: [
+      PIPELINE_TAGS.progress,
+      PIPELINE_TAGS.review,
+      PIPELINE_TAGS.test,
+      PIPELINE_TAGS.ok,
+      PIPELINE_TAGS.failed,
+    ],
+    put: [PIPELINE_TAGS.progress],
+    drop: [PIPELINE_TAGS.dev],
     guard: 'dispatch',
   }),
-  step(541, 'dev-fullstack-backend', 'Полный стек: бэкенд', ['dev', 'areaFullstack'], {
-    role: 'dev-backend',
-    unless: ['progress', 'review', 'test', 'ok', 'failed'],
-    put: ['progress'],
-    drop: ['dev'],
-    guard: 'dispatch',
-  }),
-  step(601, 'dev-fullstack-frontend', 'Полный стек: фронтенд', ['frontend'], {
+  step(
+    541,
+    'dev-fullstack-backend',
+    'Полный стек: бэкенд',
+    [PIPELINE_TAGS.dev, PIPELINE_TAGS.areaFullstack],
+    {
+      role: 'dev-backend',
+      unless: [
+        PIPELINE_TAGS.progress,
+        PIPELINE_TAGS.review,
+        PIPELINE_TAGS.test,
+        PIPELINE_TAGS.ok,
+        PIPELINE_TAGS.failed,
+      ],
+      put: [PIPELINE_TAGS.progress],
+      drop: [PIPELINE_TAGS.dev],
+      guard: 'dispatch',
+    },
+  ),
+  step(601, 'dev-fullstack-frontend', 'Полный стек: фронтенд', [PIPELINE_TAGS.frontend], {
     role: 'dev-frontend',
-    unless: ['progress', 'review', 'test', 'ok', 'failed'],
-    put: ['progress', 'phaseFrontend'],
-    drop: ['frontend'],
+    unless: [
+      PIPELINE_TAGS.progress,
+      PIPELINE_TAGS.review,
+      PIPELINE_TAGS.test,
+      PIPELINE_TAGS.ok,
+      PIPELINE_TAGS.failed,
+    ],
+    put: [PIPELINE_TAGS.progress, PIPELINE_TAGS.phaseFrontend],
+    drop: [PIPELINE_TAGS.frontend],
     guard: 'dispatch',
   }),
-  step(661, 'dev-fullstack-default', 'Полный стек без маршрута', ['dev'], {
+  step(661, 'dev-fullstack-default', 'Полный стек без маршрута', [PIPELINE_TAGS.dev], {
     role: 'dev-fullstack',
-    unless: ['progress', 'review', 'test', 'ok', 'failed'],
-    put: ['progress'],
-    drop: ['dev'],
+    unless: [
+      PIPELINE_TAGS.progress,
+      PIPELINE_TAGS.review,
+      PIPELINE_TAGS.test,
+      PIPELINE_TAGS.ok,
+      PIPELINE_TAGS.failed,
+    ],
+    put: [PIPELINE_TAGS.progress],
+    drop: [PIPELINE_TAGS.dev],
     guard: 'dispatch',
   }),
-  step(721, 'continue', 'Продолжение взятой работы', ['progress'], {
+  step(721, 'continue', 'Продолжение взятой работы', [PIPELINE_TAGS.progress], {
     role: ROLE_BY_AREA,
     guard: 'dispatch',
   }),
@@ -267,11 +292,7 @@ export const DEFAULT_PROCESS_STEPS = [
 export function defaultProcess() {
   return {
     version: PROCESS_VERSION,
-    tags: PROCESS_LABEL_KEYS.map((key) => ({
-      key,
-      name: DEFAULT_PROCESS_LABELS[key],
-      title: DEFAULT_PROCESS_LABEL_TITLES[key],
-    })),
+    tags: [...DEFAULT_TAGS],
     steps: DEFAULT_PROCESS_STEPS.map((row) => ({
       ...row,
       when: [...row.when],
@@ -292,7 +313,7 @@ function isText(value) {
   return typeof value === 'string' && value.trim() !== ''
 }
 
-/** Уникальные значения в порядке появления: повторы одного ключа в списке не нужны. */
+/** Уникальные значения в порядке появления: повторы одного имени в списке не нужны. */
 function unique(list) {
   const seen = new Set()
   const result = []
@@ -305,26 +326,100 @@ function unique(list) {
 }
 
 /**
- * Привести список ключей меток ступени к каноническому виду.
- *
- * Возвращает `{keys, problem}`: `problem` — текст отказа, если в списке есть ключ вне
- * каталога. Вид поля (массив или нет) проверяется до вызова.
+ * Справочник v4: массив непустых имён без повторов. Порядок — присланный.
+ * @returns {string[]|null}
  */
-function labelKeys(raw, stepId, field, problems) {
-  if (raw === undefined || raw === null) return []
+function tagsOfV4(raw, problems) {
   if (!Array.isArray(raw)) {
-    problems.push(`Ступень «${stepId}»: поле ${field} — не массив ключей меток`)
-    return []
+    problems.push('Нужен объект процесса с полями version, tags, steps')
+    return null
   }
-  const keys = []
-  for (const value of raw) {
-    if (typeof value !== 'string' || !PROCESS_LABEL_KEYS.includes(value)) {
-      problems.push(`Неизвестный ключ метки в ступени «${stepId}»: «${value}»`)
+  const names = []
+  const seen = new Set()
+  for (const item of raw) {
+    if (typeof item !== 'string') {
+      problems.push('Нужен объект процесса с полями version, tags, steps')
       continue
     }
-    keys.push(value)
+    const name = item.trim()
+    if (name === '') {
+      problems.push('Имя тега пустое')
+      continue
+    }
+    if (seen.has(name)) {
+      problems.push(`Имена тегов повторяются: «${name}»`)
+      continue
+    }
+    seen.add(name)
+    names.push(name)
   }
-  return unique(keys)
+  return names
+}
+
+/**
+ * Старые теги (v1–v3) в форме «имена» и карта «ключ → агент» для v2.
+ * @returns {{tags: string[], keyNames: Record<string,string>, tagAgents: Record<string,string>}|null}
+ */
+function legacyTags(value, problems) {
+  if (value.version === V1_PROCESS_VERSION) {
+    if (!isObject(value.labels)) {
+      problems.push('Нужен объект процесса с полями version, tags, steps')
+      return null
+    }
+    const tags = []
+    const keyNames = {}
+    for (const key of LEGACY_KEYS) {
+      const name = value.labels[key]
+      if (!isText(name)) {
+        problems.push(`Имя тега пустое`)
+        continue
+      }
+      keyNames[key] = name.trim()
+      tags.push(name.trim())
+    }
+    return tags.length === LEGACY_KEYS.length ? { tags, keyNames, tagAgents: {} } : null
+  }
+
+  if (!Array.isArray(value.tags)) {
+    problems.push('Нужен объект процесса с полями version, tags, steps')
+    return null
+  }
+  const byKey = new Map()
+  for (const entry of value.tags) {
+    if (!isObject(entry) || !isText(entry.key)) {
+      problems.push('Нужен объект процесса с полями version, tags, steps')
+      continue
+    }
+    byKey.set(entry.key.trim(), entry)
+  }
+  const tags = []
+  const keyNames = {}
+  const tagAgents = {}
+  for (const key of LEGACY_KEYS) {
+    const entry = byKey.get(key)
+    if (!entry || !isText(entry.name)) {
+      problems.push(`Имя тега пустое`)
+      continue
+    }
+    keyNames[key] = entry.name.trim()
+    tags.push(entry.name.trim())
+    if (value.version === LEGACY_PROCESS_VERSION) {
+      const agent = entry.agent
+      if (isText(agent) && agent.trim() !== DISPATCHER_AGENT_CODE) {
+        tagAgents[key] = agent.trim()
+      }
+    }
+  }
+  return tags.length === LEGACY_KEYS.length ? { tags, keyNames, tagAgents } : null
+}
+
+/** Агент ступени версии 2: первый по `when` код тега, не `dsh` и не пустой. */
+function stepAgentFromTags(when, tagAgents) {
+  for (const key of when) {
+    const code = tagAgents[key]
+    if (code) return code
+  }
+  return null
 }
 
 /** Приоритет: целое от 1 до 999. `true` числом не считается. */
@@ -341,131 +436,41 @@ function priorityOf(raw, stepId, problems) {
 }
 
 /**
- * Теги документа в одной внутренней форме и карта «ключ → агент» для конверсии v2.
- *
- * Версия 3: `tags` массивом, каждый `{key, name, title}`. Версия 2: то же плюс `agent`
- * на теге — из него выводится агент ступени. Версия 1: `labels` объектом, тег из него
- * получает `title = key` и агента не даёт. Возвращает `null`, если набор неполный или
- * чужой: подставлять умолчания вместо опечатки значит молча работать по другим тегам,
- * чем человек сохранил.
- *
- * @returns {{tags: object[], tagAgents: Record<string, string>}|null}
+ * Список имён ступени. Для старых документов ключи переводятся по `keyNames`.
+ * @returns {string[]}
  */
-function tagsOfDocument(value, problems) {
-  if (value.version === V1_PROCESS_VERSION) {
-    if (!isObject(value.labels)) {
-      problems.push('Нужен объект процесса с полями version, labels, steps')
-      return null
-    }
-    for (const key of Object.keys(value.labels)) {
-      if (!PROCESS_LABEL_KEYS.includes(key)) {
-        problems.push(`Неизвестный ключ тега: «${key}»`)
-      }
-    }
-    const tags = []
-    for (const key of PROCESS_LABEL_KEYS) {
-      const name = value.labels[key]
-      if (!isText(name)) {
-        problems.push(`Имя тега пустое: «${key}»`)
-        continue
-      }
-      tags.push({ key, name: name.trim(), title: key })
-    }
-    return tags.length === PROCESS_LABEL_KEYS.length ? { tags, tagAgents: {} } : null
-  }
-
-  if (!Array.isArray(value.tags)) {
+function tagNamesOf(raw, stepId, keyNames, tags, problems) {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) {
     problems.push('Нужен объект процесса с полями version, tags, steps')
-    return null
+    return []
   }
-  const byKey = new Map()
-  for (const entry of value.tags) {
-    if (!isObject(entry) || !isText(entry.key)) {
+  const names = []
+  for (const value of raw) {
+    if (typeof value !== 'string') {
       problems.push('Нужен объект процесса с полями version, tags, steps')
       continue
     }
-    const key = entry.key.trim()
-    if (!PROCESS_LABEL_KEYS.includes(key)) {
-      problems.push(`Неизвестный ключ тега: «${key}»`)
+    const name = keyNames === null ? value.trim() : keyNames[value]
+    if (!name || !tags.includes(name)) {
+      problems.push(`Неизвестный тег в ступени «${stepId}»: «${value}»`)
       continue
     }
-    if (byKey.has(key)) {
-      problems.push(`Ключ тега повторяется: «${key}»`)
-      continue
-    }
-    byKey.set(key, entry)
+    names.push(name)
   }
-
-  const tags = []
-  const tagAgents = {}
-  const names = new Set()
-  for (const key of PROCESS_LABEL_KEYS) {
-    const entry = byKey.get(key)
-    if (!entry) {
-      problems.push(`Имя тега пустое: «${key}»`)
-      continue
-    }
-    const name = entry.name
-    if (!isText(name)) {
-      problems.push(`Имя тега пустое: «${key}»`)
-      continue
-    }
-    const title = entry.title
-    if (!isText(title)) {
-      problems.push(`Подпись тега пустая: «${key}»`)
-      continue
-    }
-    if (title.trim().length > TAG_TITLE_MAX_LENGTH) {
-      problems.push(`Подпись тега длиннее 100 символов: «${key}»`)
-      continue
-    }
-    const agent = entry.agent
-    if (agent !== undefined && agent !== null) {
-      if (!isText(agent)) {
-        problems.push(`Агент тега «${key}» задан не кодом`)
-        continue
-      }
-      const code = agent.trim()
-      if (code !== DISPATCHER_AGENT_CODE) tagAgents[key] = code
-    }
-    const trimmed = name.trim()
-    if (names.has(trimmed)) {
-      problems.push(`Имена тегов повторяются: «${trimmed}»`)
-      continue
-    }
-    names.add(trimmed)
-    tags.push({ key, name: trimmed, title: title.trim() })
-  }
-  return tags.length === PROCESS_LABEL_KEYS.length ? { tags, tagAgents } : null
-}
-
-/** Агент ступени версии 2: первый по `when` код тега, не `dsh` и не пустой. */
-function stepAgentFromTags(when, tagAgents) {
-  for (const key of when) {
-    const code = tagAgents[key]
-    if (code) return code
-  }
-  return null
+  return unique(names)
 }
 
 /**
- * Проверить документ процесса и вернуть его каноническим в версии 3.
+ * Проверить документ процесса и вернуть его каноническим в версии 4.
  *
- * Принимаются версии 1, 2 и 3: стенды с сохранённым процессом обязаны продолжать
- * работать после выкатки. Версия 1 переводится в `tags` (`name` из `labels`,
- * `title = key`), версия 2 — в `tags` без агента на теге, агент ступени выводится из её
- * `when`-ключей. Веб пишет только версию 3.
+ * Принимаются версии 1, 2, 3 и 4: стенды с сохранённым процессом обязаны продолжать
+ * работать после выкатки. Версия 1 переводится в `tags` (`name` из `labels`), версия 2 —
+ * в имена с агентом ступени из её `when`-ключей, версия 3 — в имена с агентом ступени.
+ * Веб пишет только версию 4.
  *
- * `options.roles` — коды ролей, которые хост умеет поднимать (`role-permissions.mjs`), плюс
- * резолверы. Роль, которой нет ни среди пресетов, ни среди резолверов, — валидна на вебе
- * (там справочник ролей свой) и невалидна здесь: ступень с ней не поднимет сессию, и
- * молча пропустить такую ступень нельзя. Поэтому это `problems`, а не тихая замена.
- * Каталог необязателен: без него связи «роль → пресет» проверить нечем, и проверка роли не
- * выполняется — так вызывают чистые тесты документа.
- *
- * Живость агентов здесь не проверяется: справочник приезжает отдельным ключом реестра
- * (`agents`), а процесс лишь называет код. Неизвестный или выключенный код владения не
- * даёт — ступень остаётся за диспетчером (`stepOwnerOf`), а не ждёт несуществующего гостя.
+ * `options.roles` — коды ролей, которые хост умеет поднимать (`role-permissions.mjs`),
+ * плюс резолверы. Каталог необязателен: без него проверка роли не выполняется.
  *
  * @param {unknown} value документ из веба
  * @param {{roles?: string[]}} [options]
@@ -478,21 +483,35 @@ export function validateProcess(value, options = {}) {
   }
   if (
     value.version !== PROCESS_VERSION &&
+    value.version !== V3_PROCESS_VERSION &&
     value.version !== LEGACY_PROCESS_VERSION &&
     value.version !== V1_PROCESS_VERSION
   ) {
-    return { document: null, problems: ['Поддерживается только версия процесса 3'] }
+    return { document: null, problems: ['Поддерживается только версия процесса 4'] }
   }
   if (!Array.isArray(value.steps)) {
     return { document: null, problems: ['Нужен объект процесса с полями version, tags, steps'] }
   }
-  const tags = tagsOfDocument(value, problems)
-  if (tags === null || problems.length > 0) {
+
+  let tags
+  let keyNames = null
+  let tagAgents = {}
+  if (value.version === PROCESS_VERSION) {
+    const names = tagsOfV4(value.tags, problems)
+    if (names === null) return { document: null, problems }
+    tags = names
+  } else {
+    const legacy = legacyTags(value, problems)
+    if (legacy === null) return { document: null, problems }
+    tags = legacy.tags
+    keyNames = legacy.keyNames
+    tagAgents = legacy.tagAgents
+  }
+  if (problems.length > 0) {
     return { document: null, problems }
   }
-  // Без каталога ролей проверять нечем: `null` здесь значит «каталог не передан».
+
   const roles = options.roles ? new Set([...options.roles, ...ROLE_RESOLVERS]) : null
-  const legacy = value.version === LEGACY_PROCESS_VERSION || value.version === V1_PROCESS_VERSION
   const seen = new Set()
   const steps = []
   for (const raw of value.steps) {
@@ -501,24 +520,11 @@ export function validateProcess(value, options = {}) {
       continue
     }
     const id = raw.id.trim()
-    const when = labelKeys(raw.when, id, 'when', problems)
-    if (when.length === 0) {
-      problems.push(`У ступени «${id}» нет входящих тегов`)
-      continue
-    }
     if (seen.has(id)) {
       problems.push(`Дублируется id ступени: «${id}»`)
       continue
     }
     seen.add(id)
-    const unless = labelKeys(raw.unless, id, 'unless', problems)
-    const put = labelKeys(raw.put, id, 'put', problems)
-    const drop = labelKeys(raw.drop, id, 'drop', problems)
-    const kind = raw.kind === undefined || raw.kind === null ? 'session' : raw.kind
-    if (!STEP_KINDS.includes(kind)) {
-      problems.push(`Неизвестный вид ступени у «${id}»: «${kind}»`)
-      continue
-    }
     const role = raw.role === undefined ? null : raw.role
     if (role !== null) {
       if (typeof role !== 'string' || (roles !== null && !roles.has(role))) {
@@ -527,8 +533,11 @@ export function validateProcess(value, options = {}) {
       }
     }
     let agent
-    if (legacy) {
-      agent = stepAgentFromTags(when, tags.tagAgents)
+    if (value.version < V3_PROCESS_VERSION) {
+      const whenKeys = Array.isArray(raw.when)
+        ? raw.when.filter((key) => typeof key === 'string')
+        : []
+      agent = stepAgentFromTags(whenKeys, tagAgents)
     } else if (raw.agent === undefined || raw.agent === null) {
       agent = null
     } else if (typeof raw.agent !== 'string') {
@@ -546,6 +555,19 @@ export function validateProcess(value, options = {}) {
     }
     const priority = priorityOf(raw.priority, id, problems)
     if (priority === null) continue
+    const kind = raw.kind === undefined || raw.kind === null ? 'session' : raw.kind
+    if (!STEP_KINDS.includes(kind)) {
+      problems.push(`Неизвестный вид ступени у «${id}»: «${kind}»`)
+      continue
+    }
+    const when = tagNamesOf(raw.when, id, keyNames, tags, problems)
+    if (when.length === 0) {
+      problems.push(`У ступени «${id}» нет входящих тегов`)
+      continue
+    }
+    const unless = tagNamesOf(raw.unless, id, keyNames, tags, problems)
+    const put = tagNamesOf(raw.put, id, keyNames, tags, problems)
+    const drop = tagNamesOf(raw.drop, id, keyNames, tags, problems)
     if (kind === 'route' && guard !== 'route') {
       problems.push(`Ступень «${id}»: у маршрутной ступени должен быть страж route`)
       continue
@@ -569,24 +591,19 @@ export function validateProcess(value, options = {}) {
   if (problems.length > 0) {
     return { document: null, problems }
   }
-  return { document: { version: PROCESS_VERSION, tags: tags.tags, steps }, problems: [] }
+  return { document: { version: PROCESS_VERSION, tags, steps }, problems: [] }
 }
 
 /**
  * Короткий отпечаток документа: 12 шестнадцатеричных символов.
  *
- * Нужен статусу и человеку: по нему видно, что диспетчер привёз **другой** документ, не
- * разбирая таблицу глазами. Считается по канону (ключи в порядке контракта, ступени в
- * порядке документа), поэтому перестановка ключей в JSON отпечаток не меняет.
+ * Считается по канону (ключи в порядке контракта, ступени в порядке документа), поэтому
+ * перестановка ключей в JSON отпечаток не меняет.
  */
 export function digestOf(document) {
-  const tags = new Map((document.tags || []).map((tag) => [tag.key, tag]))
   const canonical = {
     version: document.version,
-    tags: PROCESS_LABEL_KEYS.map((key) => {
-      const tag = tags.get(key) || { name: '', title: '' }
-      return [key, tag.name, tag.title]
-    }),
+    tags: [...(document.tags || [])],
     steps: document.steps.map((row) => [
       row.id,
       row.title,
@@ -610,8 +627,7 @@ export function digestOf(document) {
  *
  * `source: 'web'` — документ сохранён в вебе и проверку прошёл; `source: 'default'` —
  * своего процесса у отдела нет, работает таблица по умолчанию. Невалидный документ
- * процессом не становится: отдел работает на умолчаниях, а причина остаётся в `problems`
- * и в статусе отдела — молча остановить смену из-за опечатки в вебе нельзя.
+ * процессом не становится: отдел работает на умолчаниях, а причина остаётся в `problems`.
  *
  * @param {unknown} raw отдел `process` из документа реестра
  * @param {{roles?: string[]}} [options]
@@ -641,42 +657,7 @@ export function processOf(raw, options = {}) {
 }
 
 /**
- * Теги проекта: документ (сохранённый в вебе) → локальные `labels` файла → умолчания.
- *
- * Возвращает `{labels}`: `labels` — имена тегов на GitHub. Локальный `labels` из
- * `projects.json` остаётся переопределением **имени**: агент теперь живёт на ступени, и
- * тегов он не касается.
- *
- * Порядок из постановки. Тонкость одна: у отдела **без** сохранённого процесса
- * `document.tags` — это и есть умолчания, и если поставить их выше файла, локальные
- * переименования из `projects.json` перестали бы работать. Поэтому имена веба идут первыми
- * только при `source === 'web'`; при `source === 'default'` первым идёт файл, как было до
- * этой задачи.
- *
- * @param {{document: object, source: string}} process
- * @param {object|null|undefined} localLabels `labels` отдела из `projects.json`
- * @returns {{labels: Record<string, string>}}
- */
-export function tagsOfProcess(process, localLabels) {
-  const fromFile = isObject(localLabels) ? localLabels : {}
-  const labels = { ...DEFAULT_PROCESS_LABELS }
-  for (const key of PROCESS_LABEL_KEYS) {
-    const name = fromFile[key]
-    if (isText(name)) labels[key] = name.trim()
-  }
-  const fromWeb = process.source === 'web' ? process.document.tags || [] : []
-  for (const tag of fromWeb) {
-    if (isText(tag.name)) labels[tag.key] = tag.name.trim()
-  }
-  return { labels }
-}
-
-/**
  * Владелец ступени: код её агента, если агент живой, включён и не `dsh`, иначе `null`.
- *
- * Это единственное правило владения: им пользуются выбор ступени (`planFor`), карточка
- * статуса и очередь. Ступень без агента, с `dsh`, с выключенным или несуществующим
- * агентом берёт диспетчер.
  *
  * @param {object} step ступень документа
  * @param {Array<{code: string, enabled?: boolean}>|undefined} liveAgents живые агенты
@@ -692,14 +673,7 @@ export function stepOwnerOf(step, liveAgents) {
 
 /**
  * Назначение каждому агенту: `[{code, title, steps}]` по включённым живым агентам с кодом
- * не `dsh`. `steps` — все его ступени `[{id, title, role, kind, priority, enabled}]` по
- * возрастанию приоритета; выключенные ступени тоже в списке, наличие подходящего тикета не
- * учитывается. Нужно карточке статуса: она называет, какие ступени разобраны агентами,
- * когда план диспетчера пуст.
- *
- * @param {object} document
- * @param {Array<{code: string, title?: string, enabled?: boolean}>|undefined} liveAgents
- * @returns {Array<{code: string, title: string, steps: object[]}>}
+ * не `dsh`. `steps` — все его ступени по возрастанию приоритета; выключенные тоже в списке.
  */
 export function assignmentOf(document, liveAgents) {
   const steps = sortedSteps(document)
@@ -737,78 +711,55 @@ export function sortedSteps(document) {
 /** Все `when` стоят и ни одна `unless` не стоит. */
 export function stepMatches(step, labels) {
   const present = labels instanceof Set ? labels : new Set(labels || [])
-  for (const key of step.when) {
-    if (!present.has(key)) return false
+  for (const name of step.when) {
+    if (!present.has(name)) return false
   }
-  for (const key of step.unless) {
-    if (present.has(key)) return false
+  for (const name of step.unless) {
+    if (present.has(name)) return false
   }
   return true
 }
 
 /** Ступень продолжения: работа по тикету уже начата. */
 export function isActiveStep(step) {
-  return step.when.some((key) => ACTIVE_LABEL_KEYS.includes(key))
+  return step.when.some((name) => ACTIVE_TAGS.includes(name))
 }
 
 /**
  * Страж ступени как предикат по меткам: `true` — ступень для этого тикета не работает.
  *
- * Здесь только те стражи, которым не нужен ни GitHub, ни состояние диспетчера. Остальные
- * (`route`, `dispatch`, `no-code`, `same-head`, `checklist-gate`, `merged-already`)
- * исполняет `dispatch()`: без запроса к PR или без счётчиков попыток их не решить, и
- * matcher о них знать не обязан.
+ * Здесь только те стражи, которым не нужен ни GitHub, ни состояние диспетчера.
  *
  * @param {object} step ступень документа
- * @param {string[]|Set<string>} labels ключи стоящих меток
+ * @param {string[]|Set<string>} labels имена стоящих меток
  */
 export function guardBlocks(step, labels) {
   if (step.guard !== 'mockup-stage') return false
   const present = labels instanceof Set ? labels : new Set(labels || [])
-  return MOCKUP_STAGE_BLOCKED_KEYS.some((key) => present.has(key))
+  return MOCKUP_STAGE_BLOCKED_TAGS.some((name) => present.has(name))
 }
 
 /**
- * Роль половины по стоящим ключам меток — порядок прежних `findActive()`/`implementer()`.
+ * Роль половины по стоящим именам меток — порядок прежних `findActive()`/`implementer()`.
  *
- * Передача фронтенду (`frontend`) решает раньше маршрута `area:*`: к этому моменту
- * бэкенд-часть полного стека уже сделана, и сессия должна подняться у фронтендера.
- * Обратный порядок отправлял доработку второй половины бэкендеру по `area:fullstack`, и
- * правка уезжала не тому исполнителю.
+ * Передача фронтенду (`ready-for-frontend`) решает раньше маршрута `area:*`: к этому
+ * моменту бэкенд-часть полного стека уже сделана, и сессия должна подняться у фронтендера.
+ *
+ * @param {string[]|Set<string>} names
  */
-export function areaRoleOfKeys(keys) {
-  const present = keys instanceof Set ? keys : new Set(keys || [])
-  if (present.has('frontend')) return 'dev-frontend'
-  if (present.has('areaFullstack')) return present.has('phaseFrontend') ? 'dev-frontend' : 'dev-backend'
-  if (present.has('areaFrontend')) return 'dev-frontend'
-  if (present.has('areaBackend')) return 'dev-backend'
+export function areaRoleOfNames(names) {
+  const present = names instanceof Set ? names : new Set(names || [])
+  if (present.has(PIPELINE_TAGS.frontend)) return 'dev-frontend'
+  if (present.has(PIPELINE_TAGS.areaFullstack)) {
+    return present.has(PIPELINE_TAGS.phaseFrontend) ? 'dev-frontend' : 'dev-backend'
+  }
+  if (present.has(PIPELINE_TAGS.areaFrontend)) return 'dev-frontend'
+  if (present.has(PIPELINE_TAGS.areaBackend)) return 'dev-backend'
   return 'dev-fullstack'
 }
 
 /**
- * То же по именам меток GitHub: `names` — метки тикета, `labels` — имена ключей проекта.
- * Ступень продолжения держит резолвер `by-area`, и диспетчер спрашивает его этой функцией.
- *
- * @param {string[]|Set<string>} names
- * @param {Record<string, string>} labels
- */
-export function areaRoleOfLabels(names, labels) {
-  const standing = names instanceof Set ? names : new Set(names || [])
-  const keys = PROCESS_LABEL_KEYS.filter((key) => {
-    const name = labels ? labels[key] : null
-    return Boolean(name) && standing.has(name)
-  })
-  return areaRoleOfKeys(keys)
-}
-
-/**
  * Ступень входа: тикет ждёт сессии, но работа по нему ещё не начата.
- *
- * Это признак «ступень поднимает сессию по свежему тикету», и по нему диспетчер
- * гасит ступень закрытым окном смены (`dispatch()` в `dev-department.mjs`). Ступень
- * макета — тоже вход: дизайнер берёт `needs-mockup`-тикет без `ready-for-dev`, то
- * есть свежий тикет, и вне окна его брать не должен так же, как выдачу разработчику.
- * Очередь разработки — отдельное понятие (`queueOfPlan`), и признак `dev` живёт там.
  */
 export function isEntryStep(step) {
   return step.kind === 'session' && !isActiveStep(step)
@@ -817,28 +768,17 @@ export function isEntryStep(step) {
 /**
  * План по ступеням: для каждого тикета — первая подходящая ступень по приоритету.
  *
- * `items` — `[{item, labels, dropped}]`: `item` возвращается как есть (вызывающему нужен
- * его номер), `labels` — ключи стоящих меток, `dropped` — тикет снят с конвейера и в план
- * не попадает. Возвращает массив `{step, item}` по возрастанию приоритета ступени; внутри
- * одной ступени порядок — порядок `items`, потому что `Array.prototype.sort` устойчив.
- *
- * `options.kinds` — ограничить набор видов (например, вне окна смены исполняется только
- * маршрутная ступень: сессию поднимать некуда).
- *
- * Страж, который решается по одним меткам, `planOfProcess` исполняет сам (`guardBlocks`):
- * ступень макета не попадает в план по начатому тикету. Это же делает и карточка статуса —
- * она считает план тем же вызовом, а не вторым правилом.
+ * `items` — `[{item, labels, dropped}]`: `labels` — имена стоящих меток. `dropped` —
+ * тикет снят с конвейера и в план не попадает. Возвращает массив `{step, item}` по
+ * возрастанию приоритета ступени; внутри одной ступени порядок — порядок `items`.
  *
  * @param {object} document
  * @param {Array<{item: any, labels: string[]|Set<string>, dropped?: boolean}>} items
- * @param {{kinds?: string[]}} [options]
+ * @param {{kinds?: string[], skip?: (step: object, item: any) => boolean}} [options]
  * @returns {Array<{step: object, item: any}>}
  */
 export function planOfProcess(document, items, options = {}) {
   const kinds = options.kinds ? new Set(options.kinds) : null
-  // `skip` — отказ вызывающего: ступень не берётся для этого тикета. Так диспетчер
-  // пропускает маршрутную ступень, когда маршрут по постановке не выводится: иначе
-  // она стояла бы первой и держала тикет впереди выдачи.
   const skip = typeof options.skip === 'function' ? options.skip : null
   const steps = sortedSteps(document).filter(
     (row) => row.enabled !== false && (!kinds || kinds.has(row.kind)),
@@ -858,10 +798,7 @@ export function planOfProcess(document, items, options = {}) {
   return plan.sort((left, right) => left.step.priority - right.step.priority)
 }
 
-/**
- * Единственное решение: ступень с наименьшим приоритетом и первый подходящий тикет.
- * `null` — делать нечего.
- */
+/** Единственное решение: ступень с наименьшим приоритетом и первый подходящий тикет. */
 export function nextOfPlan(plan) {
   return plan.length > 0 ? plan[0] : null
 }
@@ -872,19 +809,14 @@ export function activeOfPlan(plan) {
 }
 
 /** Входные метки очереди разработки: ступень с ними отвечает на `ready-for-dev`. */
-const QUEUE_LABEL_KEYS = ['dev', 'frontend']
+const QUEUE_TAGS = [PIPELINE_TAGS.dev, PIPELINE_TAGS.frontend]
 
 /**
  * Тикеты, ждущие сессии, но ещё не взятые: очередь разработки для карточки статуса.
- *
- * Очередь — это вход в разработку по `ready-for-dev`, а не всякая ступень входа:
- * ступень макета берёт тикет без этой метки, и в очереди разработки ей делать нечего.
- * Признак `dev` живёт здесь, а не в `isEntryStep()`: иначе окно смены пропускало бы
- * макет мимо расписания.
  */
 export function queueOfPlan(plan) {
   return plan.filter(
-    (entry) => isEntryStep(entry.step) && entry.step.when.some((key) => QUEUE_LABEL_KEYS.includes(key)),
+    (entry) => isEntryStep(entry.step) && entry.step.when.some((name) => QUEUE_TAGS.includes(name)),
   )
 }
 

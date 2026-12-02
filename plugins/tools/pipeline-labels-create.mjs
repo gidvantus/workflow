@@ -7,7 +7,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import https from 'node:https'
-import { statePathsModule, registryModule } from './plugin-paths.mjs'
+import { pathToFileURL } from 'node:url'
+import { statePathsModule, registryModule, pluginFile } from './plugin-paths.mjs'
 
 const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
 const token = fs.readFileSync(path.join(home, 'mcp', 'github-mcp-server', 'token'), 'utf8').trim()
@@ -16,6 +17,7 @@ const token = fs.readFileSync(path.join(home, 'mcp', 'github-mcp-server', 'token
 // документа знает `registry.mjs`: repo живёт у отдела разработки проекта.
 const state = await statePathsModule({ dshHome: home })
 const registry = await registryModule({ dshHome: home })
+const process = await import(pathToFileURL(pluginFile('process', { dshHome: home })).href)
 const document = registry.readRegistryFile(state.readStateFile(state.STATE_FILES.projects)).document
 
 function call(method, url, payload) {
@@ -43,10 +45,10 @@ function call(method, url, payload) {
   })
 }
 
-// Все метки, которые нужны конвейеру и могли не существовать в репозитории.
-// Набор совпадает с PIPELINE_LABELS диспетчера: маршрут area:*, ступень макета,
-// ступень фронтенда, ход тикета и терминальный merged.
-const LABELS = [
+// Известные метки конвейера: цвет и описание. Набор имён берётся из процесса отдела,
+// а не отсюда: этот список только украшает знакомые имена, а незнакомое имя получает
+// нейтральный цвет и описание.
+const KNOWN_LABELS = [
   { name: 'ready-for-dev', color: '0E8A16', description: 'Человек взял тикет в работу' },
   { name: 'needs-mockup', color: 'D93F0B', description: 'Постановка требует макета: дизайнер рисует его до разработки' },
   { name: 'mockups-ready', color: 'C2E0C6', description: 'Макет постановки готов: можно брать задачу в работу' },
@@ -67,12 +69,24 @@ const LABELS = [
 // из репозитория, иначе копятся и путают разбор очереди.
 const OBSOLETE = ['ready-for-design']
 
+/** Метка в GitHub: знакомому имени — свой цвет и описание, незнакомому — нейтральные. */
+function labelOf(name) {
+  const known = KNOWN_LABELS.find((label) => label.name === name)
+  return known || { name, color: 'CCCCCC', description: 'Метка процесса отдела' }
+}
+
+/** Имена меток проекта: сохранённый процесс отдела, иначе умолчания. */
+function labelsOfProject(project) {
+  const department = registry.developmentOf(project).department || {}
+  return process.processOf(department.process).document.tags.map(labelOf)
+}
+
 for (const project of document.projects) {
   const id = project.id
   const repo = String((registry.developmentOf(project).department || {}).repo || '')
   if (!repo) continue
 
-  for (const label of LABELS) {
+  for (const label of labelsOfProject(project)) {
     const res = await call('POST', '/repos/' + repo + '/labels', label)
     if (res.status === 201) console.log(id + ' (' + repo + '): ' + label.name + ' создана')
     else if (res.status === 422) console.log(id + ' (' + repo + '): ' + label.name + ' уже есть')
