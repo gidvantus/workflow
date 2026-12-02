@@ -560,8 +560,15 @@ export async function tick(options = {}) {
 
     // Ход, начатый до конца собираемых суток и ещё не закрытый, может дописать
     // токены вчерашнего дня. Ждём его: закрытый день токены уже не догонит.
+    // `idle` не всегда сдвигается после завершения хода (у успешной сессии
+    // бывает `busy > idle`), поэтому завершённый `outcome` важнее. Заодно не
+    // ждём вечно сессию, которая молчит уже полчаса: это зависший ход, а не работа.
     const time = session.time || {}
-    const busy = typeof time.busy === 'number' && typeof time.idle === 'number' && time.busy > time.idle
+    const idle = typeof time.idle === 'number' ? time.idle : null
+    const quiet = typeof time.updated === 'number' ? now.getTime() - time.updated : 0
+    const busy = typeof time.busy === 'number' && idle !== null && time.busy > idle
+      && !session.outcome
+      && quiet <= 30 * 60 * 1000
     if (busy && time.busy < latestEnd) {
       unfinished = session.id
       break
