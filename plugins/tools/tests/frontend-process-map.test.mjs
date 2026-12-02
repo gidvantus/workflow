@@ -191,22 +191,11 @@ function stepCalls(source) {
 
 function readDefaults() {
   const stepsBlock = python.slice(python.indexOf('DEFAULT_STEPS'), python.indexOf('def default_process'))
-  const keysBlock = python.slice(python.indexOf('LABEL_KEYS:'), python.indexOf('DEFAULT_LABELS'))
-  const labelsBlock = python.slice(python.indexOf('DEFAULT_LABELS'), python.indexOf('DEFAULT_LABEL_TITLES'))
-  const titlesBlock = python.slice(python.indexOf('DEFAULT_LABEL_TITLES'), python.indexOf('GUARDS:'))
+  const tagsBlock = python.slice(python.indexOf('DEFAULT_TAGS:'), python.indexOf('# Вид ступени'))
   const guardsBlock = python.slice(python.indexOf('GUARDS:'), python.indexOf('GUARD_IDS'))
   const version = Number(/PROCESS_VERSION\s*=\s*(\d+)/.exec(python)[1])
 
-  const keys = [...keysBlock.matchAll(/"([A-Za-z]+)"/g)].map((match) => match[1])
-  const labels = {}
-  for (const match of labelsBlock.matchAll(/"([A-Za-z]+)":\s*"([^"]+)"/g)) {
-    labels[match[1]] = match[2]
-  }
-  const titles = {}
-  for (const match of titlesBlock.matchAll(/"([A-Za-z]+)":\s*"([^"]+)"/g)) {
-    titles[match[1]] = match[2]
-  }
-  const tags = keys.map((key) => ({ key, name: labels[key], title: titles[key] }))
+  const tags = [...tagsBlock.matchAll(/"([^"]+)"/g)].map((match) => match[1])
 
   const guards = [...guardsBlock.matchAll(/\(\s*"([A-Za-z-]+)",\s*"([^"]+)"\s*\)/g)].map((match) => ({
     id: match[1],
@@ -246,13 +235,29 @@ function readDefaults() {
 
 const { document: defaults, guards: defaultGuards } = readDefaults()
 
-/** Имя тега на GitHub по ключу — то, что рисует карта. */
-const tagName = (key) => defaults.tags.find((tag) => tag.key === key)?.name ?? ''
+const N = {
+  mockup: 'needs-mockup',
+  mockupsReady: 'mockups-ready',
+  progress: 'in-progress',
+  dev: 'ready-for-dev',
+  frontend: 'ready-for-frontend',
+  phaseFrontend: 'phase:frontend',
+  review: 'for-code-review',
+  test: 'ready-for-test',
+  ok: 'tested',
+  failed: 'test-failed',
+  merged: 'merged',
+  areaBackend: 'area:backend',
+  areaFrontend: 'area:frontend',
+  areaFullstack: 'area:fullstack',
+}
+
+const tagName = (name) => name
 
 // Шапка разбора: если разбор исходника сломался, дальше проверять нечего.
-check('документ умолчаний: версия формата', defaults.version, 3)
+check('документ умолчаний: версия формата', defaults.version, 4)
 check('документ умолчаний: ступеней', defaults.steps.length, 13)
-check('документ умолчаний: ключей тегов', defaults.tags.length, 14)
+check('документ умолчаний: имён тегов', defaults.tags.length, 14)
 check('документ умолчаний: стражей', defaultGuards.length, 7)
 check(
   'документ умолчаний: порядок ступеней по priority',
@@ -292,10 +297,10 @@ check('умолчания: проводов между ступенями', grap
 
 check(
   'умолчания: вне схемы',
-  graph.unused.map((item) => [item.key, item.reason]),
+  graph.unused.map((item) => [item.name, item.reason]),
   [
-    ['mockupsReady', 'unless'],
-    ['merged', 'unused'],
+    [N.mockupsReady, 'unless'],
+    [N.merged, 'unused'],
   ],
 )
 check(
@@ -343,30 +348,30 @@ check('умолчания: у «Тестирования» стража нет',
 const mockupNode = graph.steps[0]
 check(
   'умолчания: «вход» первой ступени',
-  mockupNode.whenLabels.map((item) => [item.key, item.name, item.fromStep]),
-  [['mockup', tagName('mockup'), false]],
+  mockupNode.whenLabels.map((item) => [item.name, item.fromStep]),
+  [[N.mockup, false]],
 )
 check(
   'умолчания: «выход» первой ступени',
-  mockupNode.putLabels.map((item) => [item.key, item.name, item.fromStep]),
-  [['progress', tagName('progress'), true]],
+  mockupNode.putLabels.map((item) => [item.name, item.fromStep]),
+  [[N.progress, true]],
 )
 check(
   'умолчания: «снимает» ступени передачи фронтенду',
-  graph.steps.find((node) => node.step.id === 'handoff-frontend').dropLabels.map((item) => item.key),
-  ['test'],
+  graph.steps.find((node) => node.step.id === 'handoff-frontend').dropLabels.map((item) => item.name),
+  [N.test],
 )
 check(
   'умолчания: «кроме» маршрута',
-  graph.steps[1].unlessLabels.map((item) => item.key),
-  ['progress', 'review', 'test', 'ok', 'failed', 'areaBackend', 'areaFrontend', 'areaFullstack'],
+  graph.steps[1].unlessLabels.map((item) => item.name),
+  [N.progress, N.review, N.test, N.ok, N.failed, N.areaBackend, N.areaFrontend, N.areaFullstack],
 )
 check(
   'умолчания: метку, которую ставит другая ступень, видно по заливке точки',
   graph.steps
     .find((node) => node.step.id === 'dev-fullstack-frontend')
-    .whenLabels.map((item) => [item.key, item.fromStep]),
-  [['frontend', true]],
+    .whenLabels.map((item) => [item.name, item.fromStep]),
+  [[N.frontend, true]],
 )
 check(
   'умолчания: у авто роли в документе нет',
@@ -396,7 +401,7 @@ for (const source of enabledSteps) {
 
 check(
   'умолчания: набор проводов совпадает с парами ставит ∩ когда',
-  graph.wires.map((wire) => `${wire.from}->${wire.to}:${wire.key}`).sort(),
+  graph.wires.map((wire) => `${wire.from}->${wire.to}:${wire.tag}`).sort(),
   expectedWires.sort(),
 )
 check(
@@ -411,7 +416,7 @@ check(
 )
 check(
   'умолчания: подпись провода — имя метки из документа',
-  graph.wires.every((wire) => wire.labelName === tagName(wire.key)),
+  graph.wires.every((wire) => defaults.tags.includes(wire.tag)),
   true,
 )
 check(
@@ -422,7 +427,7 @@ check(
     return [
       phrase.includes(wire.fromTitle),
       phrase.includes(wire.toTitle),
-      phrase.includes(wire.labelName),
+      phrase.includes(wire.tag),
     ]
   })(),
   [true, true, true],
@@ -459,12 +464,12 @@ check('без «Слияния»: узла нет', withoutMerge.steps.some((nod
 // `ok` включает только «Слияние»; снятая ступень уносит свою метку с полотна, и метка не
 // пропадает молча — она уходит в «Вне схемы» с причиной (кадр 5 макета рисует ровно это).
 check(
-  'без «Слияния»: `ok` во «Вне схемы»',
-  withoutMerge.unused.map((item) => [item.key, item.reason]),
+  'без «Слияния»: `tested` во «Вне схемы»',
+  withoutMerge.unused.map((item) => [item.name, item.reason]),
   [
-    ['mockupsReady', 'unless'],
-    ['ok', 'unless'],
-    ['merged', 'unused'],
+    [N.mockupsReady, 'unless'],
+    [N.ok, 'unless'],
+    [N.merged, 'unused'],
   ],
 )
 
@@ -484,7 +489,7 @@ check('все ступени выключены: ступеней', nothingEnabl
 check('все ступени выключены: проводов', nothingEnabled.wires.length, 0)
 check('все ступени выключены: все метки вне схемы', nothingEnabled.unused.length, 14)
 
-const noSteps = buildProcessGraph({ version: 3, tags: defaults.tags, steps: [] }, defaultGuards)
+const noSteps = buildProcessGraph({ version: 4, tags: defaults.tags, steps: [] }, defaultGuards)
 check('пустой документ: ступеней', noSteps.steps.length, 0)
 check('пустой документ: проводов', noSteps.wires.length, 0)
 
@@ -654,23 +659,23 @@ const backwardBase = {
   enabled: true,
 }
 const backwardDocument = {
-  version: 3,
+  version: 4,
   tags: defaults.tags,
   steps: [
-    { ...backwardBase, id: 'early', title: 'Ранняя', when: ['progress'], priority: 10 },
+    { ...backwardBase, id: 'early', title: 'Ранняя', when: [N.progress], priority: 10 },
     { ...backwardBase, id: 'fill-a', title: 'Наполнение А', priority: 20 },
     { ...backwardBase, id: 'fill-b', title: 'Наполнение Б', priority: 30 },
     { ...backwardBase, id: 'fill-c', title: 'Наполнение В', priority: 40 },
     { ...backwardBase, id: 'fill-d', title: 'Наполнение Г', priority: 50 },
-    { ...backwardBase, id: 'late', title: 'Поздняя', put: ['progress'], priority: 60 },
+    { ...backwardBase, id: 'late', title: 'Поздняя', put: [N.progress], priority: 60 },
   ],
 }
 const backwardGraph = buildProcessGraph(backwardDocument, defaultGuards)
 check('провод назад: проводов', backwardGraph.wires.length, 1)
 check(
   'провод назад: пара «ставит ∩ когда»',
-  backwardGraph.wires.map((wire) => [wire.from, wire.to, wire.key]),
-  [['late', 'early', 'progress']],
+  backwardGraph.wires.map((wire) => [wire.from, wire.to, wire.tag]),
+  [['late', 'early', N.progress]],
 )
 check(
   'провод назад: ступени считают его на карте',
@@ -732,12 +737,12 @@ check('подписи причин: две разные строки', new Set(O
 assert('правило провода описано словами', typeof WIRE_RULE === 'string' && WIRE_RULE.length > 20, WIRE_RULE)
 
 // ---------------------------------------------------------------------------
-// 7. Документ процесса версии 3: сервер отдаёт готовую форму, фронт её не переписывает,
-//    колонка агента стоит на восьмом месте, а ширин таблицы остаётся ровно один набор.
+// 7. Документ процесса версии 4: фронт читает имена тегов строками, ключей и подписей
+//    у тега нет, а редактор рисует список строк по макету `mockups/106`.
 
 const originalFetch = globalThis.fetch
 try {
-  const savedV3 = {
+  const savedV4 = {
     ...defaults,
     steps: defaults.steps.map((step, index) =>
       index === 3 ? { ...step, agent: 'opencode' } : step,
@@ -745,20 +750,25 @@ try {
   }
   globalThis.fetch = async () =>
     new Response(
-      JSON.stringify({ document: savedV3, defaults, roles: [], guards: defaultGuards }),
+      JSON.stringify({ document: savedV4, defaults, roles: [], guards: defaultGuards }),
       { status: 200, headers: { 'Content-Type': 'application/json' } },
     )
   const loaded = await processApi.getProcess(79)
-  check('v3: версия документа', loaded.document?.version, 3)
+  check('v4: версия документа', loaded.document?.version, 4)
   check(
-    'v3: агент ступени на месте',
+    'v4: справочник — имена строками',
+    loaded.document?.tags.every((name) => typeof name === 'string'),
+    true,
+  )
+  check(
+    'v4: агент ступени на месте',
     loaded.document?.steps.find((step) => step.id === 'review')?.agent,
     'opencode',
   )
   check(
-    'v3: у тегов поля agent нет',
-    loaded.document?.tags.every((tag) => !('agent' in tag)),
-    true,
+    'v4: ступень хранит имена напрямую',
+    loaded.document?.steps.find((step) => step.id === 'dev-backend')?.when,
+    [N.dev, N.areaBackend],
   )
 
   let savedBody = null
@@ -770,29 +780,123 @@ try {
     })
   }
   await processApi.saveProcess(79, loaded.document)
-  check('сохранение отправляет версию 3', savedBody.version, 3)
+  check('сохранение отправляет версию 4', savedBody.version, 4)
   check(
-    'сохранение не возвращает агента на тег',
-    savedBody.tags.every((tag) => !('agent' in tag)),
+    'сохранение отправляет справочник именами',
+    savedBody.tags.every((name) => typeof name === 'string'),
     true,
   )
 } finally {
   globalThis.fetch = originalFetch
 }
 
-const processComponent = readFileSync(path.join(frontend, 'src', 'components', 'DepartmentProcess.tsx'), 'utf8')
-const processHeaders = [...processComponent.matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((match) => match[1])
-check('таблица процесса: одиннадцать колонок в порядке макета', processHeaders, [
-  'Порядок', 'Ступень', 'Вид', 'Входящие метки', 'Кроме', 'Ставит', 'Снимает',
-  'Агент', 'Страж', 'Роль', 'Включена',
-])
-assert('таблица процесса: агент стоит перед стражем', processComponent.indexOf('<td className="proc-col proc-col--agent"') < processComponent.indexOf('<td className="proc-col proc-col--guard"'))
-assert('таблица процесса: прежняя подпись пустой ячейки', processComponent.includes('— нет меток') && !processComponent.includes('— нет тегов'))
+const processSource = readFileSync(processFile, 'utf8')
+assert(
+  'api/process.ts: старых типов тега нет',
+  !processSource.includes('ProcessLabelKey') &&
+    !processSource.includes('PROCESS_LABEL_KEYS') &&
+    !processSource.includes('ProcessTag') &&
+    !processSource.includes('tagNameOf') &&
+    !processSource.includes('tagTitleOf'),
+)
+
+const processComponent = readFileSync(
+  path.join(frontend, 'src', 'components', 'DepartmentProcess.tsx'),
+  'utf8',
+)
+
+assert(
+  'редактор: ступени — список строк, а не таблица',
+  processComponent.includes('className="proc-steps"') && !processComponent.includes('className="proc-table"'),
+)
+
+// Подписи полей — дословно из комментария `7347020809`; «взятие» сохранено намеренно.
+const ruleTitles = [
+  'Задача будет взята если',
+  'Задача не будет взята если',
+  'Ставит при взятие в работу',
+  'Снимает при взятие в работу',
+]
+check(
+  'редактор: подписи полей правила дословно',
+  ruleTitles.map((title) => processComponent.includes(title)),
+  ruleTitles.map(() => true),
+)
+
+assert(
+  'редактор: мультиселект с поиском и галочками',
+  processComponent.includes('pick__search') &&
+    processComponent.includes('pick__list') &&
+    processComponent.includes('pick__opt'),
+)
+assert(
+  'редактор: галочка имени несёт process-step-{field}-{tag}',
+  processComponent.includes('data-testid={`process-step-${field}-${name}`}'),
+)
+assert(
+  'редактор: выбор тегов ступени — из document.tags',
+  processComponent.includes('tags={document.tags}'),
+)
+
+const componentTestIds = [
+  'process-tags',
+  'process-tag-row',
+  'process-tag-name',
+  'process-tag-input',
+  'process-tag-add',
+  'process-tag-remove',
+  'process-step-row',
+  'process-step-enabled',
+  'process-step-priority',
+  'process-step-agent',
+  'process-step-title',
+  'process-step-kind',
+  'process-step-guard',
+  'process-step-role',
+  'process-error',
+  'process-saved',
+  'process-save',
+  'process-reset',
+]
+const missingTestIds = componentTestIds.filter((testId) => !processComponent.includes(testId))
+check('редактор: data-testid контракта на месте', missingTestIds, [])
+assert(
+  'редактор: кнопки четырёх полей правила несут process-step-{field}',
+  processComponent.includes('data-testid={`process-step-${field}`}'),
+)
+
+assert(
+  'редактор: имя тега не правится как поле ввода',
+  !processComponent.includes('readOnly') && !processComponent.includes('Тег</label>'),
+)
+assert(
+  'редактор: занятый тег удалить нельзя — отказ с именами ступеней',
+  processComponent.includes('стоит в ступенях') &&
+    processComponent.includes('Уберите его из этих ступеней, чтобы удалить.'),
+)
+assert(
+  'редактор: дубль имени — серверный текст отказа',
+  processComponent.includes('Имена тегов повторяются: «${name}»'),
+)
+assert(
+  'редактор: состояния «Не сохранено» и «Сохраняю…»',
+  processComponent.includes('Не сохранено') && processComponent.includes('Сохраняю…'),
+)
+
 const processCss = readFileSync(path.join(frontend, 'src', 'index.css'), 'utf8')
-const processWidths = [...processCss.matchAll(/\.proc-table th:nth-child\((\d+)\)\s*\{\s*width:\s*(\d+)%;/g)]
-check('таблица процесса: один набор ширин', processWidths.map((match) => Number(match[1])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
-check('таблица процесса: ширины одиннадцати колонок', processWidths.map((match) => Number(match[2])), [6, 13, 8, 9, 9, 9, 9, 11, 10, 8, 8])
-assert('справочник тегов: мёртвого класса нет', !processCss.includes('.proc-tags__dispatcher'))
+assert(
+  'index.css: старых классов таблицы и подписей тега нет',
+  !processCss.includes('.proc-table') &&
+    !processCss.includes('.proc-labels__') &&
+    !processCss.includes('.proc-picker__grid'),
+)
+const layoutClasses = ['.proc-steps', '.proc-step {', '.proc-rules', '.rule {', '.pick {', '.tag-edit', '.proc-tags__list']
+check(
+  'index.css: новые классы раскладки есть',
+  layoutClasses.filter((selector) => !processCss.includes(selector)),
+  [],
+)
+assert('index.css: ширин одиннадцати колонок больше нет', !processCss.includes('nth-child(11)'))
 
 console.log(failures === 0 ? '\nВСЕ ПРОВЕРКИ ПРОШЛИ' : '\nПРОВАЛОВ: ' + failures)
 process.exit(failures === 0 ? 0 : 1)

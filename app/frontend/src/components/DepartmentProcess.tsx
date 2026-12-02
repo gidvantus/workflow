@@ -1,19 +1,23 @@
 /**
- * Вкладка «Процесс»: справочник тегов отдела и таблица переходов конвейера.
+ * Вкладка «Процесс»: справочник имён тегов отдела и список ступеней конвейера.
  *
- * Экран — редактор одного документа: 14 тегов проекта и строки ступеней. Теги и ступени
- * сохраняются **вместе**: таблица ссылается на ключи тегов, поэтому половина документа —
+ * Экран — редактор одного документа: имена тегов проекта и строки ступеней. Теги и ступени
+ * сохраняются **вместе**: ступень ссылается на имена тегов, поэтому половина документа —
  * документ, который никто не проверял. Отсюда одна пара `GET`/`PUT` и одна кнопка
  * «Сохранить» на весь экран.
  *
- * **Тег, а не имя метки.** У каждого из 14 ключей — имя на GitHub и подпись для глаза.
- * Агент выбирается в строке ступени: ступень с кодом включённого гостя (не `dsh`) берёт он,
- * иначе — диспетчер. Подписи тегов приходят с сервера — своей таблицы подписей у фронта нет.
+ * **Тег — имя метки GitHub.** Ступень хранит имена напрямую (`when`, `unless`, `put`,
+ * `drop`), справочник `document.tags` задаёт, какие имена можно выбрать. Подписей и ключей
+ * у тега нет: сервер отдаёт версию 4, а старые документы приводит к ней на чтении.
+ *
+ * **Раскладка — из макета `mockups/106`.** Одна строка на ступень: включена, порядок, агент,
+ * название с `id` и видом, страж и роль, под ними четыре поля правила в две колонки. Поля
+ * правила — мультиселект: чипсы выбранных имён и «+», панель с поиском и галочками.
  *
  * **Своих значений экран не придумывает.** Список стражей и ролей приходит с сервера тем
  * же ответом, что и документ; агенты — отдельной ручкой `GET /api/agents`. Тексты отказов
  * `422` показываются дословно, без переписывания. Порядок ступеней — колонка `priority`:
- * экран сортирует строки по ней, чтобы таблица совпадала с порядком исполнения.
+ * экран сортирует строки по ней, чтобы список совпадал с порядком исполнения.
  *
  * **Сброс к умолчанию не ходит на сервер.** Документ по умолчанию приезжает в `defaults`
  * первого `GET`, кнопка заполняет им форму и оставляет документ «не сохранённым»: пока
@@ -21,21 +25,18 @@
  * именно сохранённое. Так «Сбросить» — это правка формы, а не тихая запись в реестр.
  */
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { listAgents, type Agent } from '../api/agents';
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
 import {
-  PROCESS_LABEL_KEYS,
   getProcess,
   saveProcess,
   type ProcessDocument,
   type ProcessGuard,
-  type ProcessLabelKey,
   type ProcessStep,
   type ProcessStepKind,
   type ProcessStepRole,
-  type ProcessTag,
 } from '../api/process';
 import { KIND_TITLES, RESOLVER_TITLES } from '../api/processGraph';
 
@@ -51,33 +52,30 @@ type ProcessState =
     }
   | { status: 'error'; text: string };
 
-/** Четыре ячейки строки, которые правятся списком галочек. */
+/** Четыре поля правила ступени, которые правятся мультиселектом. */
 type PickerField = 'when' | 'unless' | 'put' | 'drop';
 
-const CELL_TITLES: Record<PickerField, string> = {
-  when: 'Входящие метки',
-  unless: 'Кроме',
-  put: 'Ставит',
-  drop: 'Снимает',
+/** Подписи полей — дословно из комментария `7347020809`; «взятие» сохранено намеренно. */
+const RULE_TITLES: Record<PickerField, string> = {
+  when: 'Задача будет взята если',
+  unless: 'Задача не будет взята если',
+  put: 'Ставит при взятие в работу',
+  drop: 'Снимает при взятие в работу',
 };
 
-const PICKER_TITLES: Record<PickerField, string> = {
-  when: 'Входящие метки — тикет должен нести все',
-  unless: 'Кроме — ни одной из этих',
-  put: 'Ставит — эти метки появятся у тикета',
-  drop: 'Снимает — эти метки уйдут у тикета',
+/** Подсказка панели: что означает набор имён в этом поле. */
+const RULE_HINTS: Record<PickerField, string> = {
+  when: 'Ступень возьмёт тикет со всеми выбранными тегами.',
+  unless: 'Ступень не возьмёт тикет, если стоит хотя бы один из этих тегов.',
+  put: 'Эти метки появятся у тикета, когда ступень его взяла.',
+  drop: 'Эти метки уйдут у тикета, когда ступень его взяла.',
 };
 
-/** Подписи полей ступени в блоке на узком экране (≤900): шапки таблицы там нет. */
-const CELL_LABELS: Record<PickerField, string> = {
-  when: 'Входящие',
-  unless: 'Кроме',
-  put: 'Ставит',
-  drop: 'Снимает',
-};
+/** Сколько чипсов видно в свёрнутом поле; остальные прячутся в «+N». */
+const MAX_CHIPS = 2;
 
 /**
- * Сохранённость формы: что показать в строке состояния над таблицей.
+ * Сохранённость формы: что показать в строке состояния над списком.
  *
  * `saved` с `revision: null` — отдельное состояние, а не «не сохранено»: `GET` ревизию не
  * отдаёт по контракту, поэтому после перезагрузки страницы про сохранённый документ
@@ -102,16 +100,24 @@ function savedText(saved: SavedState): string {
   }
 }
 
-function pickerHint(field: PickerField, count: number): string {
-  if (count === 0) {
-    return field === 'when'
-      ? 'Пусто — ступень не возьмёт ни одного тикета.'
-      : 'Пусто — ступень ничего не меняет.';
+/** Имена, которые стоят хотя бы у одной ступени: такое имя удалить нельзя. */
+function usedTags(document: ProcessDocument): Map<string, string[]> {
+  const used = new Map<string, string[]>();
+  for (const step of document.steps) {
+    for (const field of ['when', 'unless', 'put', 'drop'] as PickerField[]) {
+      for (const name of step[field]) {
+        if (!used.has(name)) {
+          used.set(name, []);
+        }
+        const titles = used.get(name) ?? [];
+        if (!titles.includes(step.title)) {
+          titles.push(step.title);
+          used.set(name, titles);
+        }
+      }
+    }
   }
-  if (field === 'when') {
-    return `Выбрано ${count}: ступень возьмёт тикет со всеми этими тегами.`;
-  }
-  return `Выбрано ${count}.`;
+  return used;
 }
 
 function sortSteps(document: ProcessDocument): ProcessDocument {
@@ -125,125 +131,117 @@ function withStep(document: ProcessDocument, index: number, patch: Partial<Proce
   };
 }
 
-function withTag(document: ProcessDocument, key: ProcessLabelKey, patch: Partial<ProcessTag>): ProcessDocument {
-  return {
-    ...document,
-    tags: document.tags.map((tag) => (tag.key === key ? { ...tag, ...patch } : tag)),
-  };
+/** Метки в наборе: включение добавляет имя, выключение убирает. */
+function toggleTag(names: string[], name: string, on: boolean): string[] {
+  return on ? [...names, name] : names.filter((current) => current !== name);
 }
 
-/** Метки в наборе: порядок канонический, чтобы ячейка не переставляла ключи местами. */
-function toggleKey(keys: ProcessLabelKey[], key: ProcessLabelKey, on: boolean): ProcessLabelKey[] {
-  const next = on ? [...keys, key] : keys.filter((current) => current !== key);
-  return PROCESS_LABEL_KEYS.filter((current) => next.includes(current));
-}
-
-/** Подпись тега: то, что видно в ячейке и в списке галочек. */
-function tagText(tag: ProcessTag | undefined, key: string): string {
-  return tag !== undefined && tag.title !== '' ? tag.title : key;
-}
-
-/** Список галочек под строкой: подписи — подпись тега. */
-function LabelPicker({
-  id,
-  testId,
-  field,
-  value,
-  tags,
-  onChange,
-  onClose,
-}: {
-  id: string;
-  testId: string;
-  field: PickerField;
-  value: ProcessLabelKey[];
-  tags: Map<ProcessLabelKey, ProcessTag>;
-  onChange: (keys: ProcessLabelKey[]) => void;
-  onClose: () => void;
-}): JSX.Element {
-  return (
-    <div className="proc-picker" id={id} role="group" aria-label={PICKER_TITLES[field]}>
-      <p className="proc-picker__title">{PICKER_TITLES[field]}</p>
-      <div className="proc-picker__grid">
-        {PROCESS_LABEL_KEYS.map((key) => (
-          <label className="checkbox" key={key}>
-            <input
-              type="checkbox"
-              data-testid={`${testId}-${key}`}
-              checked={value.includes(key)}
-              onChange={(event) => onChange(toggleKey(value, key, event.target.checked))}
-            />
-            <span>{tagText(tags.get(key), key)}</span>
-          </label>
-        ))}
-      </div>
-      <div className="proc-picker__foot">
-        <p className="proc-picker__hint">{pickerHint(field, value.length)}</p>
-        <button className="btn" type="button" onClick={onClose}>
-          Готово
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/** Ячейка с тегами: в покое это подписи, нажатие раскрывает список галочек. */
-function LabelCell({
-  testId,
+/** Мультиселект одного поля правила: чипсы в покое, панель с поиском и галочками. */
+function RulePicker({
   field,
   step,
   value,
   tags,
   open,
+  query,
   panelId,
   onToggle,
+  onQuery,
+  onChange,
+  onClose,
 }: {
-  testId: string;
   field: PickerField;
   step: ProcessStep;
-  value: ProcessLabelKey[];
-  tags: Map<ProcessLabelKey, ProcessTag>;
+  value: string[];
+  tags: string[];
   open: boolean;
+  query: string;
   panelId: string;
   onToggle: () => void;
+  onQuery: (value: string) => void;
+  onChange: (names: string[]) => void;
+  onClose: () => void;
 }): JSX.Element {
-  const shown = value.map((key) => tagText(tags.get(key), key));
+  const shown = value.slice(0, MAX_CHIPS);
+  const rest = value.length - shown.length;
+  const needle = query.trim().toLowerCase();
+  const filtered = needle === '' ? tags : tags.filter((name) => name.toLowerCase().includes(needle));
+
   return (
-    /* Ячейка — обычный `table-cell`: `display: flex` на самом `td` выбрасывает его из
-       раскладки таблицы, и одиннадцать колонок перестают совпадать с шапкой. Столбик из
-       кнопки собирает `.proc-cell` внутри. */
-    <td className={`proc-cell-cell proc-cell--${field}`} data-label={CELL_LABELS[field]}>
-      <div className="proc-cell">
-        {/* Имя кнопки начинается с видимых подписей: скринридер называет то же, что видно
-            глазами (`label-content-name-mismatch`, WCAG 2.5.3). Пустая ячейка говорит
-            «нет меток» — прочерк сам по себе ничего не называет. */}
-        <button
-          className="proc-cell__pick"
-          type="button"
-          data-testid={testId}
-          aria-expanded={open}
-          aria-controls={panelId}
-          aria-label={`${CELL_TITLES[field]} ступени «${step.title}»: ${
-            shown.length === 0 ? '— нет меток' : shown.join(', ')
-          }`}
-          onClick={onToggle}
-        >
-          {value.length === 0 ? (
-            <span className="proc-cell__none">—</span>
-          ) : (
-            value.map((key, index) => (
-              /* Запятая — текст внутри токена, а не `::after`: имя кнопки выше обязано
-                 содержать видимый текст целиком (WCAG 2.5.3). */
-              <span className="lbl" key={key}>
-                {tagText(tags.get(key), key)}
-                {index < value.length - 1 ? <span className="lbl__sep">, </span> : null}
-              </span>
-            ))
-          )}
-        </button>
-      </div>
-    </td>
+    <div className="rule">
+      <span className="rule__label">{RULE_TITLES[field]}</span>
+      {/* Имя кнопки начинается с видимой подписи: скринридер называет то же, что видно
+          глазами (`label-content-name-mismatch`, WCAG 2.5.3). */}
+      <button
+        className="multi"
+        type="button"
+        data-testid={`process-step-${field}`}
+        aria-expanded={open}
+        aria-controls={panelId}
+        aria-label={`${RULE_TITLES[field]} ступени «${step.title}»: ${
+          value.length === 0 ? '— нет тегов' : value.join(', ')
+        }`}
+        onClick={onToggle}
+      >
+        {value.length === 0 ? (
+          <span className="multi__empty">+ тег</span>
+        ) : (
+          shown.map((name) => (
+            <span className={`tag${field === 'when' ? '' : ` tag--${field}`}`} key={name}>
+              {name}
+            </span>
+          ))
+        )}
+        {rest > 0 && (
+          <span className="tag tag--more" aria-hidden="true">
+            +{rest}
+          </span>
+        )}
+        <span className="multi__plus" aria-hidden="true">
+          +
+        </span>
+      </button>
+      {open && (
+        <div className="pick" id={panelId} role="dialog" aria-label={`Теги поля «${RULE_TITLES[field]}»`}>
+          <input
+            className="field__input pick__search"
+            type="search"
+            placeholder="Поиск тега"
+            aria-label="Поиск тега"
+            value={query}
+            onChange={(event) => onQuery(event.target.value)}
+          />
+          <ul className="pick__list">
+            {filtered.map((name) => (
+              <li key={name}>
+                <label className="pick__opt">
+                  <input
+                    type="checkbox"
+                    data-testid={`process-step-${field}-${name}`}
+                    checked={value.includes(name)}
+                    onChange={(event) => onChange(toggleTag(value, name, event.target.checked))}
+                  />
+                  <span className="pick__name">{name}</span>
+                </label>
+              </li>
+            ))}
+            {filtered.length === 0 && <li className="pick__hint">Ничего не найдено.</li>}
+          </ul>
+          <div className="pick__foot">
+            <p className="pick__hint">{RULE_HINTS[field]}</p>
+            <button className="btn" type="button" onClick={onClose}>
+              Готово
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
+}
+
+/** Монограмма агента: первая буква подписи, у диспетчера — «Д». */
+function agentMark(title: string): string {
+  return title.trim().slice(0, 1).toUpperCase() || 'Д';
 }
 
 export default function DepartmentProcess({
@@ -260,13 +258,15 @@ export default function DepartmentProcess({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openPicker, setOpenPicker] = useState<{ stepId: string; field: PickerField } | null>(null);
+  const [tagQuery, setTagQuery] = useState('');
+  const [newTag, setNewTag] = useState('');
 
   const load = useCallback(async () => {
     setState({ status: 'loading' });
     setError(null);
     try {
       const [body, agents] = await Promise.all([getProcess(departmentId), listAgents()]);
-      // Своего процесса нет — форма заполняется умолчаниями: пустая таблица не даёт
+      // Своего процесса нет — форма заполняется умолчаниями: пустой список не даёт
       // человеку ничего, а умолчания — это то, что отдел исполняет прямо сейчас.
       const shown = body.document ?? body.defaults;
       setDocument(shown);
@@ -324,28 +324,68 @@ export default function DepartmentProcess({
   };
 
   const togglePicker = (stepId: string, field: PickerField) => {
+    setTagQuery('');
     setOpenPicker((current) =>
       current !== null && current.stepId === stepId && current.field === field ? null : { stepId, field },
     );
   };
 
-  const tags = useMemo(
-    () => new Map((document?.tags ?? []).map((tag) => [tag.key, tag])),
-    [document],
-  );
+  const addTag = () => {
+    if (document === null) {
+      return;
+    }
+    const name = newTag.trim();
+    if (name === '') {
+      return;
+    }
+    if (document.tags.includes(name)) {
+      setError(`Имена тегов повторяются: «${name}»`);
+      return;
+    }
+    setError(null);
+    setNewTag('');
+    edit({ ...document, tags: [...document.tags, name] });
+  };
+
+  const removeTag = (name: string) => {
+    if (document === null) {
+      return;
+    }
+    const titles = usedTags(document).get(name);
+    if (titles !== undefined && titles.length > 0) {
+      setError(
+        `Тег «${name}» стоит в ступенях «${titles.join('», «')}». Уберите его из этих ступеней, чтобы удалить.`,
+      );
+      return;
+    }
+    setError(null);
+    edit({ ...document, tags: document.tags.filter((current) => current !== name) });
+  };
 
   if (state.status === 'loading') {
     return (
-      <p className="muted" data-testid="department-process">
-        Загрузка…
-      </p>
+      <section className="card proc" data-testid="department-process" aria-busy="true">
+        <div className="card__head">
+          <div>
+            <h2 className="card__title">Ступени конвейера</h2>
+            <p className="card__meta">Загрузка…</p>
+          </div>
+        </div>
+        <div className="proc-skeleton" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </div>
+      </section>
     );
   }
   if (state.status === 'error') {
     return (
-      <p className="error" data-testid="department-process" role="alert">
-        {state.text}
-      </p>
+      <section className="card proc" data-testid="department-process">
+        <p className="error proc-error" data-testid="process-error" role="alert">
+          {state.text}
+        </p>
+      </section>
     );
   }
   if (document === null) {
@@ -355,6 +395,8 @@ export default function DepartmentProcess({
   const { roles, guards, agents } = state;
   const roleOptions: ProcessStepRole[] = [null, ...roles, 'by-area', 'by-findings'];
   const agentOptions = agents.filter((agent) => agent.code !== 'dsh');
+  const used = usedTags(document);
+  const unusedCount = document.tags.filter((name) => !used.has(name)).length;
 
   return (
     <section className="card proc" data-testid="department-process" aria-label="Процесс отдела">
@@ -362,11 +404,18 @@ export default function DepartmentProcess({
         <div>
           <h2 className="card__title">Ступени конвейера</h2>
           <p className="card__meta">
-            Диспетчер проверяет таблицу раз в 5 минут и берёт первый подходящий тикет.
-            Процесс сохранён в отделе — здесь, а не в коде.
+            Диспетчер проверяет таблицу раз в 5 минут и берёт первую подходящую ступень. Порядок
+            проверки — номер «Порядок», а не порядок строк на экране.
           </p>
         </div>
       </div>
+
+      <p className="proc__legend">
+        <b>Задача будет взята если</b> — стоят все эти теги ·{' '}
+        <b>Задача не будет взята если</b> — стоит хотя бы один из них ·{' '}
+        <b>Ставит при взятие в работу</b> и <b>Снимает при взятие в работу</b> — что меняется у
+        тикета, когда ступень его взяла.
+      </p>
 
       {error !== null && (
         <p className="error proc-error" data-testid="process-error" role="alert">
@@ -378,256 +427,244 @@ export default function DepartmentProcess({
         <div className="proc-empty" data-testid="process-empty">
           <p className="proc-empty__title">Ступеней нет</p>
           <p className="proc-empty__hint">
-            Диспетчер не возьмёт ни одного тикета, пока в таблице пусто. «Сбросить к
-            умолчанию» вернёт 13 ступеней.
+            Диспетчер не возьмёт ни одного тикета, пока в списке пусто. «Сбросить к умолчанию»
+            вернёт 13 ступеней.
           </p>
         </div>
       )}
 
       {document.steps.length > 0 && (
-        <div className="proc-table-wrap">
-        <table className="proc-table">
-          <thead>
-            <tr>
-              <th scope="col">Порядок</th>
-              <th scope="col">Ступень</th>
-              <th scope="col">Вид</th>
-              <th scope="col">Входящие метки</th>
-              <th scope="col">Кроме</th>
-              <th scope="col">Ставит</th>
-              <th scope="col">Снимает</th>
-              <th scope="col">Агент</th>
-              <th scope="col">Страж</th>
-              <th scope="col">Роль</th>
-              <th scope="col">Включена</th>
-            </tr>
-          </thead>
-          <tbody>
-            {document.steps.map((step, index) => {
-              const open = openPicker !== null && openPicker.stepId === step.id ? openPicker.field : null;
-              const changeLabels = (field: PickerField, keys: ProcessLabelKey[]) => {
-                const patch: Partial<ProcessStep> = {};
-                patch[field] = keys;
-                edit(withStep(document, index, patch));
-              };
-              const knownAgent =
-                step.agent === null || agents.some((agent) => agent.code === step.agent);
-              return (
-                <Fragment key={step.id}>
-                  <tr
-                    className={!step.enabled ? 'proc-row proc-row--off' : 'proc-row'}
-                    data-testid="process-step-row"
-                    data-step-id={step.id}
-                  >
-                    <td className="proc-col proc-col--priority" data-label="Порядок">
-                      <input
-                        className="field__input proc-cell__input"
-                        type="number"
-                        min={1}
-                        max={999}
-                        aria-label={`Порядок ступени «${step.title}»`}
-                        data-testid="process-step-priority"
-                        value={step.priority}
-                        onChange={(event) =>
-                          edit(withStep(document, index, { priority: Number(event.target.value) || 0 }))
-                        }
-                      />
-                    </td>
-                    <td className="proc-col proc-col--title" data-label="Ступень">
-                      <input
-                        className="field__input"
-                        aria-label={`Название ступени ${step.id}`}
-                        data-testid="process-step-title"
-                        value={step.title}
-                        onChange={(event) => edit(withStep(document, index, { title: event.target.value }))}
-                      />
-                      <span className="proc-row__id">{step.id}</span>
-                    </td>
-                    <td className="proc-col proc-col--kind" data-label="Вид">
-                      <select
-                        className="field__select"
-                        aria-label={`Вид ступени «${step.title}»`}
-                        data-testid="process-step-kind"
-                        value={step.kind}
-                        onChange={(event) =>
-                          edit(withStep(document, index, { kind: event.target.value as ProcessStepKind }))
-                        }
-                      >
-                        {(Object.keys(KIND_TITLES) as ProcessStepKind[]).map((kind) => (
-                          <option key={kind} value={kind}>
-                            {KIND_TITLES[kind]}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    {(['when', 'unless', 'put', 'drop'] as PickerField[]).map((field) => (
-                      <LabelCell
-                        key={field}
-                        testId={`process-step-${field}`}
-                        field={field}
-                        step={step}
-                        value={step[field]}
-                        tags={tags}
-                        open={open === field}
-                        panelId={`process-picker-${step.id}-${field}`}
-                        onToggle={() => togglePicker(step.id, field)}
-                      />
-                    ))}
-                    <td className="proc-col proc-col--agent" data-label="Агент">
-                      <select
-                        className="field__select"
-                        aria-label={`Агент ступени «${step.title}»`}
-                        data-testid="process-step-agent"
-                        value={step.agent ?? ''}
-                        onChange={(event) =>
-                          edit(
-                            withStep(document, index, {
-                              agent: event.target.value === '' ? null : event.target.value,
-                            }),
-                          )
-                        }
-                      >
-                        <option value="">диспетчер (dsh)</option>
-                        {agentOptions.map((item) => (
-                          <option key={item.code} value={item.code}>
-                            {item.title} ({item.code}){item.enabled ? '' : ' — выключен'}
-                          </option>
-                        ))}
-                        {!knownAgent && step.agent !== null && (
-                          <option value={step.agent} disabled>
-                            {step.agent} — не найден
-                          </option>
-                        )}
-                      </select>
-                    </td>
-                    <td className="proc-col proc-col--guard" data-label="Страж">
-                      <select
-                        className="field__select"
-                        aria-label={`Страж ступени «${step.title}»`}
-                        data-testid="process-step-guard"
-                        value={step.guard ?? ''}
-                        onChange={(event) =>
-                          edit(
-                            withStep(document, index, {
-                              guard: event.target.value === '' ? null : event.target.value,
-                            }),
-                          )
-                        }
-                      >
-                        <option value="">— нет —</option>
-                        {guards.map((guard) => (
-                          <option key={guard.id} value={guard.id}>
-                            {guard.title}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="proc-col proc-col--role" data-label="Роль">
-                      <select
-                        className="field__select"
-                        aria-label={`Роль ступени «${step.title}»`}
-                        data-testid="process-step-role"
-                        value={step.role ?? ''}
-                        onChange={(event) =>
-                          edit(
-                            withStep(document, index, {
-                              role: event.target.value === '' ? null : event.target.value,
-                            }),
-                          )
-                        }
-                      >
-                        {roleOptions.map((role) => (
-                          <option key={role ?? 'none'} value={role ?? ''}>
-                            {role === null ? '— нет —' : (RESOLVER_TITLES[role] ?? role)}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="proc-col proc-col--enabled" data-label="Включена">
-                      <input
-                        type="checkbox"
-                        aria-label={`Ступень «${step.title}» включена`}
-                        data-testid="process-step-enabled"
-                        checked={step.enabled}
-                        onChange={(event) =>
-                          edit(withStep(document, index, { enabled: event.target.checked }))
-                        }
-                      />
-                    </td>
-                  </tr>
-                  {open !== null && (
-                    <tr className="proc-picker-row">
-                      <td colSpan={11}>
-                        <LabelPicker
-                          id={`process-picker-${step.id}-${open}`}
-                          testId={`process-step-${open}`}
-                          field={open}
-                          value={step[open]}
-                          tags={tags}
-                          onChange={(keys) => changeLabels(open, keys)}
-                          onClose={() => setOpenPicker(null)}
-                        />
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              );
-            })}
-          </tbody>
-        </table>
-        </div>
-      )}
-
-      <div className="proc-tags form-section" data-testid="process-tags">
-        <h3 className="proc-labels__title">Справочник тегов проекта</h3>
-        <p className="muted">
-          Слева ключ — то, что стоит в ступенях. Имя — метка на GitHub, подпись — то, что
-          видно на экране. Агент выбирается в строке ступени: без агента или с `dsh`
-          ступень берёт диспетчер, а выключенный агент возвращает её диспетчеру.
-        </p>
-        {error !== null && (
-          <p className="error" data-testid="process-tags-error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="proc-tags__grid">
-          {PROCESS_LABEL_KEYS.map((key) => {
-            const tag = tags.get(key);
+        <ul className="proc-steps">
+          {document.steps.map((step, index) => {
+            const open = openPicker !== null && openPicker.stepId === step.id ? openPicker.field : null;
+            const changeLabels = (field: PickerField, names: string[]) => {
+              const patch: Partial<ProcessStep> = {};
+              patch[field] = names;
+              edit(withStep(document, index, patch));
+            };
+            const knownAgent =
+              step.agent === null || agents.some((agent) => agent.code === step.agent);
+            const agent = agents.find((item) => item.code === step.agent);
+            const agentTitle = step.agent === null ? 'Диспетчер' : (agent?.title ?? step.agent);
+            const agentCode = step.agent ?? 'dsh';
             return (
-              <div className="proc-tags__row" key={key} data-testid={`process-label-${key}`}>
-                <span className="proc-cell__title">
-                  <code>{key}</code>
+              <li
+                className={!step.enabled ? 'proc-step proc-step--off' : 'proc-step'}
+                key={step.id}
+                data-testid="process-step-row"
+                data-step-id={step.id}
+              >
+                <label className="proc-step__enabled checkbox">
+                  <input
+                    type="checkbox"
+                    aria-label={`Ступень «${step.title}» включена`}
+                    data-testid="process-step-enabled"
+                    checked={step.enabled}
+                    onChange={(event) =>
+                      edit(withStep(document, index, { enabled: event.target.checked }))
+                    }
+                  />
+                </label>
+
+                <span className="proc-step__num">
+                  <input
+                    type="number"
+                    min={1}
+                    max={999}
+                    aria-label={`Порядок ступени «${step.title}»`}
+                    data-testid="process-step-priority"
+                    value={step.priority}
+                    onChange={(event) =>
+                      edit(withStep(document, index, { priority: Number(event.target.value) || 0 }))
+                    }
+                  />
                 </span>
-                <div className="field">
-                  <label className="field__label" htmlFor={`${key}-name`}>
-                    Метка в GitHub
-                  </label>
+
+                <label
+                  className={`agent${step.agent === null ? ' agent--none' : ''}`}
+                  aria-label={`Агент ступени «${step.title}»: ${agentTitle} (${agentCode})`}
+                >
+                  <span className="agent__mark" aria-hidden="true">
+                    {agentMark(agentTitle)}
+                  </span>
+                  <span className="agent__text">
+                    <span className="agent__name">{agentTitle}</span>
+                    <span className="agent__code">{agentCode}</span>
+                  </span>
+                  <select
+                    className="agent__select"
+                    data-testid="process-step-agent"
+                    aria-label={`Агент ступени «${step.title}»`}
+                    value={step.agent ?? ''}
+                    onChange={(event) =>
+                      edit(
+                        withStep(document, index, {
+                          agent: event.target.value === '' ? null : event.target.value,
+                        }),
+                      )
+                    }
+                  >
+                    <option value="">Диспетчер (dsh)</option>
+                    {agentOptions.map((item) => (
+                      <option key={item.code} value={item.code}>
+                        {item.title} ({item.code}){item.enabled ? '' : ' — выключен'}
+                      </option>
+                    ))}
+                    {!knownAgent && step.agent !== null && (
+                      <option value={step.agent} disabled>
+                        {step.agent} — не найден
+                      </option>
+                    )}
+                  </select>
+                </label>
+
+                <span className="proc-step__main">
                   <input
-                    className="field__input"
-                    id={`${key}-name`}
-                    data-testid={`tag-${key}-name`}
-                    value={tag?.name ?? ''}
-                    onChange={(event) => edit(withTag(document, key, { name: event.target.value }))}
+                    className="proc-step__title"
+                    aria-label={`Название ступени ${step.id}`}
+                    data-testid="process-step-title"
+                    value={step.title}
+                    onChange={(event) => edit(withStep(document, index, { title: event.target.value }))}
                   />
-                </div>
-                <div className="field">
-                  <label className="field__label" htmlFor={`${key}-title`}>
-                    Подпись для глаза
+                  <span className="proc-step__meta">
+                    <code>{step.id}</code>
+                    <span className="dot">·</span>
+                    <select
+                      className="proc-step__kind"
+                      aria-label={`Вид ступени «${step.title}»`}
+                      data-testid="process-step-kind"
+                      value={step.kind}
+                      onChange={(event) =>
+                        edit(withStep(document, index, { kind: event.target.value as ProcessStepKind }))
+                      }
+                    >
+                      {(Object.keys(KIND_TITLES) as ProcessStepKind[]).map((kind) => (
+                        <option key={kind} value={kind}>
+                          {KIND_TITLES[kind]}
+                        </option>
+                      ))}
+                    </select>
+                  </span>
+                </span>
+
+                <span className="proc-step__extra">
+                  <label className="proc-mini">
+                    <span>Страж</span>
+                    <select
+                      aria-label={`Страж ступени «${step.title}»`}
+                      data-testid="process-step-guard"
+                      value={step.guard ?? ''}
+                      onChange={(event) =>
+                        edit(
+                          withStep(document, index, {
+                            guard: event.target.value === '' ? null : event.target.value,
+                          }),
+                        )
+                      }
+                    >
+                      <option value="">— нет —</option>
+                      {guards.map((guard) => (
+                        <option key={guard.id} value={guard.id}>
+                          {guard.title}
+                        </option>
+                      ))}
+                    </select>
                   </label>
-                  <input
-                    className="field__input"
-                    id={`${key}-title`}
-                    maxLength={100}
-                    data-testid={`tag-${key}-title`}
-                    value={tag?.title ?? ''}
-                    onChange={(event) => edit(withTag(document, key, { title: event.target.value }))}
-                  />
+                  <label className="proc-mini">
+                    <span>Роль</span>
+                    <select
+                      aria-label={`Роль ступени «${step.title}»`}
+                      data-testid="process-step-role"
+                      value={step.role ?? ''}
+                      onChange={(event) =>
+                        edit(
+                          withStep(document, index, {
+                            role: event.target.value === '' ? null : event.target.value,
+                          }),
+                        )
+                      }
+                    >
+                      {roleOptions.map((role) => (
+                        <option key={role ?? 'none'} value={role ?? ''}>
+                          {role === null ? '— нет —' : (RESOLVER_TITLES[role] ?? role)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </span>
+
+                <div className="proc-rules">
+                  {(['when', 'unless', 'put', 'drop'] as PickerField[]).map((field) => (
+                    <RulePicker
+                      key={field}
+                      field={field}
+                      step={step}
+                      value={step[field]}
+                      tags={document.tags}
+                      open={open === field}
+                      query={open === field ? tagQuery : ''}
+                      panelId={`process-picker-${step.id}-${field}`}
+                      onToggle={() => togglePicker(step.id, field)}
+                      onQuery={setTagQuery}
+                      onChange={(names) => changeLabels(field, names)}
+                      onClose={() => setOpenPicker(null)}
+                    />
+                  ))}
                 </div>
-              </div>
+              </li>
             );
           })}
+        </ul>
+      )}
+
+      <section className="proc-tags" data-testid="process-tags">
+        <div className="proc-tags__head">
+          <h3 className="proc-tags__title">Теги проекта</h3>
+          <span className="proc-tags__count">
+            {document.tags.length} имён · {unusedCount === 0 ? 'все используются' : `${unusedCount} не используется`}
+          </span>
         </div>
-      </div>
+        <p className="proc-tags__note proc-tags__note--hint">
+          Имя — это метка на GitHub. Тег, который стоит хотя бы в одной ступени, удалить нельзя.
+        </p>
+        <div className="proc-tags__list">
+          {document.tags.map((name) => (
+            <span
+              className={used.has(name) ? 'tag-edit' : 'tag-edit tag-edit--unused'}
+              key={name}
+              data-testid="process-tag-row"
+            >
+              <span data-testid="process-tag-name">{name}</span>
+              <button
+                className="tag-edit__x"
+                type="button"
+                aria-label={`Удалить тег ${name}`}
+                data-testid="process-tag-remove"
+                onClick={() => removeTag(name)}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+        <div className="proc-tags__add">
+          <label className="field" htmlFor="process-tag-new">
+            <span className="field__label">Новое имя тега</span>
+            <input
+              className="field__input"
+              id="process-tag-new"
+              data-testid="process-tag-input"
+              placeholder="например, needs-triage"
+              aria-label="Новое имя тега"
+              value={newTag}
+              onChange={(event) => setNewTag(event.target.value)}
+            />
+          </label>
+          <button className="btn" type="button" data-testid="process-tag-add" onClick={addTag}>
+            Добавить тег
+          </button>
+        </div>
+      </section>
 
       <div className="form-foot">
         <p className="form-foot__note">
