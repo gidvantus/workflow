@@ -25,7 +25,7 @@
  * именно сохранённое. Так «Сбросить» — это правка формы, а не тихая запись в реестр.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { listAgents, type Agent } from '../api/agents';
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
@@ -172,11 +172,20 @@ function RulePicker({
   const spoken = `, ${RULE_TITLES[field]}, ступень «${step.title}», значения: ${
     value.length === 0 ? 'нет' : value.join(', ')
   }`;
+  // Панель закрывается на кнопку «Готово», Escape и повторный клик по полю. Фокус
+  // возвращается на кнопку поля до размонтирования панели, иначе он падает на `body`
+  // и следующий Tab начинает обход страницы с начала.
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    triggerRef.current?.focus();
+    onClose();
+  };
 
   return (
     <div className="rule">
       <span className="rule__label">{RULE_TITLES[field]}</span>
       <button
+        ref={triggerRef}
         className="multi"
         type="button"
         data-testid={`process-step-${field}`}
@@ -204,7 +213,18 @@ function RulePicker({
         <span className="sr-only">{spoken}</span>
       </button>
       {open && (
-        <div className="pick" id={panelId} role="dialog" aria-label={`Теги поля «${RULE_TITLES[field]}»`}>
+        <div
+          className="pick"
+          id={panelId}
+          role="dialog"
+          aria-label={`Теги поля «${RULE_TITLES[field]}»`}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              close();
+            }
+          }}
+        >
           <input
             className="field__input pick__search"
             type="search"
@@ -231,7 +251,7 @@ function RulePicker({
           </ul>
           <div className="pick__foot">
             <p className="pick__hint">{RULE_HINTS[field]}</p>
-            <button className="btn" type="button" onClick={onClose}>
+            <button className="btn" type="button" onClick={close}>
               Готово
             </button>
           </div>
