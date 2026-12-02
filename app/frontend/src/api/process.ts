@@ -95,6 +95,10 @@ export type ProcessSaveResponse = {
 
 const DEPARTMENTS_URL = '/api/departments';
 
+/** Ответ с документом не в версии 4: показать причину, а не пустой справочник. */
+export const UNREADABLE_PROCESS =
+  'Сервер вернул документ процесса в неизвестном формате — обновите страницу.';
+
 function readTagNames(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return [];
@@ -123,12 +127,22 @@ function readSteps(value: unknown): ProcessStep[] {
 }
 
 function readDocument(value: unknown): ProcessDocument | null {
-  if (!isRecord(value) || !Array.isArray(value.tags) || !Array.isArray(value.steps)) {
+  if (
+    !isRecord(value) ||
+    value.version !== 4 ||
+    !Array.isArray(value.tags) ||
+    !Array.isArray(value.steps)
+  ) {
+    return null;
+  }
+  // Не-строковое имя — не «пустой справочник», а нечитаемый документ: иначе редактор
+  // показал бы пустой список тегов и соврал бы о состоянии отдела.
+  if (!value.tags.every((name): name is string => typeof name === 'string' && name !== '')) {
     return null;
   }
   return {
     version: 4,
-    tags: readTagNames(value.tags),
+    tags: [...value.tags],
     steps: readSteps(value.steps),
   };
 }
@@ -161,7 +175,17 @@ export async function getProcess(departmentId: number): Promise<ProcessResponse>
   if (!response.ok) {
     throw new ApiError(await readDetail(response));
   }
-  return readProcessBody(await readJson(response));
+  const raw = await readJson(response);
+  const body = isRecord(raw) ? raw : {};
+  // Сервер обязан приводить старые документы к v4. Пришёл нечитаемый — говорим об этом,
+  // а не рисуем пустой справочник: пустой экран без объяснения врёт о состоянии отдела.
+  if (body.document !== null && body.document !== undefined && readDocument(body.document) === null) {
+    throw new ApiError(UNREADABLE_PROCESS);
+  }
+  if (body.defaults !== undefined && readDocument(body.defaults) === null) {
+    throw new ApiError(UNREADABLE_PROCESS);
+  }
+  return readProcessBody(raw);
 }
 
 /** `PUT /api/departments/{id}/process` — сохранить документ целиком. */

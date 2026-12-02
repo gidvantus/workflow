@@ -44,7 +44,6 @@ type ProcessState =
   | { status: 'loading' }
   | {
       status: 'ready';
-      document: ProcessDocument;
       defaults: ProcessDocument;
       roles: string[];
       guards: ProcessGuard[];
@@ -166,21 +165,23 @@ function RulePicker({
   const rest = value.length - shown.length;
   const needle = query.trim().toLowerCase();
   const filtered = needle === '' ? tags : tags.filter((name) => name.toLowerCase().includes(needle));
+  const labelId = `process-rule-${step.id}-${field}`;
 
   return (
     <div className="rule">
-      <span className="rule__label">{RULE_TITLES[field]}</span>
-      {/* Имя кнопки начинается с видимой подписи: скринридер называет то же, что видно
-          глазами (`label-content-name-mismatch`, WCAG 2.5.3). */}
+      <span className="rule__label" id={labelId}>
+        {RULE_TITLES[field]}
+      </span>
+      {/* `aria-label` не задаём: он перекрывал видимые чипсы и «+ тег», и имя кнопки
+          расходилось с текстом (`label-content-name-mismatch`, WCAG 2.5.3). Имя
+          складывается из содержимого, а подпись поля приходит описанием. */}
       <button
         className="multi"
         type="button"
         data-testid={`process-step-${field}`}
         aria-expanded={open}
         aria-controls={panelId}
-        aria-label={`${RULE_TITLES[field]} ступени «${step.title}»: ${
-          value.length === 0 ? '— нет тегов' : value.join(', ')
-        }`}
+        aria-describedby={labelId}
         onClick={onToggle}
       >
         {value.length === 0 ? (
@@ -272,7 +273,6 @@ export default function DepartmentProcess({
       setDocument(shown);
       setState({
         status: 'ready',
-        document: shown,
         defaults: body.defaults,
         roles: body.roles,
         guards: body.guards,
@@ -319,6 +319,7 @@ export default function DepartmentProcess({
     if (state.status !== 'ready') {
       return;
     }
+    setError(null);
     setDocument(sortSteps(state.defaults));
     setSaved({ kind: 'reset' });
   };

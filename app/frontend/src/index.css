@@ -2228,7 +2228,7 @@ body {
    ниже — правило в две колонки. */
 .proc-step {
   display: grid;
-  grid-template-columns: 1.5rem 2.75rem 8.5rem minmax(0, 1fr) auto;
+  grid-template-columns: 1.5rem 3.25rem 8.5rem minmax(0, 1fr) auto;
   align-items: start;
   gap: 0.125rem 0.75rem;
   padding: 0.625rem 1.125rem 0.75rem;
@@ -2252,7 +2252,9 @@ body {
 }
 
 .proc-step__num input {
-  width: 2.5rem;
+  /* Ширина с запасом под три цифры: спиннеры скрыты, `421` читается целиком,
+     а не обрезается до «42» (регрессия приёмки Ф3). */
+  width: 3rem;
   padding: 0.1875rem 0.25rem;
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
   font-size: 0.75rem;
@@ -2262,6 +2264,13 @@ body {
   background-color: transparent;
   border: 1px solid transparent;
   border-radius: 0.375rem;
+  appearance: textfield;
+}
+
+.proc-step__num input::-webkit-inner-spin-button,
+.proc-step__num input::-webkit-outer-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
 }
 
 .proc-step__num input:hover {
@@ -2403,7 +2412,7 @@ body {
 }
 
 .proc-step__meta .dot {
-  color: var(--muted-2);
+  color: var(--muted);
 }
 
 /* Вид ступени правится прямо в подписи: отдельного поля ему не нужно. */
@@ -2535,7 +2544,8 @@ body {
   padding: 0.125rem 0.375rem;
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
   font-size: 0.6875rem;
-  color: var(--muted-2);
+  /* `--muted`, не `--muted-2`: на белом 5.19:1 вместо 2.82:1 (axe `color-contrast`). */
+  color: var(--muted);
   border: 1px dashed var(--border);
   border-radius: 999px;
 }
@@ -2544,7 +2554,7 @@ body {
   padding: 0 0.25rem;
   font-size: 0.75rem;
   line-height: 1.2;
-  color: var(--muted-2);
+  color: var(--muted);
 }
 
 .tag {
@@ -2796,7 +2806,7 @@ body {
 
 @media (max-width: 900px) {
   .proc-step {
-    grid-template-columns: 1.5rem 2.75rem minmax(0, 1fr);
+    grid-template-columns: 1.5rem 3.25rem minmax(0, 1fr);
     grid-template-areas:
       'enabled num agent'
       'main main main'
