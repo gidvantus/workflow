@@ -20,7 +20,7 @@
 //   3. если сейчас не рабочее окно отдела (`windows`), проект пропускается;
 //   4. GET /repos/{repo}/issues?state=open и выбирает кандидата по входящим
 //      меткам закреплённых ступеней (`when`/`unless`, имена — из `process.tags`);
-//   5. читает комментарии и считает возвраты по скрытым маркерам;
+//   5. читает комментарии и считает возвраты по вердиктам ролей;
 //   6. создаёт дочернюю сессию диспетчера проекта с ролью ступени: описание
 //      агента берётся из `<config>/agents/<role>.md`, а скиллы, которые агент
 //      разрешает и которые лежат в `<config>/skills/`, прикрепляются к первому
@@ -42,6 +42,7 @@ import { fileURLToPath } from 'node:url'
 const DEFAULT_MAX_ACTIVE = 2
 const DEFAULT_STALE_HOURS = 3
 const DEFAULT_COOLDOWN_MIN = 30
+const DEFAULT_MAX_REWORK = 1
 const DEFAULT_INTERVAL_SECONDS = 5 * 60
 const STATE_VERSION = 1
 const SELF_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -415,15 +416,59 @@ export function loadAgentProfile(configDir, code) {
 }
 
 /**
- * Вид работы для задания и журнала: доработка с тестов, с ревью или обычная.
+ * Ступень разработки: её запуск может быть возвратом с ревью или тестов.
  *
- * `when` v4 хранит имена меток, v3 — ключи, поэтому проверяются оба варианта.
+ * Ступень `continue` (продолжение взятой работы) и дизайн возвратом не считаются
+ * никогда: у них роль не разработчика, а `continue` лишь продолжает уже начатое.
  */
-export function stepType(step, labels = DEFAULT_LABELS) {
-  const when = step && Array.isArray(step.when) ? step.when : []
-  if (when.includes('failed') || when.includes(labels.failed)) return 'test'
-  if (when.includes('review') || when.includes(labels.review)) return 'review'
+export function isDevelopmentStep(step) {
+  const role = step && typeof step.role === 'string' ? step.role : ''
+  if (step && step.id === 'continue') return false
+  return role === 'by-area' || role.startsWith('dev-') || role === 'by-findings'
+}
+
+/**
+ * Вид следующего запуска разработки по истории комментариев:
+ * `review` — после последнего шага стоит `verdict:fix`, `test` — `verdict:red`,
+ * иначе обычная разработка. Запуск ревьюера и тестировщика возвратом не является.
+ */
+export function workOf(history) {
+  if (!Array.isArray(history)) return 'dev'
+  let lastStep = -1
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    if (history[index] && history[index].type === 'step') { lastStep = index; break }
+  }
+  if (lastStep === -1) return 'dev'
+  for (let index = lastStep + 1; index < history.length; index += 1) {
+    const event = history[index]
+    if (!event || event.type !== 'verdict') continue
+    if (event.value === 'fix') return 'review'
+    if (event.value === 'red') return 'test'
+    return 'dev'
+  }
   return 'dev'
+}
+
+/** Число подтверждённых возвратов каждого вида после последней остановки. */
+export function returnCounts(history) {
+  const counts = { fix: 0, red: 0 }
+  for (const event of Array.isArray(history) ? history : []) {
+    if (event && event.type === 'verdict' && (event.value === 'fix' || event.value === 'red')) {
+      counts[event.value] += 1
+    }
+  }
+  return counts
+}
+
+/** Номер возврата для вида работы: `fix` считает ревью, `red` — тесты. */
+export function returnNumber(history, type) {
+  const counts = returnCounts(history)
+  return type === 'review' ? counts.fix : (type === 'test' ? counts.red : 0)
+}
+
+/** Возврат останавливает задачу, только если его номер превысил лимит отдела. */
+export function exceedsReworkLimit(history, type, max) {
+  return returnNumber(history, type) > max
 }
 
 /**
@@ -463,35 +508,72 @@ export function pickIssue(issues, labels, now = Date.now(), maxActive = DEFAULT_
 
     const agent = stepAgent(step, names, labels)
     if (!agent) continue
-    candidates.push({ issue, agent, via: step.id, step, type: stepType(step, labels) })
+    candidates.push({ issue, agent, via: step.id, step })
   }
 
   return { active, candidate: candidates[0] || null, queued: candidates.length }
 }
 
-/** Счётчики возвратов по маркерам в комментариях; null — комментарии не прочитаны. */
-export function readCounters(bodies) {
+const HISTORY_MARKER = /<!--\s*opencode:(step:([A-Za-z0-9_-]+)|run:(dev|review|test)|verdict:(fix|ship|green|red)|stop)\s*-->/g
+
+/**
+ * События из комментариев после последней остановки, в порядке комментариев:
+ * `step` — взял в работу (`opencode:step:<id>`; старый `opencode:run:*` читается
+ * как `step`), `verdict` — подтверждённый вердикт роли (`fix|ship|green|red`),
+ * `stop` — остановка поллера. `null` — комментарии не прочитаны.
+ */
+export function readHistory(bodies) {
   if (!Array.isArray(bodies)) return null
-  let stopAt = -1
-  for (let index = 0; index < bodies.length; index += 1) {
-    if (/opencode:stop/.test(bodies[index] || '')) stopAt = index
-  }
-  const counters = { dev: 0, review: 0, test: 0 }
-  for (let index = stopAt + 1; index < bodies.length; index += 1) {
-    const body = bodies[index] || ''
-    let ours = false
-    const run = /opencode:run:(dev|review|test)/g
+  let events = []
+  for (const body of bodies) {
+    HISTORY_MARKER.lastIndex = 0
     let match
-    while ((match = run.exec(body)) !== null) {
-      counters[match[1]] += 1
-      ours = true
+    while ((match = HISTORY_MARKER.exec(String(body == null ? '' : body))) !== null) {
+      if (match[2]) events.push({ type: 'step', id: match[2] })
+      else if (match[3]) events.push({ type: 'step', id: match[3] })
+      else if (match[4]) events.push({ type: 'verdict', value: match[4] })
+      else events = [{ type: 'stop' }]
     }
-    if (ours) continue
-    // Комментарии, написанные до появления маркеров, тоже считаются.
-    if (/тестировщик|вердикт\s+RED/i.test(body)) counters.test += 1
-    else if (/возврат[а-яё]*\s*(?:№|#)\s*\d+/i.test(body) && /вернул|комментари[а-яё]*\s+PR|ревью/i.test(body)) counters.review += 1
   }
-  return counters
+  return events
+}
+
+/** Метка, которую остановка не снимает: маршрут и состояние макета. */
+function protectedLabel(name, labels) {
+  return name === labels.mockup || name === labels.mockupsReady
+    || name === 'needs-mockup' || name === 'mockups-ready'
+    || name.startsWith('area:')
+}
+
+/** Ступень подходит по текущим именам меток: все `when` стоят, ни одной `unless`. */
+function stepFits(step, present, labels) {
+  const incoming = labelNames(step && step.when, labels)
+  if (incoming.length === 0 || !incoming.every((name) => present.has(name))) return false
+  return !labelNames(step && step.unless, labels).some((name) => present.has(name))
+}
+
+/**
+ * Метки, которые остаются после остановки: только те, что привели бы к повторному
+ * автозапуску (входящие `when` подходящих ступеней плюс `in-progress`), снимаются;
+ * `area:*`, `needs-mockup` и `mockups-ready` сохраняются.
+ */
+export function stopLabels(currentLabels, labels = DEFAULT_LABELS, steps = []) {
+  const present = new Set(Array.isArray(currentLabels) ? currentLabels : [])
+  present.delete(labels.progress)
+  const plan = Array.isArray(steps) ? steps : []
+  for (let round = 0; round < 50; round += 1) {
+    const matching = plan.filter((step) => stepFits(step, present, labels))
+    if (matching.length === 0) break
+    let changed = false
+    for (const step of matching) {
+      for (const name of labelNames(step.when, labels)) {
+        if (protectedLabel(name, labels)) continue
+        if (present.has(name)) { present.delete(name); changed = true }
+      }
+    }
+    if (!changed) break
+  }
+  return [...present]
 }
 
 // ── GitHub ──────────────────────────────────────────────────────────────────
@@ -550,14 +632,15 @@ async function issueComments(repo, issue, token) {
   return result.body.map((comment) => comment.body || '')
 }
 
-async function stopIssue(repo, issue, token, text) {
+async function stopIssue(repo, issue, token, text, currentLabels, labels, steps) {
   if (!token) throw new Error('нет токена GitHub: снять метки и написать комментарий нельзя')
-  const labels = await githubJson('https://api.github.com/repos/' + repo + '/issues/' + issue.number + '/labels', token, {
+  const remaining = stopLabels(currentLabels, labels, steps)
+  const labelsResult = await githubJson('https://api.github.com/repos/' + repo + '/issues/' + issue.number + '/labels', token, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ labels: [] }),
+    body: JSON.stringify({ labels: remaining }),
   })
-  if (!labels.ok) throw new Error('снятие меток: HTTP ' + labels.status)
+  if (!labelsResult.ok) throw new Error('снятие меток: HTTP ' + labelsResult.status)
   const comment = await githubJson('https://api.github.com/repos/' + repo + '/issues/' + issue.number + '/comments', token, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -690,11 +773,11 @@ function brief(project, dept, candidate, labels, type) {
 
   if (type === 'test') {
     lines.push('ПРИЧИНА: тестировщик вернул задачу (' + labels.failed + '). Замечания и воспроизведение — в комментариях к issue и к PR. Закрой именно их, а не переделывай задачу заново.')
-    lines.push('Это единственный разрешённый возврат с тестов: следующий вернёт задачу человеку.')
+    lines.push('Возврат засчитан по вердикту тестировщика; лимит возвратов задан отделом, при превышении поллер остановит задачу.')
     lines.push('')
   } else if (type === 'review') {
     lines.push('ЭТО ДОРАБОТКА ПОСЛЕ КОД-РЕВЬЮ. Сделай минимальные правки по замечаниям ревьюера, без переписывания задачи.')
-    lines.push('Это единственный разрешённый возврат с ревью: следующий вернёт задачу человеку.')
+    lines.push('Возврат засчитан по вердикту ревьюера; лимит возвратов задан отделом, при превышении поллер остановит задачу.')
     lines.push('')
   }
 
@@ -705,7 +788,13 @@ function brief(project, dept, candidate, labels, type) {
     ? 'labels = ВСЕ текущие метки issue, МИНУС ' + drop + ', ПЛЮС ' + quote(labels.progress) + '.'
     : 'labels = ВСЕ текущие метки issue, ПЛЮС ' + quote(labels.progress) + '.'
   lines.push('ПЕРВЫМ ДЕЛОМ, до любого кода:')
-  lines.push('1) Оставь в issue #' + issue.number + ' короткий комментарий, что берёшь задачу в работу. В КОНЦЕ комментария добавь ровно эту строку: <!-- opencode:run:' + type + ' -->')
+  lines.push('1) Оставь в issue #' + issue.number + ' короткий комментарий, что берёшь задачу в работу. В КОНЦЕ комментария добавь ровно эту строку: <!-- opencode:step:' + ((step && step.id) || 'step') + ' -->')
+  if (candidate.agent === 'code-review') {
+    lines.push('   В КОНЦЕ того же комментария с отчётом добавь ровно одну строку: <!-- opencode:verdict:fix --> (нужны правки) или <!-- opencode:verdict:ship --> (можно сливать).')
+  }
+  if (candidate.agent === 'tester') {
+    lines.push('   В КОНЦЕ того же комментария с отчётом добавь ровно одну строку: <!-- opencode:verdict:green --> (приёмка пройдена) или <!-- opencode:verdict:red --> (нужны правки).')
+  }
   lines.push('2) Прочитай issue #' + issue.number + ' целиком — тело и все комментарии.')
   lines.push('3) Проверь, есть ли по задаче уже PR (в теле "Closes #' + issue.number + '"). Если есть — работай в ветке этого PR, новую ветку не создавай, второй PR не открывай. Замечания ревью лежат в комментариях PR — закрой их.')
   lines.push('4) Застолби задачу за собой: github_issue_write, method=update, ' + reserve + ' Остальные метки не теряй (area:*, mockups-ready и прочие).')
@@ -741,15 +830,15 @@ function brief(project, dept, candidate, labels, type) {
   return lines.join('\n')
 }
 
-function stopText(project, dept, issue, type, labels, step) {
+function stopText(project, dept, issue, type, labels, step, number, max) {
   const kind = type === 'test' ? 'с тестирования' : 'с код-ревью'
   const incoming = labelNames(step && step.when, labels)
-  const back = incoming.length > 0 ? incoming.map(quote).join(' или ') : quote(labels.dev)
+  const back = quote(incoming.find((name) => !protectedLabel(name, labels)) || labels.dev)
   return [
     'Задача #' + issue.number + ' — ' + issue.title,
     'Проект: ' + project.id + ' | ' + dept.repo + (issue.html_url ? ' | ' + issue.html_url : ''),
     '',
-    'СТОП: второй возврат ' + kind + '. Лимит — один возврат с ревью и один с тестов, он исчерпан.',
+    'СТОП: возврат ' + kind + ' №' + number + ' при лимите ' + max + '.',
     'Метки сняты, автоматически задача больше не берётся. Нужен человек: посмотрите PR и замечания, верните метку ' + back + ', чтобы запустить новый цикл.',
     '',
     '<!-- opencode:stop -->',
@@ -790,10 +879,12 @@ function writeState(file, state) {
 
 function limitsOf(dept) {
   const limits = dept.limits && typeof dept.limits === 'object' ? dept.limits : {}
+  const rework = Number.isInteger(dept.maxRework) ? dept.maxRework : limits.maxRework
   return {
     maxActive: Number.isInteger(dept.maxActive) ? dept.maxActive : (Number.isInteger(limits.maxActive) ? limits.maxActive : DEFAULT_MAX_ACTIVE),
     staleHours: Number.isFinite(Number(limits.staleHours)) ? Number(limits.staleHours) : DEFAULT_STALE_HOURS,
     cooldownMin: Number.isFinite(Number(limits.retryCooldownMin)) ? Number(limits.retryCooldownMin) : DEFAULT_COOLDOWN_MIN,
+    maxRework: Number.isInteger(rework) && rework >= 0 ? rework : DEFAULT_MAX_REWORK,
   }
 }
 
@@ -872,32 +963,34 @@ export async function tick(options) {
     }
 
     const bodies = await issueComments(dept.repo, issue.number, token)
-    const counters = readCounters(bodies)
-    if (counters === null) {
+    const history = readHistory(bodies)
+    if (history === null) {
       item.status = 'error'
       item.note = 'комментарии #' + issue.number + ' не прочитаны'
       summary.errors += 1
       continue
     }
 
-    // Возврат с ревью/тестов задаёт сама ступень. Обычная ступень, по которой
-    // уже были запуски, — это доработка: второй такой запуск человек и стопит.
-    const previousRuns = counters.dev + counters.review + counters.test
-    const type = picked.candidate.type === 'dev' && previousRuns > 0
-      ? 'review'
-      : (picked.candidate.type || 'dev')
+    // Возврат подтверждает вердикт роли (`fix` — ревью, `red` — тесты), а не факт
+    // запуска. Ступень `continue` и дизайн возвратом не считаются никогда.
+    const step = picked.candidate.step
+    const type = isDevelopmentStep(step) ? workOf(history) : 'dev'
+    const returns = returnCounts(history)
+    const number = returnNumber(history, type)
     item.issue = issue.number
     item.type = type
     item.step = picked.candidate.via
     item.agent = picked.candidate.agent
-    item.counters = counters
+    item.returns = returns
 
     try {
-      if (counters[type] >= 1) {
-        if (!options.dryRun) await stopIssue(dept.repo, issue, token, stopText(project, dept, issue, type, labels, picked.candidate.step))
+      if (exceedsReworkLimit(history, type, limits.maxRework)) {
+        if (!options.dryRun) {
+          await stopIssue(dept.repo, issue, token, stopText(project, dept, issue, type, labels, step, number, limits.maxRework), issueLabels(issue), labels, steps)
+        }
         state.last[key] = { at: now, type, stopped: true }
         item.status = options.dryRun ? 'would-stop' : 'stopped'
-        item.note = 'второй возврат: ' + type
+        item.note = 'возврат №' + number + ' при лимите ' + limits.maxRework
         continue
       }
 
