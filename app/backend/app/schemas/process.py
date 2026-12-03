@@ -24,12 +24,21 @@ GitHub, ступень хранит имена напрямую. `tags` — сп
    ступень не-объект);
 3. `tags` — пустое имя, повтор имени;
 4. внутри ступени — форма → `id` → дубль `id` → роль → агент → страж → приоритет → вид →
-   имена тегов (`when`, `unless`, `put`, `drop`) → маршрутный страж → `enabled` → `title`.
+   имена тегов (`when`, `unless`, `put`, `drop`) → исходы (`outcomes`) → маршрутный страж →
+   `enabled` → `title`.
+
+**Исходы ступени.** Необязательное `steps[].outcomes` — массив 0..8 объектов
+`{title, put, drop}`: условные исходы работы, которые применяет агент по своему вердикту.
+`title` — 1..40 символов после `trim`, уникален в ступени без учёта регистра; `put`/`drop` —
+те же имена тегов, что у ступени. Пустые `put` и `drop` вместе значат «ничего не менять».
+Отсутствие поля, `null` и `[]` — «условных исходов нет»: исполнение меток остаётся по роли.
+Исходы не участвуют в выборе ступени, в `when`/`unless` и в переходе при взятии.
 
 **Нормализация.** Проверенный документ возвращается каноническим: теги — присланные имена
 без повторов, ступени — в присланном порядке (порядок исполнения задаёт `priority`), у
-каждой ступени ровно ключи контракта, `enabled` — `bool`, `priority` — `int`. Лишние
-ключи в теле отбрасываются, а не попадают в колонку.
+каждой ступени ровно ключи контракта, `outcomes` — всегда массив канонических исходов
+(пустой, если поля не было), `enabled` — `bool`, `priority` — `int`. Лишние ключи в теле и
+в исходе отбрасываются, а не попадают в колонку.
 
 **Роль.** Код роли принимается только из живых ролей справочника (`roles`) плюс два
 резолвера `by-area`/`by-findings`.
@@ -68,6 +77,18 @@ STEP_ROLE_UNKNOWN = "Неизвестная роль у ступени «{id}»:
 STEP_GUARD_UNKNOWN = "Неизвестный страж у ступени «{id}»: «{guard}»"
 STEP_PRIORITY_INVALID = "Ступень «{id}»: приоритет — целое от 1 до 999"
 STEP_ROUTE_GUARD = "Ступень «{id}»: у маршрутной ступени должен быть страж route"
+
+# Условные исходы ступени: необязательный список `{title, put, drop}`. Исход — это то, что
+# агент делает с метками после работы по своему вердикту; пустые `put` и `drop` вместе
+# значат «ничего не менять». Лимиты и тексты — часть контракта, их показывает экран.
+OUTCOME_MAX = 8
+OUTCOME_TITLE_MAX_LENGTH = 40
+OUTCOME_NOT_LIST = "Ступень «{id}»: поле outcomes — не массив исходов"
+OUTCOME_SHAPE_INVALID = "Ступень «{id}»: исход должен быть объектом с полями title, put, drop"
+OUTCOME_TITLE_EMPTY = "Ступень «{id}»: у исхода пустое название"
+OUTCOME_TITLE_TOO_LONG = "Ступень «{id}»: название исхода длиннее 40 символов"
+OUTCOME_TITLE_DUPLICATE = "Ступень «{id}»: названия исходов повторяются: «{title}»"
+OUTCOME_LIMIT = "Ступень «{id}»: исходов больше 8"
 
 # Страж маршрутной ступени: ступень вида `route` без него ничего не делает, и принять такой
 # документ значило бы молча потерять входную ступень конвейера.
@@ -171,6 +192,41 @@ def _tag_list(step_id: str, value: Any, tags: Sequence[str]) -> list[str]:
     return names
 
 
+def _outcomes(step_id: str, value: Any, tags: Sequence[str]) -> list[dict[str, Any]]:
+    """Условные исходы ступени: `[]` или список `{title, put, drop}` в присланном порядке.
+
+    Отсутствие поля и `null` — «условных исходов нет». Название непустое после `trim`,
+    не длиннее `OUTCOME_TITLE_MAX_LENGTH`, уникально в ступени без учёта регистра. `put` и
+    `drop` — те же имена тегов, что у ступени: 0..14, без повторов. Исходов не больше
+    `OUTCOME_MAX`. Пустые `put` и `drop` одновременно допустимы — это «ничего не менять».
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise _reject(OUTCOME_NOT_LIST.format(id=step_id))
+    if len(value) > OUTCOME_MAX:
+        raise _reject(OUTCOME_LIMIT.format(id=step_id))
+    outcomes: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            raise _reject(OUTCOME_SHAPE_INVALID.format(id=step_id))
+        raw_title = item.get("title")
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            raise _reject(OUTCOME_TITLE_EMPTY.format(id=step_id))
+        title = raw_title.strip()
+        if len(title) > OUTCOME_TITLE_MAX_LENGTH:
+            raise _reject(OUTCOME_TITLE_TOO_LONG.format(id=step_id))
+        folded = title.casefold()
+        if folded in seen_titles:
+            raise _reject(OUTCOME_TITLE_DUPLICATE.format(id=step_id, title=title))
+        seen_titles.add(folded)
+        put = _tag_list(step_id, item.get("put"), tags)
+        drop = _tag_list(step_id, item.get("drop"), tags)
+        outcomes.append({"title": title, "put": put, "drop": drop})
+    return outcomes
+
+
 def _priority(step_id: str, value: Any) -> int:
     """Приоритет ступени: целое от 1 до 999. `True`/`False` — не число."""
     if isinstance(value, bool) or not isinstance(value, int):
@@ -257,6 +313,30 @@ def _convert_legacy_document(value: dict[str, Any], version: int) -> dict[str, A
                 if key_names[key] not in mapped:
                     mapped.append(key_names[key])
             out[field] = mapped
+        raw_outcomes = step.get("outcomes")
+        if raw_outcomes is not None:
+            if not isinstance(raw_outcomes, list):
+                return None
+            mapped_outcomes: list[dict[str, Any]] = []
+            for outcome in raw_outcomes:
+                if not isinstance(outcome, dict):
+                    return None
+                mapped_outcome = dict(outcome)
+                for field in ("put", "drop"):
+                    raw = outcome.get(field)
+                    if raw is None:
+                        continue
+                    if not isinstance(raw, list):
+                        return None
+                    mapped = []
+                    for key in raw:
+                        if not isinstance(key, str) or key not in key_names:
+                            return None
+                        if key_names[key] not in mapped:
+                            mapped.append(key_names[key])
+                    mapped_outcome[field] = mapped
+                mapped_outcomes.append(mapped_outcome)
+            out["outcomes"] = mapped_outcomes
         if version in (V1_PROCESS_VERSION, LEGACY_PROCESS_VERSION):
             when = step.get("when")
             when_keys = (
@@ -332,6 +412,7 @@ def _step(
     unless = _tag_list(step_id, raw.get("unless"), tags)
     put = _tag_list(step_id, raw.get("put"), tags)
     drop = _tag_list(step_id, raw.get("drop"), tags)
+    outcomes = _outcomes(step_id, raw.get("outcomes"), tags)
     if kind == "route" and guard != ROUTE_GUARD:
         raise _reject(STEP_ROUTE_GUARD.format(id=step_id))
     enabled = raw.get("enabled", True)
@@ -351,6 +432,7 @@ def _step(
         "unless": unless,
         "put": put,
         "drop": drop,
+        "outcomes": outcomes,
         "guard": guard,
         "priority": priority,
         "enabled": enabled,
