@@ -29,6 +29,7 @@ GitHub, ступень хранит имена напрямую. `tags` — сп
 
 **Исходы ступени.** Необязательное `steps[].outcomes` — массив 0..8 объектов
 `{title, put, drop}`: условные исходы работы, которые применяет агент по своему вердикту.
+У исхода оба ключа `put` и `drop` обязательны и оба — массивы.
 `title` — 1..40 символов после `trim`, уникален в ступени без учёта регистра; `put`/`drop` —
 те же имена тегов, что у ступени. Пустые `put` и `drop` вместе значат «ничего не менять».
 Отсутствие поля, `null` и `[]` — «условных исходов нет»: исполнение меток остаётся по роли.
@@ -195,10 +196,12 @@ def _tag_list(step_id: str, value: Any, tags: Sequence[str]) -> list[str]:
 def _outcomes(step_id: str, value: Any, tags: Sequence[str]) -> list[dict[str, Any]]:
     """Условные исходы ступени: `[]` или список `{title, put, drop}` в присланном порядке.
 
-    Отсутствие поля и `null` — «условных исходов нет». Название непустое после `trim`,
-    не длиннее `OUTCOME_TITLE_MAX_LENGTH`, уникально в ступени без учёта регистра. `put` и
-    `drop` — те же имена тегов, что у ступени: 0..14, без повторов. Исходов не больше
-    `OUTCOME_MAX`. Пустые `put` и `drop` одновременно допустимы — это «ничего не менять».
+    Отсутствие поля и `null` — «условных исходов нет». У исхода оба ключа `put` и `drop`
+    обязательны и оба обязаны быть массивами: пропуск ключа, `null` или строка — неверная
+    форма (`SHAPE_INVALID`). Название непустое после `trim`, не длиннее
+    `OUTCOME_TITLE_MAX_LENGTH`, уникально в ступени без учёта регистра. `put` и `drop` — те
+    же имена тегов, что у ступени: 0..14, без повторов. Исходов не больше `OUTCOME_MAX`.
+    Пустые `put` и `drop` одновременно допустимы — это «ничего не менять».
     """
     if value is None:
         return []
@@ -211,7 +214,9 @@ def _outcomes(step_id: str, value: Any, tags: Sequence[str]) -> list[dict[str, A
     for item in value:
         if not isinstance(item, dict):
             raise _reject(OUTCOME_SHAPE_INVALID.format(id=step_id))
-        raw_title = item.get("title")
+        if "title" not in item:
+            raise _reject(OUTCOME_SHAPE_INVALID.format(id=step_id))
+        raw_title = item["title"]
         if not isinstance(raw_title, str) or not raw_title.strip():
             raise _reject(OUTCOME_TITLE_EMPTY.format(id=step_id))
         title = raw_title.strip()
@@ -221,8 +226,12 @@ def _outcomes(step_id: str, value: Any, tags: Sequence[str]) -> list[dict[str, A
         if folded in seen_titles:
             raise _reject(OUTCOME_TITLE_DUPLICATE.format(id=step_id, title=title))
         seen_titles.add(folded)
-        put = _tag_list(step_id, item.get("put"), tags)
-        drop = _tag_list(step_id, item.get("drop"), tags)
+        # `put`/`drop` у исхода обязательны и всегда массивы: пропуск ключа, `null` или строка
+        # вместо списка — неверная форма документа, а не «пустой список».
+        if not isinstance(item.get("put"), list) or not isinstance(item.get("drop"), list):
+            raise _reject(SHAPE_INVALID)
+        put = _tag_list(step_id, item["put"], tags)
+        drop = _tag_list(step_id, item["drop"], tags)
         outcomes.append({"title": title, "put": put, "drop": drop})
     return outcomes
 

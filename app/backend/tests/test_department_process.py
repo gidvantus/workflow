@@ -1045,6 +1045,26 @@ def test_rejects_non_list_outcome_labels() -> None:
     assert _rejects(document) == SHAPE_INVALID
 
 
+@pytest.mark.parametrize("field", ["put", "drop"])
+def test_rejects_null_outcome_labels(field: str) -> None:
+    """`null` вместо массива — не «пусто», а неверная форма (контракт: массивы)."""
+    document = default_process()
+    outcome: dict[str, Any] = {"title": "SHIP", "put": [], "drop": []}
+    outcome[field] = None
+    _step(document, "review")["outcomes"] = [outcome]
+    assert _rejects(document) == SHAPE_INVALID
+
+
+@pytest.mark.parametrize("missing", ["put", "drop"])
+def test_rejects_outcome_without_required_label_field(missing: str) -> None:
+    """У исхода обязательны оба ключа: отсутствующий — не массив, то есть неверная форма."""
+    document = default_process()
+    outcome = {"title": "SHIP", "put": [], "drop": []}
+    outcome.pop(missing)
+    _step(document, "review")["outcomes"] = [outcome]
+    assert _rejects(document) == SHAPE_INVALID
+
+
 def test_accepts_outcome_with_no_labels() -> None:
     """Пустые `put` и `drop` вместе — исход «ничего не менять»."""
     document = default_process()
