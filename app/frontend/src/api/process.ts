@@ -36,6 +36,19 @@ export type ProcessStepKind = 'session' | 'route' | 'auto';
  */
 export type ProcessStepRole = null | string;
 
+/**
+ * Условный исход работы ступени: агент выбирает его по своему вердикту и применяет метки
+ * после работы. Пустые `put` и `drop` — исход «ничего не менять».
+ */
+export type ProcessOutcome = {
+  /** Название исхода, которое агент называет в комментарии к issue. */
+  title: string;
+  /** Что поставить после работы. */
+  put: string[];
+  /** Что снять после работы. */
+  drop: string[];
+};
+
 /** Ступень таблицы переходов. */
 export type ProcessStep = {
   /** Уникальный id ступени: по нему экран рисует строки и подписывает отказы. */
@@ -53,6 +66,8 @@ export type ProcessStep = {
   put: string[];
   /** Что ступень снимает. */
   drop: string[];
+  /** Условные исходы работы; пусто — метки после работы меняются по роли. */
+  outcomes: ProcessOutcome[];
   /** Id стража из `guards` или `null`: стражей пишет код, документ только выбирает. */
   guard: string | null;
   /** Порядок исполнения: целое 1..999. */
@@ -106,6 +121,24 @@ function readTagNames(value: unknown): string[] {
   return value.filter((name): name is string => typeof name === 'string' && name !== '');
 }
 
+/**
+ * Исходы ступени из ответа сервера. Не массив → `[]`; запись без непустого названия
+ * отбрасывается, `put`/`drop` читаются как имена меток. Канон и тексты отказов — на сервере,
+ * клиент только не теряет уже введённое.
+ */
+function readOutcomes(value: unknown): ProcessOutcome[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(isRecord).flatMap((outcome) => {
+    const title = typeof outcome.title === 'string' ? outcome.title : '';
+    if (title === '') {
+      return [];
+    }
+    return [{ title, put: readTagNames(outcome.put), drop: readTagNames(outcome.drop) }];
+  });
+}
+
 function readSteps(value: unknown): ProcessStep[] {
   if (!Array.isArray(value)) {
     return [];
@@ -120,6 +153,7 @@ function readSteps(value: unknown): ProcessStep[] {
     unless: readTagNames(step.unless),
     put: readTagNames(step.put),
     drop: readTagNames(step.drop),
+    outcomes: readOutcomes(step.outcomes),
     guard: step.guard === null || step.guard === undefined ? null : String(step.guard),
     priority: typeof step.priority === 'number' ? step.priority : 0,
     enabled: step.enabled !== false,

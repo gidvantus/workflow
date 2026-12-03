@@ -75,6 +75,11 @@ export type ProcessGraphLabel = {
    * `false` — метку ставит роль или человек вне документа, и точка входа рисуется кольцом.
    */
   fromStep: boolean;
+  /**
+   * `true` — метка меняется только условным исходом работы, а не безусловным `put`/`drop`.
+   * Проводом такой исход не рисуется: у карты нет состояния, в котором метка уже стоит.
+   */
+  conditional?: boolean;
 };
 
 /** Узел-ступень: ступень документа и её подписи, уже готовые к показу. */
@@ -182,12 +187,42 @@ export function buildProcessGraph(
     for (const name of step.put) {
       putByStep.add(name);
     }
+    // Метку ставит и условный исход: источник у неё на карте есть, хоть безусловного
+    // провода и нет.
+    for (const outcome of step.outcomes) {
+      for (const name of outcome.put) {
+        putByStep.add(name);
+      }
+    }
   }
 
-  const label = (name: string): ProcessGraphLabel => ({
+  const label = (name: string, conditional = false): ProcessGraphLabel => ({
     name,
     fromStep: putByStep.has(name),
+    ...(conditional ? { conditional: true } : {}),
   });
+
+  /**
+   * Объединение безусловных меток поля и меток исходов: при совпадении имени побеждает
+   * безусловная, условная остаётся только там, где её не ставит/снимает сам `put`/`drop`.
+   */
+  const mergeLabels = (unconditional: string[], conditional: string[]): ProcessGraphLabel[] => {
+    const seen = new Set<string>();
+    const merged: ProcessGraphLabel[] = [];
+    for (const name of unconditional) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        merged.push(label(name));
+      }
+    }
+    for (const name of conditional) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        merged.push(label(name, true));
+      }
+    }
+    return merged;
+  };
 
   const links: ProcessGraphLinks = {
     when: enabled.reduce((sum, step) => sum + step.when.length, 0),
@@ -244,10 +279,16 @@ export function buildProcessGraph(
     kindTitle: KIND_TITLES[step.kind],
     roleTitle: roleTitle(step),
     guardTitle: step.guard === null ? null : (guardTitles.get(step.guard) ?? step.guard),
-    whenLabels: step.when.map(label),
-    putLabels: step.put.map(label),
-    dropLabels: step.drop.map(label),
-    unlessLabels: step.unless.map(label),
+    whenLabels: step.when.map((name) => label(name)),
+    putLabels: mergeLabels(
+      step.put,
+      step.outcomes.flatMap((outcome) => outcome.put),
+    ),
+    dropLabels: mergeLabels(
+      step.drop,
+      step.outcomes.flatMap((outcome) => outcome.drop),
+    ),
+    unlessLabels: step.unless.map((name) => label(name)),
     wiresIn: wiresIn.get(step.id) ?? 0,
     wiresOut: wiresOut.get(step.id) ?? 0,
   }));
@@ -260,6 +301,11 @@ export function buildProcessGraph(
   for (const step of enabled) {
     for (const name of [...step.when, ...step.drop]) {
       used.add(name);
+    }
+    for (const outcome of step.outcomes) {
+      for (const name of [...outcome.put, ...outcome.drop]) {
+        used.add(name);
+      }
     }
   }
   const unlessOnly = new Set<string>();

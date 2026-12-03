@@ -140,9 +140,23 @@ for (const match of python.matchAll(/^([A-Z][A-Z0-9_]*)\s*=\s*"([^"]+)"/gm)) {
 /** Значение питоновского литерала того вида, что встречается в таблице умолчаний. */
 function parseValue(text) {
   const value = text.trim()
-  if (value.startsWith('(')) {
-    const inner = value.slice(value.indexOf('(') + 1, value.lastIndexOf(')'))
+  if (value.startsWith('(') || value.startsWith('[')) {
+    const open = value[0]
+    const close = open === '(' ? ')' : ']'
+    const inner = value.slice(value.indexOf(open) + 1, value.lastIndexOf(close))
     return splitTop(inner).map(parseValue)
+  }
+  if (value.startsWith('{')) {
+    const inner = value.slice(value.indexOf('{') + 1, value.lastIndexOf('}'))
+    const object = {}
+    for (const part of splitTop(inner)) {
+      const pair = /^["']([^"']+)["']\s*:\s*([\s\S]+)$/.exec(part)
+      if (pair === null) {
+        throw new Error('не разобрал ключ словаря в process_defaults.py: ' + part)
+      }
+      object[pair[1]] = parseValue(pair[2])
+    }
+    return object
   }
   if (value.startsWith('"') || value.startsWith("'")) return value.slice(1, -1)
   if (value === 'True') return true
@@ -225,6 +239,7 @@ function readDefaults() {
       unless: pick('unless', []),
       put: pick('put', []),
       drop: pick('drop', []),
+      outcomes: pick('outcomes', []),
       guard: pick('guard', null),
       priority,
       enabled: pick('enabled', true),
@@ -298,15 +313,12 @@ check('умолчания: проводов между ступенями', grap
 check(
   'умолчания: вне схемы',
   graph.unused.map((item) => [item.name, item.reason]),
-  [
-    [N.mockupsReady, 'unless'],
-    [N.merged, 'unused'],
-  ],
+  [[N.mockupsReady, 'unless']],
 )
 check(
   'умолчания: причина «вне схемы» словами',
   graph.unused.map((item) => item.reasonTitle),
-  [UNUSED_REASON_TITLES.unless, UNUSED_REASON_TITLES.unused],
+  [UNUSED_REASON_TITLES.unless],
 )
 
 check(
@@ -355,6 +367,30 @@ check(
   'умолчания: «выход» первой ступени',
   mockupNode.putLabels.map((item) => [item.name, item.fromStep]),
   [[N.progress, true]],
+)
+check(
+  'умолчания: «выход» ревью — метки условных исходов',
+  graph.steps
+    .find((node) => node.step.id === 'review')
+    .putLabels.map((item) => [item.name, item.fromStep, item.conditional]),
+  [
+    [N.test, true, true],
+    [N.dev, true, true],
+  ],
+)
+check(
+  'умолчания: «выход» слияния — `merged` условная, но с источником на карте',
+  graph.steps
+    .find((node) => node.step.id === 'merge')
+    .putLabels.map((item) => [item.name, item.fromStep, item.conditional]),
+  [[N.merged, true, true]],
+)
+check(
+  'умолчания: повторы исходов не дублируют метку',
+  graph.steps
+    .find((node) => node.step.id === 'review')
+    .putLabels.filter((item) => item.name === N.test).length,
+  1,
 )
 check(
   'умолчания: «снимает» ступени передачи фронтенду',
@@ -461,14 +497,13 @@ const withoutMerge = buildProcessGraph(
 check('без «Слияния»: ступеней', withoutMerge.steps.length, 12)
 check('без «Слияния»: проводов', withoutMerge.wires.length, 8)
 check('без «Слияния»: узла нет', withoutMerge.steps.some((node) => node.step.id === 'merge'), false)
-// `ok` включает только «Слияние»; снятая ступень уносит свою метку с полотна, и метка не
-// пропадает молча — она уходит в «Вне схемы» с причиной (кадр 5 макета рисует ровно это).
+// `merged` ставит только исход «слито» у «Слияния»; снятая ступень уносит исход с полотна,
+// и метка не пропадает молча — она уходит в «Вне схемы» с причиной.
 check(
-  'без «Слияния»: `tested` во «Вне схемы»',
+  'без «Слияния»: `merged` во «Вне схемы»',
   withoutMerge.unused.map((item) => [item.name, item.reason]),
   [
     [N.mockupsReady, 'unless'],
-    [N.ok, 'unless'],
     [N.merged, 'unused'],
   ],
 )
@@ -655,6 +690,7 @@ const backwardBase = {
   unless: [],
   put: [],
   drop: [],
+  outcomes: [],
   guard: null,
   enabled: true,
 }
@@ -770,6 +806,20 @@ try {
     loaded.document?.steps.find((step) => step.id === 'dev-backend')?.when,
     [N.dev, N.areaBackend],
   )
+  check(
+    'v4: исходы ступени прочитаны',
+    loaded.document?.steps.find((step) => step.id === 'review')?.outcomes,
+    [
+      { title: 'SHIP', put: [N.test], drop: [] },
+      { title: 'FIX', put: [N.dev], drop: [] },
+      { title: 'BLOCKED', put: [], drop: [] },
+    ],
+  )
+  check(
+    'v4: у ступени без исходов — пустой массив',
+    loaded.document?.steps.find((step) => step.id === 'dev-backend')?.outcomes,
+    [],
+  )
 
   let savedBody = null
   globalThis.fetch = async (_path, init) => {
@@ -785,6 +835,15 @@ try {
     'сохранение отправляет справочник именами',
     savedBody.tags.every((name) => typeof name === 'string'),
     true,
+  )
+  check(
+    'сохранение отправляет исходы как есть',
+    savedBody.steps.find((step) => step.id === 'review').outcomes,
+    [
+      { title: 'SHIP', put: [N.test], drop: [] },
+      { title: 'FIX', put: [N.dev], drop: [] },
+      { title: 'BLOCKED', put: [], drop: [] },
+    ],
   )
 } finally {
   globalThis.fetch = originalFetch
@@ -830,8 +889,12 @@ assert(
     processComponent.includes('pick__opt'),
 )
 assert(
-  'редактор: галочка имени несёт process-step-{field}-{tag}',
-  processComponent.includes('data-testid={`process-step-${field}-${name}`}'),
+  'редактор: пикер использует process-step-{field} по умолчанию',
+  processComponent.includes('const baseId = testId ?? `process-step-${field}`'),
+)
+assert(
+  'редактор: галочка имени несёт {baseId}-{tag}',
+  processComponent.includes('data-testid={`${baseId}-${name}`}'),
 )
 assert(
   'редактор: выбор тегов ступени — из document.tags',
@@ -853,6 +916,13 @@ const componentTestIds = [
   'process-step-kind',
   'process-step-guard',
   'process-step-role',
+  'process-step-outcomes',
+  'process-step-outcomes-editor',
+  'process-outcome-title-',
+  'process-outcome-put-',
+  'process-outcome-drop-',
+  'process-outcome-remove-',
+  'process-outcome-add',
   'process-error',
   'process-saved',
   'process-save',
@@ -861,8 +931,8 @@ const componentTestIds = [
 const missingTestIds = componentTestIds.filter((testId) => !processComponent.includes(testId))
 check('редактор: data-testid контракта на месте', missingTestIds, [])
 assert(
-  'редактор: кнопки четырёх полей правила несут process-step-{field}',
-  processComponent.includes('data-testid={`process-step-${field}`}'),
+  'редактор: кнопка поля правила несёт baseId',
+  processComponent.includes('data-testid={baseId}'),
 )
 
 assert(
@@ -883,6 +953,22 @@ assert(
   processComponent.includes('Не сохранено') && processComponent.includes('Сохраняю…'),
 )
 
+const mapComponent = readFileSync(
+  path.join(frontend, 'src', 'components', 'DepartmentProcessMap.tsx'),
+  'utf8',
+)
+check(
+  'карта: data-testid исходов на месте',
+  ['process-map-outcomes', 'process-map-outcome-', 'process-map-outcomes-count'].filter(
+    (testId) => !mapComponent.includes(testId),
+  ),
+  [],
+)
+assert(
+  'карта: условная метка помечается классом',
+  mapComponent.includes('proc-map__label--conditional'),
+)
+
 const processCss = readFileSync(path.join(frontend, 'src', 'index.css'), 'utf8')
 assert(
   'index.css: старых классов таблицы и подписей тега нет',
@@ -897,6 +983,10 @@ check(
   [],
 )
 assert('index.css: ширин одиннадцати колонок больше нет', !processCss.includes('nth-child(11)'))
+assert(
+  'index.css: условная метка отличается от безусловной',
+  processCss.includes('.proc-map__label--conditional'),
+)
 
 console.log(failures === 0 ? '\nВСЕ ПРОВЕРКИ ПРОШЛИ' : '\nПРОВАЛОВ: ' + failures)
 process.exit(failures === 0 ? 0 : 1)

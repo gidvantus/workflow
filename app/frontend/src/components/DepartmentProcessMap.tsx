@@ -189,7 +189,9 @@ function LabelRow({
       ) : (
         labels.map((item) => (
           <span
-            className={`proc-map__label${struck ? ' proc-map__label--struck' : ''}`}
+            className={`proc-map__label${struck ? ' proc-map__label--struck' : ''}${
+              item.conditional ? ' proc-map__label--conditional' : ''
+            }`}
             key={item.name}
             data-label-key={item.name}
           >
@@ -272,6 +274,15 @@ function StepBlock({
           >
             исключения ({node.unlessLabels.length}) <span aria-hidden="true">›</span>
           </button>
+        )}
+        {step.outcomes.length > 0 && (
+          <span
+            className="proc-map__outcomes-count"
+            data-testid="process-map-outcomes-count"
+            title={`Условных исходов: ${step.outcomes.length}`}
+          >
+            исходы: {step.outcomes.length}
+          </span>
         )}
         {node.guardTitle !== null && (
           <span className="proc-map__guard" data-testid="process-map-guard" title={`Страж: ${node.guardTitle}`}>
@@ -611,6 +622,23 @@ function StepPanel({
           onChange={setField('unless')}
         />
 
+        <div className="proc-map__field" data-testid="process-map-outcomes">
+          <p className="proc-map__field-label">Исходы работы</p>
+          {draft.outcomes.length === 0 ? (
+            <p className="proc-map__field-hint">Исходов нет: метки по роли</p>
+          ) : (
+            <ul className="proc-map__outcomes">
+              {draft.outcomes.map((outcome, index) => (
+                <li className="proc-map__outcome" key={index} data-testid={`process-map-outcome-${index}`}>
+                  <b>«{outcome.title.trim() === '' ? '—' : outcome.title}»</b> → ставит:{' '}
+                  {outcome.put.length === 0 ? '—' : outcome.put.join(', ')}; снимает:{' '}
+                  {outcome.drop.length === 0 ? '—' : outcome.drop.join(', ')}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
         <p className="proc-map__panel-stat" data-testid="process-map-panel-stat">
           <span>
             На карте: <b>{preview?.wiresIn ?? 0}</b> проводов на вход, <b>{preview?.wiresOut ?? 0}</b> на
@@ -684,6 +712,7 @@ function stepSignature(step: ProcessStep): string {
     step.put.join(','),
     step.drop.join(','),
     step.unless.join(','),
+    step.outcomes.map((outcome) => [outcome.title, outcome.put.join(','), outcome.drop.join(',')].join(':')).join(';'),
   ].join('|');
 }
 
@@ -695,6 +724,11 @@ function copyStep(step: ProcessStep): ProcessStep {
     put: [...step.put],
     drop: [...step.drop],
     unless: [...step.unless],
+    outcomes: step.outcomes.map((outcome) => ({
+      ...outcome,
+      put: [...outcome.put],
+      drop: [...outcome.drop],
+    })),
   };
 }
 
