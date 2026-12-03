@@ -203,6 +203,78 @@ test('бриф: вердикт ревьюера и тестировщика — 
   assert.match(tester, /только из комментариев issue/)
 })
 
+test('бриф: ступень без outcomes — прежний переход по роли', () => {
+  const dept = { repo: 'o/r', workspace: 'C:/w', base: 'main', areas: {} }
+  const project = { id: 'p' }
+  const candidate = {
+    agent: 'code-review',
+    step: { id: 'review', when: ['for-code-review'], drop: ['for-code-review'] },
+    issue: issue(7, ['for-code-review', 'area:backend']),
+  }
+  const text = brief(project, dept, candidate, LABELS, 'dev')
+  assert.match(text, /убрать "in-progress", добавить "for-code-review" \(остальные сохранить\)\./)
+})
+
+test('бриф: условные исходы ступени печатаются вместо перехода по роли', () => {
+  const dept = { repo: 'o/r', workspace: 'C:/w', base: 'main', areas: {} }
+  const project = { id: 'p' }
+  const candidate = {
+    agent: 'code-review',
+    step: {
+      id: 'review',
+      when: ['for-code-review'],
+      drop: ['for-code-review'],
+      outcomes: [
+        { title: 'SHIP', put: ['ready-for-test'], drop: [] },
+        { title: 'FIX', put: ['ready-for-dev'], drop: [] },
+        { title: 'BLOCKED', put: [], drop: [] },
+      ],
+    },
+    issue: issue(7, ['for-code-review', 'area:backend']),
+  }
+  const text = brief(project, dept, candidate, LABELS, 'dev')
+  assert.match(
+    text,
+    /исходы работы: "SHIP" → добавить "ready-for-test"; "FIX" → добавить "ready-for-dev"; "BLOCKED" → ничего не менять\./,
+  )
+  assert.doesNotMatch(text, /добавить "for-code-review"/)
+  assert.match(text, /Исход выбирает агент по своему вердикту; назови исход в комментарии к issue\./)
+})
+
+test('бриф: снятие меток в исходе печатается рядом со ставкой', () => {
+  const dept = { repo: 'o/r', workspace: 'C:/w', base: 'main', areas: {} }
+  const project = { id: 'p' }
+  const candidate = {
+    agent: 'code-review',
+    step: {
+      id: 'review',
+      when: ['for-code-review'],
+      drop: ['for-code-review'],
+      outcomes: [{ title: 'BACK', put: ['ready-for-dev'], drop: ['for-code-review'] }],
+    },
+    issue: issue(7, ['for-code-review', 'area:backend']),
+  }
+  const text = brief(project, dept, candidate, LABELS, 'dev')
+  assert.match(text, /"BACK" → добавить "ready-for-dev", снять "for-code-review"/)
+})
+
+test('бриф: исходы без названия — прежний переход по роли', () => {
+  const dept = { repo: 'o/r', workspace: 'C:/w', base: 'main', areas: {} }
+  const project = { id: 'p' }
+  const candidate = {
+    agent: 'code-review',
+    step: {
+      id: 'review',
+      when: ['for-code-review'],
+      drop: ['for-code-review'],
+      outcomes: [{ title: '  ', put: ['ready-for-test'], drop: [] }],
+    },
+    issue: issue(7, ['for-code-review', 'area:backend']),
+  }
+  const text = brief(project, dept, candidate, LABELS, 'dev')
+  assert.match(text, /добавить "for-code-review" \(остальные сохранить\)\./)
+})
+
 test('вид работы: возврат только по вердикту после последнего шага', () => {
   const step = (id) => ({ type: 'step', id })
   const verdict = (value) => ({ type: 'verdict', value })

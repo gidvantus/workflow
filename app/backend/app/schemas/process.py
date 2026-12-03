@@ -197,8 +197,9 @@ def _outcomes(step_id: str, value: Any, tags: Sequence[str]) -> list[dict[str, A
     """Условные исходы ступени: `[]` или список `{title, put, drop}` в присланном порядке.
 
     Отсутствие поля и `null` — «условных исходов нет». У исхода оба ключа `put` и `drop`
-    обязательны и оба обязаны быть массивами: пропуск ключа, `null` или строка — неверная
-    форма (`SHAPE_INVALID`). Название непустое после `trim`, не длиннее
+    обязательны и оба обязаны быть массивами: пропуск ключа — не та форма объекта, что в
+    контракте (`OUTCOME_SHAPE_INVALID`); `null` или строка вместо списка — неверная форма
+    документа (`SHAPE_INVALID`). Название непустое после `trim`, не длиннее
     `OUTCOME_TITLE_MAX_LENGTH`, уникально в ступени без учёта регистра. `put` и `drop` — те
     же имена тегов, что у ступени: 0..14, без повторов. Исходов не больше `OUTCOME_MAX`.
     Пустые `put` и `drop` одновременно допустимы — это «ничего не менять».
@@ -226,9 +227,12 @@ def _outcomes(step_id: str, value: Any, tags: Sequence[str]) -> list[dict[str, A
         if folded in seen_titles:
             raise _reject(OUTCOME_TITLE_DUPLICATE.format(id=step_id, title=title))
         seen_titles.add(folded)
-        # `put`/`drop` у исхода обязательны и всегда массивы: пропуск ключа, `null` или строка
-        # вместо списка — неверная форма документа, а не «пустой список».
-        if not isinstance(item.get("put"), list) or not isinstance(item.get("drop"), list):
+        # `put`/`drop` у исхода обязательны и всегда массивы. Пропуск ключа — не та форма
+        # объекта, о которой говорит контракт (`OUTCOME_SHAPE_INVALID`); `null` или строка
+        # вместо списка — неверная форма документа (`SHAPE_INVALID`), а не «пустой список».
+        if "put" not in item or "drop" not in item:
+            raise _reject(OUTCOME_SHAPE_INVALID.format(id=step_id))
+        if not isinstance(item["put"], list) or not isinstance(item["drop"], list):
             raise _reject(SHAPE_INVALID)
         put = _tag_list(step_id, item["put"], tags)
         drop = _tag_list(step_id, item["drop"], tags)

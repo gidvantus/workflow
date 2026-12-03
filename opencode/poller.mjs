@@ -810,6 +810,38 @@ function quote(value) {
   return '"' + value + '"'
 }
 
+/** Что сделать с метками по одному исходу: «добавить …», «снять …» или «ничего не менять». */
+function outcomeTransition(outcome, labels) {
+  const names = (keys) => {
+    const result = []
+    for (const key of Array.isArray(keys) ? keys : []) {
+      if (typeof key !== 'string' || key === '') continue
+      const name = typeof labels[key] === 'string' && labels[key] !== '' ? labels[key] : key
+      result.push(name)
+    }
+    return result
+  }
+  const put = names(outcome && outcome.put)
+  const drop = names(outcome && outcome.drop)
+  const parts = []
+  if (put.length > 0) parts.push('добавить ' + put.map(quote).join(' и '))
+  if (drop.length > 0) parts.push('снять ' + drop.map(quote).join(' и '))
+  return parts.length > 0 ? parts.join(', ') : 'ничего не менять'
+}
+
+/** Исходы ступени с непустым названием: записи без названия не печатаются. */
+function namedOutcomes(step) {
+  const list = step && Array.isArray(step.outcomes) ? step.outcomes : []
+  return list
+    .filter((outcome) => outcome && typeof outcome === 'object')
+    .map((outcome) => ({
+      title: typeof outcome.title === 'string' ? outcome.title.trim() : '',
+      put: outcome.put,
+      drop: outcome.drop,
+    }))
+    .filter((outcome) => outcome.title !== '')
+}
+
 export function brief(project, dept, candidate, labels, type) {
   const issue = candidate.issue
   const workspace = dept.workspace || dept.directory
@@ -882,7 +914,14 @@ export function brief(project, dept, candidate, labels, type) {
   lines.push('ГОТОВО, КОГДА')
   lines.push('- Изменения закоммичены, ветка запушена, PR обновлён (или открыт, если его ещё не было) — обычный, не черновик, в ' + base + ', с "Closes #' + issue.number + '" в теле.')
   lines.push('- Активных PR по задаче ровно один: второй не открывай.')
-  lines.push('- Затем метки: убрать ' + quote(labels.progress) + ', добавить ' + quote(labels.review) + ' (остальные сохранить).')
+  const outcomes = namedOutcomes(step)
+  if (outcomes.length > 0) {
+    lines.push('- Затем метки: убрать ' + quote(labels.progress) + '; исходы работы: '
+      + outcomes.map((outcome) => quote(outcome.title) + ' → ' + outcomeTransition(outcome, labels)).join('; ')
+      + '. Исход выбирает агент по своему вердикту; назови исход в комментарии к issue.')
+  } else {
+    lines.push('- Затем метки: убрать ' + quote(labels.progress) + ', добавить ' + quote(labels.review) + ' (остальные сохранить).')
+  }
   lines.push('- В отчёт: изменённые файлы, точные команды проверок, что НЕ проверено.')
   lines.push('')
   lines.push('ЕСЛИ НЕ ПОЛУЧИЛОСЬ')

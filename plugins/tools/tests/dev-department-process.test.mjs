@@ -422,6 +422,13 @@ const LEGACY_NAMES = Object.fromEntries(
 )
 // Ступени в фикстурах строятся из умолчаний, поэтому имена → ключи идут по умолчаниям.
 const LEGACY_BY_NAME = Object.fromEntries(Object.entries(DEFAULT_NAMES).map(([key, name]) => [name, key]))
+/** Исходы умолчаний переводятся в старые ключи так же, как `put`/`drop` ступени. */
+const legacyOutcomes = (outcomes) =>
+  outcomes.map((outcome) => ({
+    title: outcome.title,
+    put: outcome.put.map((name) => LEGACY_BY_NAME[name]),
+    drop: outcome.drop.map((name) => LEGACY_BY_NAME[name]),
+  }))
 const v1 = {
   version: 1,
   labels: { ...LEGACY_NAMES },
@@ -430,6 +437,7 @@ const v1 = {
     for (const field of ['when', 'unless', 'put', 'drop']) {
       out[field] = step[field].map((name) => LEGACY_BY_NAME[name])
     }
+    out.outcomes = legacyOutcomes(step.outcomes)
     delete out.agent
     return out
   }),
@@ -459,6 +467,7 @@ const v2 = {
     for (const field of ['when', 'unless', 'put', 'drop']) {
       out[field] = step[field].map((name) => LEGACY_BY_NAME[name])
     }
+    out.outcomes = legacyOutcomes(step.outcomes)
     delete out.agent
     return out
   }),
@@ -497,6 +506,7 @@ const v3 = {
     unless: step.unless.map((name) => LEGACY_BY_NAME[name]),
     put: step.put.map((name) => LEGACY_BY_NAME[name]),
     drop: step.drop.map((name) => LEGACY_BY_NAME[name]),
+    outcomes: legacyOutcomes(step.outcomes),
   })),
 }
 const fromV3 = proc.processOf(v3)
@@ -520,6 +530,7 @@ const v3Defaults = {
     unless: step.unless.map((name) => LEGACY_BY_NAME[name]),
     put: step.put.map((name) => LEGACY_BY_NAME[name]),
     drop: step.drop.map((name) => LEGACY_BY_NAME[name]),
+    outcomes: legacyOutcomes(step.outcomes),
   })),
 }
 const fromV3Defaults = proc.processOf(v3Defaults)
@@ -608,6 +619,226 @@ check(
   'роль из каталога хоста проходит',
   proc.processOf(withRole, { roles: [...HOST_ROLES, 'нет-такой'] }).source,
   'web',
+)
+
+console.log('\n=== условные исходы ступени ===')
+const reviewOutcomes = stepOf('review').outcomes
+check('умолчания review: три исхода', reviewOutcomes.map((outcome) => outcome.title), ['SHIP', 'FIX', 'BLOCKED'])
+check('умолчания review: SHIP ставит ready-for-test', reviewOutcomes[0], {
+  title: 'SHIP',
+  put: [N.test],
+  drop: [],
+})
+check('умолчания review: FIX возвращает к разработке', reviewOutcomes[1], {
+  title: 'FIX',
+  put: [N.dev],
+  drop: [],
+})
+check('умолчания review: BLOCKED ничего не меняет', reviewOutcomes[2], {
+  title: 'BLOCKED',
+  put: [],
+  drop: [],
+})
+check(
+  'умолчания test: GREEN/RED',
+  stepOf('test').outcomes.map((outcome) => [outcome.title, outcome.put, outcome.drop]),
+  [
+    ['GREEN', [N.ok], []],
+    ['RED', [N.failed], []],
+  ],
+)
+check(
+  'умолчания merge: слито/не слито',
+  stepOf('merge').outcomes.map((outcome) => [outcome.title, outcome.put, outcome.drop]),
+  [
+    ['слито', [N.merged], []],
+    ['не слито', [], []],
+  ],
+)
+check(
+  'умолчания остальных ступеней: исходов нет',
+  proc
+    .defaultProcess()
+    .steps.filter((row) => !['review', 'test', 'merge'].includes(row.id))
+    .every((row) => Array.isArray(row.outcomes) && row.outcomes.length === 0),
+  true,
+)
+
+const copyA = proc.defaultProcess()
+copyA.steps.find((row) => row.id === 'review').outcomes[0].put.push('qa-ready')
+check(
+  'глубокая копия умолчаний: правка исхода не течёт в образец',
+  stepOf('review').outcomes[0].put,
+  [N.test],
+)
+
+const withOutcomes = proc.defaultProcess()
+withOutcomes.steps.find((row) => row.id === 'review').outcomes = [
+  { title: 'SHIP', put: [N.test], drop: [N.review] },
+  { title: 'FIX', put: [N.dev], drop: [] },
+]
+const acceptedOutcomes = proc.validateProcess(withOutcomes)
+check('документ с исходами принят', acceptedOutcomes.problems, [])
+check(
+  'исходы канонизированы и сохранены в присланном порядке',
+  acceptedOutcomes.document.steps.find((row) => row.id === 'review').outcomes,
+  [
+    { title: 'SHIP', put: [N.test], drop: [N.review] },
+    { title: 'FIX', put: [N.dev], drop: [] },
+  ],
+)
+
+const extraOutcomeKeys = proc.defaultProcess()
+extraOutcomeKeys.steps.find((row) => row.id === 'review').outcomes = [
+  { title: '  SHIP  ', put: [N.test], drop: [], лишнее: true },
+]
+check(
+  'название обрезано, лишние ключи исхода отброшены',
+  proc.validateProcess(extraOutcomeKeys).document.steps.find((row) => row.id === 'review').outcomes,
+  [{ title: 'SHIP', put: [N.test], drop: [] }],
+)
+
+const noOutcomes = proc.defaultProcess()
+delete noOutcomes.steps.find((row) => row.id === 'review').outcomes
+check(
+  'отсутствие outcomes — исходов нет, документ принят',
+  proc.validateProcess(noOutcomes).document.steps.find((row) => row.id === 'review').outcomes,
+  [],
+)
+const nullOutcomes = proc.defaultProcess()
+nullOutcomes.steps.find((row) => row.id === 'review').outcomes = null
+check(
+  'null вместо outcomes — исходов нет',
+  proc.validateProcess(nullOutcomes).document.steps.find((row) => row.id === 'review').outcomes,
+  [],
+)
+
+function outcomeProblems(outcomes) {
+  const document = proc.defaultProcess()
+  document.steps.find((row) => row.id === 'review').outcomes = outcomes
+  return proc.validateProcess(document).problems
+}
+
+check(
+  'отказ: outcomes не массив',
+  outcomeProblems({ title: 'SHIP' }),
+  ['Ступень «review»: поле outcomes — не массив исходов'],
+)
+check(
+  'отказ: исход не объект',
+  outcomeProblems(['SHIP']),
+  ['Ступень «review»: исход должен быть объектом с полями title, put, drop'],
+)
+check(
+  'отказ: у исхода нет title',
+  outcomeProblems([{ put: [], drop: [] }]),
+  ['Ступень «review»: исход должен быть объектом с полями title, put, drop'],
+)
+check(
+  'отказ: пустое название исхода',
+  outcomeProblems([{ title: '   ', put: [], drop: [] }]),
+  ['Ступень «review»: у исхода пустое название'],
+)
+check(
+  'отказ: длинное название исхода',
+  outcomeProblems([{ title: 'я'.repeat(41), put: [], drop: [] }]),
+  ['Ступень «review»: название исхода длиннее 40 символов'],
+)
+check(
+  'отказ: повтор названий без учёта регистра',
+  outcomeProblems([
+    { title: 'SHIP', put: [], drop: [] },
+    { title: 'ship', put: [], drop: [] },
+  ]),
+  ['Ступень «review»: названия исходов повторяются: «ship»'],
+)
+check(
+  'отказ: больше восьми исходов',
+  outcomeProblems(
+    Array.from({ length: 9 }, (_, index) => ({ title: 'O' + index, put: [], drop: [] })),
+  ),
+  ['Ступень «review»: исходов больше 8'],
+)
+check(
+  'отказ: у исхода нет put',
+  outcomeProblems([{ title: 'SHIP', drop: [] }]),
+  ['Ступень «review»: исход должен быть объектом с полями title, put, drop'],
+)
+check(
+  'отказ: у исхода нет drop',
+  outcomeProblems([{ title: 'SHIP', put: [] }]),
+  ['Ступень «review»: исход должен быть объектом с полями title, put, drop'],
+)
+check(
+  'отказ: null вместо списка меток исхода — неверная форма',
+  outcomeProblems([{ title: 'SHIP', put: null, drop: [] }]),
+  ['Нужен объект процесса с полями version, tags, steps'],
+)
+check(
+  'отказ: строка вместо списка меток исхода — неверная форма',
+  outcomeProblems([{ title: 'SHIP', put: N.test, drop: [] }]),
+  ['Нужен объект процесса с полями version, tags, steps'],
+)
+check(
+  'отказ: неизвестный тег в исходе',
+  outcomeProblems([{ title: 'SHIP', put: ['нет-такого'], drop: [] }]),
+  ['Неизвестный тег в ступени «review»: «нет-такого»'],
+)
+
+const digestBase = proc.digestOf(proc.defaultProcess())
+const digestEdited = proc.defaultProcess()
+digestEdited.steps.find((row) => row.id === 'review').outcomes[0].put = [N.dev]
+check('отпечаток меняется при правке исхода', proc.digestOf(digestEdited) !== digestBase, true)
+const reorderedDocument = proc.defaultProcess()
+reorderedDocument.steps = reorderedDocument.steps.map((row) => ({
+  enabled: row.enabled,
+  priority: row.priority,
+  guard: row.guard,
+  outcomes: row.outcomes.map((outcome) => ({ drop: outcome.drop, put: outcome.put, title: outcome.title })),
+  drop: row.drop,
+  put: row.put,
+  unless: row.unless,
+  when: row.when,
+  agent: row.agent,
+  role: row.role,
+  kind: row.kind,
+  title: row.title,
+  id: row.id,
+}))
+check('отпечаток не зависит от порядка ключей JSON', proc.digestOf(reorderedDocument), digestBase)
+
+console.log('\n=== две копии умолчаний совпадают ===')
+const { spawnSync } = await import('node:child_process')
+const backendDir = path.resolve(path.dirname(path.resolve(moduleFile)), '..', 'app', 'backend')
+const pythonArgs = [
+  '-c',
+  'import json; from app.process_defaults import default_process; print(json.dumps(default_process(), ensure_ascii=False))',
+]
+const pythonOptions = {
+  cwd: backendDir,
+  encoding: 'utf8',
+  env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+}
+let pythonDefaults = spawnSync('python', pythonArgs, pythonOptions)
+if (pythonDefaults.error && pythonDefaults.error.code === 'ENOENT') {
+  pythonDefaults = spawnSync('py', pythonArgs, pythonOptions)
+}
+check('Python-копия умолчаний читается', pythonDefaults.status, 0)
+function sortedDeep(value) {
+  if (Array.isArray(value)) return value.map(sortedDeep)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, sortedDeep(value[key])]),
+    )
+  }
+  return value
+}
+check(
+  'JS и Python умолчания совпадают',
+  sortedDeep(proc.defaultProcess()),
+  sortedDeep(pythonDefaults.status === 0 ? JSON.parse(pythonDefaults.stdout) : null),
 )
 
 console.log(failures === 0 ? '\nВСЕ ПРОВЕРКИ ПРОШЛИ' : '\nПРОВАЛО: ' + failures)

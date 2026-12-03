@@ -1057,12 +1057,12 @@ def test_rejects_null_outcome_labels(field: str) -> None:
 
 @pytest.mark.parametrize("missing", ["put", "drop"])
 def test_rejects_outcome_without_required_label_field(missing: str) -> None:
-    """У исхода обязательны оба ключа: отсутствующий — не массив, то есть неверная форма."""
+    """У исхода обязательны оба ключа: отсутствующий — не та форма объекта, что в контракте."""
     document = default_process()
     outcome = {"title": "SHIP", "put": [], "drop": []}
     outcome.pop(missing)
     _step(document, "review")["outcomes"] = [outcome]
-    assert _rejects(document) == SHAPE_INVALID
+    assert _rejects(document) == OUTCOME_SHAPE_INVALID.format(id="review")
 
 
 def test_accepts_outcome_with_no_labels() -> None:
