@@ -514,7 +514,20 @@ export function pickIssue(issues, labels, now = Date.now(), maxActive = DEFAULT_
   return { active, candidate: candidates[0] || null, queued: candidates.length }
 }
 
-const HISTORY_MARKER = /<!--\s*opencode:(step:([^\s>]+)|run:(dev|review|test)|verdict:(fix|ship|green|red)|stop)\s*-->/g
+// Id ступени: буквы, цифры, `_ . : -`. `>`, `<`, `!`, пробелы и переводы строк
+// не проходят, поэтому маркер шага нельзя «закрыть» раньше времени и подменить
+// историю вердиктом или остановкой.
+const STEP_ID_PATTERN = '[\\p{L}\\p{N}_.:-]{1,64}'
+const STEP_ID_RE = new RegExp('^' + STEP_ID_PATTERN + '$', 'u')
+const HISTORY_MARKER = new RegExp(
+  '<!--\\s*opencode:(step:(' + STEP_ID_PATTERN + ')|run:(dev|review|test)|verdict:(fix|ship|green|red)|stop)\\s*-->',
+  'gu',
+)
+
+/** Допустимый id ступени: кириллица и точка разрешены, спецсимволы маркера — нет. */
+export function isValidStepId(id) {
+  return typeof id === 'string' && STEP_ID_RE.test(id)
+}
 
 /**
  * События из комментариев после последней остановки, в порядке комментариев:
@@ -536,6 +549,36 @@ export function readHistory(bodies) {
     }
   }
   return events
+}
+
+// Чьим комментариям верим: сотрудники репозитория и явный allowlist из
+// `POLLER_TRUSTED_LOGINS` (логины через запятую). Остальные — посторонние.
+const TRUSTED_ASSOCIATIONS = new Set(['owner', 'member', 'collaborator'])
+
+/** Логины из `POLLER_TRUSTED_LOGINS`: через запятую, без регистра, без пустых. */
+function trustedLogins(env = process.env) {
+  const raw = env && env.POLLER_TRUSTED_LOGINS ? String(env.POLLER_TRUSTED_LOGINS) : ''
+  return new Set(
+    raw.split(',')
+      .map((login) => login.trim().toLowerCase())
+      .filter((login) => login !== ''),
+  )
+}
+
+/**
+ * Комментарии, маркеры которых поллер вправе читать. Автор комментария
+ * доверенный, если GitHub считает его владельцем/участником/коллаборатором
+ * репозитория либо его логин есть в `POLLER_TRUSTED_LOGINS`.
+ */
+export function trustedComments(comments, env = process.env) {
+  const allow = trustedLogins(env)
+  return (Array.isArray(comments) ? comments : []).filter((comment) => {
+    if (!comment || typeof comment !== 'object') return false
+    const association = String(comment.association || '').toLowerCase()
+    if (TRUSTED_ASSOCIATIONS.has(association)) return true
+    const login = String(comment.login || '').toLowerCase()
+    return login !== '' && allow.has(login)
+  })
 }
 
 /** Метка, которую остановка не снимает: маршрут и состояние макета. */
@@ -575,6 +618,15 @@ export function stopLabels(currentLabels, labels = DEFAULT_LABELS, steps = []) {
     if (!changed) break
   }
   return [...present]
+}
+
+/**
+ * Ступень, которую остановка не разоружает: после `stopLabels` все её `when`
+ * всё ещё на месте (значит, все они защищены). `null` — остановка состоялась.
+ */
+export function stopResidualStep(currentLabels, labels, steps) {
+  const remaining = new Set(stopLabels(currentLabels, labels, steps))
+  return (Array.isArray(steps) ? steps : []).find((step) => stepFits(step, remaining, labels)) || null
 }
 
 // ── GitHub ──────────────────────────────────────────────────────────────────
@@ -630,7 +682,11 @@ async function issueComments(repo, issue, token) {
   const url = 'https://api.github.com/repos/' + repo + '/issues/' + issue + '/comments?per_page=100'
   const result = await githubJson(url, token)
   if (!result.ok || !Array.isArray(result.body)) return null
-  return result.body.map((comment) => comment.body || '')
+  return result.body.map((comment) => ({
+    body: comment.body || '',
+    login: comment.user && comment.user.login ? String(comment.user.login) : '',
+    association: comment.author_association ? String(comment.author_association) : '',
+  }))
 }
 
 async function stopIssue(repo, issue, token, text, currentLabels, labels, steps) {
@@ -783,18 +839,23 @@ export function brief(project, dept, candidate, labels, type) {
   }
 
   const step = (candidate && candidate.step) || null
+  const stepId = step && step.id != null ? step.id : null
+  if (stepId !== null && !isValidStepId(stepId)) {
+    throw new Error('недопустимый id ступени: ' + JSON.stringify(stepId))
+  }
+  const markerId = stepId || 'step'
   const dropNames = labelNames(step && step.drop, labels)
   const drop = dropNames.map(quote).join(' и ')
   const reserve = dropNames.length > 0
     ? 'labels = ВСЕ текущие метки issue, МИНУС ' + drop + ', ПЛЮС ' + quote(labels.progress) + '.'
     : 'labels = ВСЕ текущие метки issue, ПЛЮС ' + quote(labels.progress) + '.'
   lines.push('ПЕРВЫМ ДЕЛОМ, до любого кода:')
-  lines.push('1) Оставь в issue #' + issue.number + ' короткий комментарий, что берёшь задачу в работу. В КОНЦЕ комментария добавь ровно эту строку: <!-- opencode:step:' + ((step && step.id) || 'step') + ' -->')
+  lines.push('1) Оставь в issue #' + issue.number + ' короткий комментарий, что берёшь задачу в работу. В КОНЦЕ комментария добавь ровно эту строку: <!-- opencode:step:' + markerId + ' -->')
   if (candidate.agent === 'code-review') {
     lines.push('   Вердикт — отдельной короткой строкой в issue #' + issue.number + ', одним комментарием с отчётом: <!-- opencode:verdict:fix --> (нужны правки) или <!-- opencode:verdict:ship --> (можно сливать). Поллер читает маркеры только из комментариев issue: маркер в теле PR возвратом не считается.')
   }
   if (candidate.agent === 'tester') {
-    lines.push('   Вердикт — отдельной короткой строкой в issue #' + issue.number + ', в том же комментарии с отчётом: <!-- opencode:verdict:green --> (приёмка пройдена) или <!-- opencode:verdict:red --> (нужны правки).')
+    lines.push('   Вердикт — отдельной короткой строкой в issue #' + issue.number + ', в том же комментарии с отчётом: <!-- opencode:verdict:green --> (приёмка пройдена) или <!-- opencode:verdict:red --> (нужны правки). Поллер читает маркеры только из комментариев issue: маркер в теле PR возвратом не считается.')
   }
   lines.push('2) Прочитай issue #' + issue.number + ' целиком — тело и все комментарии.')
   lines.push('3) Проверь, есть ли по задаче уже PR (в теле "Closes #' + issue.number + '"). Если есть — работай в ветке этого PR, новую ветку не создавай, второй PR не открывай. Замечания ревью лежат в комментариях PR — закрой их.')
@@ -955,6 +1016,15 @@ export async function tick(options) {
     }
 
     const issue = picked.candidate.issue
+    // Id ступени попадает в бриф и в маркер `<!-- opencode:step:<id> -->`:
+    // недопустимый id не подставляем, а останавливаем тик с понятной ошибкой.
+    const step = picked.candidate.step
+    if (step && step.id != null && !isValidStepId(step.id)) {
+      item.status = 'error'
+      item.note = 'недопустимый id ступени: ' + JSON.stringify(step.id)
+      summary.errors += 1
+      continue
+    }
     const key = project.id + ':' + issue.number
     const previous = state.last[key]
     if (previous && typeof previous.at === 'number' && now - previous.at < cooldown * 60000) {
@@ -963,8 +1033,10 @@ export async function tick(options) {
       continue
     }
 
-    const bodies = await issueComments(dept.repo, issue.number, token)
-    const history = readHistory(bodies)
+    const comments = await issueComments(dept.repo, issue.number, token)
+    // Маркеры читаем только из комментариев доверенных авторов: посторонний
+    // не может подделать вердикт, остановку или историю шагов.
+    const history = comments === null ? null : readHistory(trustedComments(comments).map((comment) => comment.body))
     if (history === null) {
       item.status = 'error'
       item.note = 'комментарии #' + issue.number + ' не прочитаны'
@@ -974,7 +1046,6 @@ export async function tick(options) {
 
     // Возврат подтверждает вердикт роли (`fix` — ревью, `red` — тесты), а не факт
     // запуска. Ступень `continue` и дизайн возвратом не считаются никогда.
-    const step = picked.candidate.step
     const type = isDevelopmentStep(step) ? workOf(history) : 'dev'
     const returns = returnCounts(history)
     const number = returnNumber(history, type)
@@ -986,6 +1057,16 @@ export async function tick(options) {
 
     try {
       if (exceedsReworkLimit(history, type, limits.maxRework)) {
+        // Остановка снимает только незащищённые `when`. Если после неё ступень
+        // всё ещё подходит по остатку меток, остановка не разоружает её — честно
+        // говорим об ошибке, а не притворяемся остановленными.
+        const residual = stopResidualStep(issueLabels(issue), labels, steps)
+        if (residual) {
+          item.status = 'error'
+          item.note = 'остановка не разоружает ступень ' + residual.id + ': все входящие метки защищены'
+          summary.errors += 1
+          continue
+        }
         if (!options.dryRun) {
           await stopIssue(dept.repo, issue, token, stopText(project, dept, issue, type, labels, step, number, limits.maxRework), issueLabels(issue), labels, steps)
         }
