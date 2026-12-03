@@ -13,6 +13,7 @@ import {
   agentSkillsOf,
   loadAgentProfile,
   pickIssue,
+  brief,
   readHistory,
   workOf,
   returnCounts,
@@ -126,6 +127,25 @@ test('история: маркеры шага, вердикта и остано�
     { type: 'step', id: 'dev' },
   ])
   assert.equal(readHistory(null), null)
+  // Id ступени из схемы процесса бывает не только латиницей: точка, кириллица.
+  assert.deepEqual(readHistory(['<!-- opencode:step:шаг.дизайн -->']), [{ type: 'step', id: 'шаг.дизайн' }])
+})
+
+test('бриф: вердикт ревьюера и тестировщика — маркером в issue, а не в PR', () => {
+  const dept = { repo: 'o/r', workspace: 'C:/w', base: 'main', areas: {} }
+  const project = { id: 'p' }
+  const candidate = (agent) => ({
+    agent,
+    step: { id: 'review', when: ['for-code-review'], drop: ['for-code-review'] },
+    issue: issue(7, ['for-code-review', 'area:backend']),
+  })
+  const review = brief(project, dept, candidate('code-review'), LABELS, 'dev')
+  assert.match(review, /в issue #7/)
+  assert.match(review, /opencode:verdict:fix/)
+  assert.match(review, /только из комментариев issue/)
+  const tester = brief(project, dept, candidate('tester'), LABELS, 'dev')
+  assert.match(tester, /в issue #7/)
+  assert.match(tester, /opencode:verdict:red/)
 })
 
 test('вид работы: возврат только по вердикту после последнего шага', () => {
@@ -214,6 +234,20 @@ test('остановка снимает только метки повторно
   assert.deepEqual(remaining, ['area:fullstack', 'mockups-ready', 'needs-mockup'])
   // Повторный проход снимает метку следующей подходящей ступени.
   assert.deepEqual(stopLabels(['in-progress', 'for-code-review', 'area:fullstack'], labels, steps), ['area:fullstack'])
+})
+
+test('остановка сохраняет переименованные area-метки из process.tags', () => {
+  const tags = [{ key: 'dev', name: 'ready-for-dev' }, { key: 'areaFullstack', name: 'half-fullstack' }]
+  const labels = labelsOf({ tags })
+  const steps = opencodeSteps({
+    tags,
+    steps: [{
+      id: 'dev', title: 'Разработка', kind: 'session', role: 'dev-fullstack', agent: 'opencode',
+      when: ['ready-for-dev', 'half-fullstack'], put: ['in-progress'], drop: ['ready-for-dev'],
+      priority: 1, enabled: true,
+    }],
+  })
+  assert.deepEqual(stopLabels(['ready-for-dev', 'half-fullstack', 'in-progress'], labels, steps), ['half-fullstack'])
 })
 
 test('ступени OpenCode: включённые session с agent=opencode, по приоритету', () => {

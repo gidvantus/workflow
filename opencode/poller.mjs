@@ -514,7 +514,7 @@ export function pickIssue(issues, labels, now = Date.now(), maxActive = DEFAULT_
   return { active, candidate: candidates[0] || null, queued: candidates.length }
 }
 
-const HISTORY_MARKER = /<!--\s*opencode:(step:([A-Za-z0-9_-]+)|run:(dev|review|test)|verdict:(fix|ship|green|red)|stop)\s*-->/g
+const HISTORY_MARKER = /<!--\s*opencode:(step:([^\s>]+)|run:(dev|review|test)|verdict:(fix|ship|green|red)|stop)\s*-->/g
 
 /**
  * События из комментариев после последней остановки, в порядке комментариев:
@@ -541,6 +541,7 @@ export function readHistory(bodies) {
 /** Метка, которую остановка не снимает: маршрут и состояние макета. */
 function protectedLabel(name, labels) {
   return name === labels.mockup || name === labels.mockupsReady
+    || name === labels.areaBackend || name === labels.areaFrontend || name === labels.areaFullstack
     || name === 'needs-mockup' || name === 'mockups-ready'
     || name.startsWith('area:')
 }
@@ -753,7 +754,7 @@ function quote(value) {
   return '"' + value + '"'
 }
 
-function brief(project, dept, candidate, labels, type) {
+export function brief(project, dept, candidate, labels, type) {
   const issue = candidate.issue
   const workspace = dept.workspace || dept.directory
   const base = dept.base || 'main'
@@ -790,10 +791,10 @@ function brief(project, dept, candidate, labels, type) {
   lines.push('ПЕРВЫМ ДЕЛОМ, до любого кода:')
   lines.push('1) Оставь в issue #' + issue.number + ' короткий комментарий, что берёшь задачу в работу. В КОНЦЕ комментария добавь ровно эту строку: <!-- opencode:step:' + ((step && step.id) || 'step') + ' -->')
   if (candidate.agent === 'code-review') {
-    lines.push('   В КОНЦЕ того же комментария с отчётом добавь ровно одну строку: <!-- opencode:verdict:fix --> (нужны правки) или <!-- opencode:verdict:ship --> (можно сливать).')
+    lines.push('   Вердикт — отдельной короткой строкой в issue #' + issue.number + ', одним комментарием с отчётом: <!-- opencode:verdict:fix --> (нужны правки) или <!-- opencode:verdict:ship --> (можно сливать). Поллер читает маркеры только из комментариев issue: маркер в теле PR возвратом не считается.')
   }
   if (candidate.agent === 'tester') {
-    lines.push('   В КОНЦЕ того же комментария с отчётом добавь ровно одну строку: <!-- opencode:verdict:green --> (приёмка пройдена) или <!-- opencode:verdict:red --> (нужны правки).')
+    lines.push('   Вердикт — отдельной короткой строкой в issue #' + issue.number + ', в том же комментарии с отчётом: <!-- opencode:verdict:green --> (приёмка пройдена) или <!-- opencode:verdict:red --> (нужны правки).')
   }
   lines.push('2) Прочитай issue #' + issue.number + ' целиком — тело и все комментарии.')
   lines.push('3) Проверь, есть ли по задаче уже PR (в теле "Closes #' + issue.number + '"). Если есть — работай в ветке этого PR, новую ветку не создавай, второй PR не открывай. Замечания ревью лежат в комментариях PR — закрой их.')
@@ -879,7 +880,7 @@ function writeState(file, state) {
 
 function limitsOf(dept) {
   const limits = dept.limits && typeof dept.limits === 'object' ? dept.limits : {}
-  const rework = Number.isInteger(dept.maxRework) ? dept.maxRework : limits.maxRework
+  const rework = dept.maxRework
   return {
     maxActive: Number.isInteger(dept.maxActive) ? dept.maxActive : (Number.isInteger(limits.maxActive) ? limits.maxActive : DEFAULT_MAX_ACTIVE),
     staleHours: Number.isFinite(Number(limits.staleHours)) ? Number(limits.staleHours) : DEFAULT_STALE_HOURS,
