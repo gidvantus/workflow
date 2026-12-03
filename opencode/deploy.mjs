@@ -15,6 +15,8 @@
 //   <config>/workflow/plugins/presets.mjs
 //   <config>/plugins/attach-image/index.js
 //   <config>/plugins/attach-image/attach-image-core.mjs
+//   <config>/plugins/telegram-bridge/index.js
+//   <config>/plugins/telegram-bridge/telegram-core.mjs
 //   <config>/workflow/deploy.json      — манифест: источник, коммит, хеши файлов
 //
 // Рабочую копию руками не правят: правка в ней теряется при следующем deploy.
@@ -50,6 +52,8 @@ const FILES = [
 const GLOBAL_FILES = [
   ['opencode/plugins/attach-image/index.js', 'plugins/attach-image/index.js'],
   ['opencode/plugins/attach-image/attach-image-core.mjs', 'plugins/attach-image/attach-image-core.mjs'],
+  ['opencode/plugins/telegram-bridge/index.js', 'plugins/telegram-bridge/index.js'],
+  ['opencode/plugins/telegram-bridge/telegram-core.mjs', 'plugins/telegram-bridge/telegram-core.mjs'],
 ]
 
 function errorText(error) {
