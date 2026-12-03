@@ -38,6 +38,7 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 
 import { deleteDepartment, listDepartments, type Department } from '../api/departments';
+import { listAgents } from '../api/agents';
 import {
   deleteExpense,
   listExpenses,
@@ -110,7 +111,7 @@ type DepartmentsState =
  */
 type ExpensesState =
   | { status: 'loading' }
-  | { status: 'ready'; entries: JournalEntry[]; total: string }
+  | { status: 'ready'; entries: JournalEntry[]; total: string; periodTotal: string }
   | { status: 'error'; errorText: string };
 
 /**
@@ -159,6 +160,13 @@ export default function ProjectPage({
   const [tasks, setTasks] = useState<TasksState>({ status: 'loading' });
   const [departments, setDepartments] = useState<DepartmentsState>({ status: 'loading' });
   const [expenses, setExpenses] = useState<ExpensesState>({ status: 'loading' });
+  /** Период журнала: от него зависит `GET`, смена перечитывает журнал (#111). */
+  const [expenseFilter, setExpenseFilter] = useState<{ from: string; to: string }>({
+    from: '',
+    to: '',
+  });
+  /** Названия агентов по коду: подпись источника автоматической записи. */
+  const [agentTitles, setAgentTitles] = useState<Record<string, string>>({});
   const [taskFormOpen, setTaskFormOpen] = useState(false);
   const [expenseFormOpen, setExpenseFormOpen] = useState(false);
   const [pricesOpen, setPricesOpen] = useState(false);
@@ -202,15 +210,20 @@ export default function ProjectPage({
   const loadExpenses = useCallback(async (): Promise<void> => {
     setExpenses({ status: 'loading' });
     try {
-      const journal = await listExpenses(project.id);
-      setExpenses({ status: 'ready', entries: journal.items, total: journal.total });
+      const journal = await listExpenses(project.id, expenseFilter);
+      setExpenses({
+        status: 'ready',
+        entries: journal.items,
+        total: journal.total,
+        periodTotal: journal.period_total,
+      });
     } catch (error) {
       setExpenses({
         status: 'error',
         errorText: error instanceof ApiError ? error.message : UNREACHABLE_TEXT,
       });
     }
-  }, [project.id]);
+  }, [project.id, expenseFilter]);
 
   // Оба списка читаются при открытии страницы, а не при первом заходе на вкладку:
   // иначе «Отделы» показывали бы «Загрузка…» после каждого переключения.
@@ -221,6 +234,20 @@ export default function ProjectPage({
   useEffect(() => {
     void loadDepartments();
   }, [loadDepartments]);
+
+  // Справочник агентов читается один раз при открытии страницы: он нужен только подписи
+  // источника строки (#111). Ошибка справочника не ломает журнал — названий нет, и
+  // подписи падают на сам код.
+  useEffect(() => {
+    void (async (): Promise<void> => {
+      try {
+        const loaded = await listAgents();
+        setAgentTitles(Object.fromEntries(loaded.map((agent) => [agent.code, agent.title])));
+      } catch {
+        setAgentTitles({});
+      }
+    })();
+  }, []);
 
   // Журнал читается так же, при открытии страницы: итог нужен паспорту, а не только
   // самой вкладке, — иначе «Расходы» появлялись бы в паспорте с задержкой на переход.
@@ -456,7 +483,12 @@ export default function ProjectPage({
           <ProjectExpenses
             project={project}
             entries={expenses.status === 'ready' ? expenses.entries : []}
-            total={expenses.status === 'ready' ? expenses.total : null}
+            periodTotal={expenses.status === 'ready' ? expenses.periodTotal : null}
+            agentTitles={agentTitles}
+            filterFrom={expenseFilter.from}
+            filterTo={expenseFilter.to}
+            onFilterChange={setExpenseFilter}
+            onFilterReset={() => setExpenseFilter({ from: '', to: '' })}
             loading={expenses.status === 'loading'}
             errorText={expenses.status === 'error' ? expenses.errorText : null}
             onRetry={() => void loadExpenses()}

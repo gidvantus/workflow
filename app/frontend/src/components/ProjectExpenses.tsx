@@ -98,19 +98,6 @@ function formatClockRange(startedAt: string, endedAt: string): string {
   return `${formatClock(startedAt)} → ${formatClock(endedAt)}`;
 }
 
-/** Смена в русском счёте: «1 смена», «2 смены», «5 смен». */
-function shiftsLabel(count: number): string {
-  const mod10 = count % 10;
-  const mod100 = count % 100;
-  if (mod10 === 1 && mod100 !== 11) {
-    return `${count} смена`;
-  }
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
-    return `${count} смены`;
-  }
-  return `${count} смен`;
-}
-
 /** Запись в русском счёте: «1 запись», «2 записи», «7 записей». */
 function entriesLabel(count: number): string {
   const mod10 = count % 10;
@@ -122,19 +109,6 @@ function entriesLabel(count: number): string {
     return `${count} записи`;
   }
   return `${count} записей`;
-}
-
-/** Ручная запись в русском счёте: «1 ручная запись», «4 ручные записи», «5 ручных записей». */
-function manualLabel(count: number): string {
-  const mod10 = count % 10;
-  const mod100 = count % 100;
-  if (mod10 === 1 && mod100 !== 11) {
-    return `${count} ручная запись`;
-  }
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
-    return `${count} ручные записи`;
-  }
-  return `${count} ручных записей`;
 }
 
 /** Сессия в русском счёте для подписи под меткой смены: «3 сессии». */
@@ -186,15 +160,26 @@ function issueLabel(session: UsageSession): string {
   return `${number} ${session.issue_title}`;
 }
 
-/** Счётчик записей: «7 записей · 3 смены и 4 ручные записи» — по половинам журнала. */
+/** Счётчик журнала: «7 записей» — без разбивки по источникам (#111). */
 function journalCount(entries: JournalEntry[]): string {
-  const shifts = entries.filter((entry) => entry.kind === 'shift').length;
-  const manual = entries.length - shifts;
-  const base = entriesLabel(entries.length);
-  if (shifts === 0 || manual === 0) {
-    return base;
+  return entriesLabel(entries.length);
+}
+
+/**
+ * Подпись источника строки (#111).
+ *
+ * У смены — «смена», у ручной записи без кода — «ручная запись», у записи с кодом —
+ * название агента из справочника. Кода в справочнике нет (удалён/не заведён) — сам код,
+ * а не пустое место и не «неизвестно».
+ */
+function sourceLabel(entry: JournalEntry, agentTitles: Record<string, string>): string {
+  if (entry.kind === 'shift') {
+    return 'смена';
   }
-  return `${base} · ${shiftsLabel(shifts)} и ${manualLabel(manual)}`;
+  if (entry.agent_code === undefined) {
+    return 'ручная запись';
+  }
+  return agentTitles[entry.agent_code] ?? entry.agent_code;
 }
 
 /** Сумма токенов строки для итога смены: складывается только для показа. */
@@ -210,6 +195,8 @@ type DetailState =
 
 type JournalRowProps = {
   entry: JournalEntry;
+  /** Названия агентов по коду: подпись источника для автоматических записей. */
+  agentTitles: Record<string, string>;
   onOpen: (shiftId: number) => void;
   /** Открыть окно пересчёта строки по текущим ценам проекта. */
   onRecalculate: (entry: JournalEntry) => void;
@@ -226,9 +213,18 @@ type JournalRowProps = {
  * остаётся пустым, чтобы две другие кнопки не сдвигались между половинами. Пустые виды
  * токенов не печатаются: ноль в этой ведомости не факт, а отсутствие факта.
  */
-function JournalRow({ entry, onOpen, onRecalculate, onDelete }: JournalRowProps): JSX.Element {
+function JournalRow({
+  entry,
+  agentTitles,
+  onOpen,
+  onRecalculate,
+  onDelete,
+}: JournalRowProps): JSX.Element {
   const isShift = entry.kind === 'shift';
   const spentOn = formatSpentOn(entry.spent_on);
+  const source = sourceLabel(entry, agentTitles);
+  const sourceIsCode = entry.kind !== 'shift' && entry.agent_code !== undefined
+    && agentTitles[entry.agent_code] === undefined;
   const period =
     entry.started_at !== undefined && entry.ended_at !== undefined
       ? formatClockRange(entry.started_at, entry.ended_at)
@@ -243,7 +239,7 @@ function JournalRow({ entry, onOpen, onRecalculate, onDelete }: JournalRowProps)
       </div>
       <div className="journal-row__source">
         <p className="journal-row__source-label" data-testid="expense-item-source">
-          {isShift ? 'смена' : 'ручная запись'}
+          <span className={sourceIsCode ? 'source-code' : undefined}>{source}</span>
         </p>
         {isShift && entry.sessions_count !== undefined && entry.reason !== undefined && (
           <p className="journal-row__source-note">
@@ -335,8 +331,17 @@ type ProjectExpensesProps = {
   project: Project;
   /** Обе половины журнала: пустой массив — журнал прочитан и пуст. */
   entries: JournalEntry[];
-  /** Итог проекта строкой с шестью знаками; `null` — журнал ещё не прочитан. */
-  total: string | null;
+  /** Сумма показанных строк периода (#111); `null` — журнал ещё не прочитан. */
+  periodTotal: string | null;
+  /** Названия агентов по коду: подпись источника записи автоматики. */
+  agentTitles: Record<string, string>;
+  /** Границы фильтра `ГГГГ-ММ-ДД`; пустая строка — граница не задана. */
+  filterFrom: string;
+  filterTo: string;
+  /** Сменить фильтр: страница перечитывает журнал с новым периодом. */
+  onFilterChange: (period: { from: string; to: string }) => void;
+  /** Сбросить период: вернуть полный журнал. */
+  onFilterReset: () => void;
   loading: boolean;
   /** Текст отказа дословно из `detail`; `null` — отказа нет. */
   errorText: string | null;
@@ -352,7 +357,12 @@ type ProjectExpensesProps = {
 export default function ProjectExpenses({
   project,
   entries,
-  total,
+  periodTotal,
+  agentTitles,
+  filterFrom,
+  filterTo,
+  onFilterChange,
+  onFilterReset,
   loading,
   errorText,
   onRetry,
@@ -367,6 +377,8 @@ export default function ProjectExpenses({
   // чужую смену на месте уже закрытой карточки.
   const detailRequest = useRef(0);
   const ready = !loading && errorText === null;
+  // Период задан хоть одной границей: пустой журнал тогда говорит о периоде, а не о проекте.
+  const filterActive = filterFrom !== '' || filterTo !== '';
   // Четыре нуля — допустимое состояние проекта, но запись с такими ценами сервер
   // отклонит, поэтому строка цен говорит об этом сама, до нажатия «Сохранить».
   const pricesUnset = [
@@ -448,19 +460,19 @@ export default function ProjectExpenses({
 
   return (
     <section className="card card--journal" aria-label="Расходы проекта" data-testid="expenses-card">
-      <div className="card__head">
-        <h2 className="card__title">Расходы проекта</h2>
-        <div className="card__tools">
+      <div className="journal-head">
+        <h2 className="journal-head__title">Расходы проекта</h2>
+        <div className="journal-head__tools">
           {ready && (
             <span className="card__meta" data-testid="expenses-count">
               {journalCount(entries)}
             </span>
           )}
-          {ready && total !== null && (
+          {ready && periodTotal !== null && (
             <div className="cost-sum">
-              <span className="cost-sum__label">Итого</span>
+              <span className="cost-sum__label">Итого за период</span>
               <span className="cost-sum__value" data-testid="expenses-total">
-                {formatCost(total)}
+                {formatCost(periodTotal)}
               </span>
             </div>
           )}
@@ -471,6 +483,46 @@ export default function ProjectExpenses({
             onClick={onCreate}
           >
             Добавить запись
+          </button>
+        </div>
+
+        <div className="journal-filter">
+          <div className="journal-filter__field">
+            <label className="journal-filter__word" htmlFor="expenses-from">
+              с
+            </label>
+            <input
+              className="field__input journal-filter__input"
+              id="expenses-from"
+              type="date"
+              value={filterFrom}
+              aria-label="Начало периода"
+              data-testid="expenses-filter-from"
+              onChange={(event) => onFilterChange({ from: event.target.value, to: filterTo })}
+            />
+          </div>
+          <div className="journal-filter__field">
+            <label className="journal-filter__word" htmlFor="expenses-to">
+              по
+            </label>
+            <input
+              className="field__input journal-filter__input"
+              id="expenses-to"
+              type="date"
+              value={filterTo}
+              aria-label="Конец периода"
+              data-testid="expenses-filter-to"
+              onChange={(event) => onFilterChange({ from: filterFrom, to: event.target.value })}
+            />
+          </div>
+          <button
+            className="btn btn--row journal-filter__reset"
+            type="button"
+            data-testid="expenses-filter-reset"
+            disabled={filterFrom === '' && filterTo === ''}
+            onClick={onFilterReset}
+          >
+            Сбросить
           </button>
         </div>
       </div>
@@ -567,11 +619,17 @@ export default function ProjectExpenses({
 
       {detail.status === 'closed' && ready && entries.length === 0 && (
         <div className="card__body" data-testid="expenses-empty">
-          <p className="state__line">Пока нет записей</p>
-          <p className="state__hint">
-            Смены приходят сами, когда отдел закрывает смену проекта. Ручную запись добавьте
-            кнопкой «Добавить запись».
-          </p>
+          {filterActive ? (
+            <p className="state__line">За выбранный период записей нет</p>
+          ) : (
+            <>
+              <p className="state__line">Пока нет записей</p>
+              <p className="state__hint">
+                Смены приходят сами, когда отдел закрывает смену проекта. Ручную запись добавьте
+                кнопкой «Добавить запись».
+              </p>
+            </>
+          )}
         </div>
       )}
 
@@ -581,6 +639,7 @@ export default function ProjectExpenses({
             <JournalRow
               key={`${entry.kind}-${entry.id}`}
               entry={entry}
+              agentTitles={agentTitles}
               onOpen={openShift}
               onRecalculate={onRecalculate}
               onDelete={onDelete}

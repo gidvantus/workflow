@@ -47,6 +47,9 @@ class JournalEntry(BaseModel):
     tokens: UsageTokens
     # Сумма строки — снимок на момент записи, строка ровно с шестью знаками.
     amount: str
+    # Код агента, записавшего строку автоматикой (#111); у ручной записи и у смены его нет,
+    # и `response_model_exclude_none` не присылает `null`.
+    agent_code: str | None = None
     # У смены: интервал, причина закрытия и число сессий, вошедших в её сумму.
     started_at: datetime | None = None
     ended_at: datetime | None = None
@@ -108,6 +111,9 @@ class ExpenseCreate(BaseModel):
 
     spent_on: str | int | float | None = None
     tokens: JournalTokensInput | None = None
+    # Код агента-автоматики (#111): необязателен, проверяется ручкой тем же текстом, что у
+    # `/api/agents`. Пустое или отсутствующее значение — ручная запись (`NULL`).
+    agent_code: Any = None
 
 
 class _ExpenseTotal(BaseModel):
@@ -127,18 +133,30 @@ class _ExpenseTotal(BaseModel):
 
 
 class ExpenseListResponse(_ExpenseTotal):
-    """Ответ `GET .../expenses`: итог проекта и обе половины журнала одним списком.
+    """Ответ `GET .../expenses`: итог проекта, итог периода и обе половины журнала.
 
     `total` — хранимая стоимость проекта (`projects.total_cost`), а не сумма прочитанных
     строк: смену прибавляет ручка приёма смены, ручную запись — ручка записи, и обе
     прибавляют уже округлённые суммы; пересчёт и удаление пересобирают его суммой строк.
-    Пустой журнал — `{"total": "0.000000", "items": []}`.
+
+    `period_total` — сумма `amount` только показанных строк (#111), через `Decimal`. Без
+    фильтра он равен сумме всего журнала и на согласованных данных сходится с `total`;
+    паспорт проекта берёт `total` и фильтром не меняется.
+
+    Пустой журнал — `{"total": "0.000000", "period_total": "0.000000", "items": []}`.
 
     Порядок строк задаёт сервер (`spent_on DESC, sort_at DESC, id DESC`): фронт его не
     пересортировывает.
     """
 
+    period_total: str
     items: list[JournalEntry]
+
+    @field_validator("period_total", mode="before")
+    @classmethod
+    def _format_period_total(cls, value: object) -> str:
+        """Та же форма денег, что у `total`: сумма отфильтрованных строк."""
+        return format_cost(value)
 
 
 class ExpenseRecalculated(_ExpenseTotal):

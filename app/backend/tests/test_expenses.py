@@ -174,7 +174,7 @@ def test_empty_journal_returns_zero_total(client: TestClient) -> None:
     response = client.get(f"/api/projects/{project['id']}/expenses")
 
     assert response.status_code == status.HTTP_200_OK
-    assert response.json() == {"total": "0.000000", "items": []}
+    assert response.json() == {"total": "0.000000", "period_total": "0.000000", "items": []}
 
 
 def test_get_returns_404_for_unknown_project(client: TestClient) -> None:
@@ -355,7 +355,7 @@ def test_journal_shows_only_own_project_records(client: TestClient) -> None:
 
     response = client.get(f"/api/projects/{mine['id']}/expenses")
 
-    assert response.json() == {"total": "0.405000", "items": [body]}
+    assert response.json() == {"total": "0.405000", "period_total": "0.405000", "items": [body]}
 
 
 def test_task_cost_does_not_change_project_total(client: TestClient) -> None:
@@ -447,7 +447,7 @@ def test_shift_of_other_project_does_not_leak_into_journal(machine: TestClient) 
 
     body = machine.get(f"/api/projects/{mine['id']}/expenses").json()
 
-    assert body == {"total": "0.000000", "items": []}
+    assert body == {"total": "0.000000", "period_total": "0.000000", "items": []}
 
 
 def _assign_code(machine: TestClient, project_id: int, code: str) -> None:
@@ -519,7 +519,7 @@ def test_post_without_prices_refuses(client: TestClient) -> None:
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert response.json()["detail"] == api.NO_PRICES
     journal = client.get(f"/api/projects/{project['id']}/expenses").json()
-    assert journal == {"total": "0.000000", "items": []}
+    assert journal == {"total": "0.000000", "period_total": "0.000000", "items": []}
 
 
 def test_post_with_zero_prices_only_refuses(client: TestClient) -> None:
@@ -884,7 +884,11 @@ def test_recalculate_manual_uses_current_prices(client: TestClient) -> None:
         "amount": "0.810000",
     }
     journal = client.get(f"/api/projects/{project['id']}/expenses").json()
-    assert journal == {"total": "0.810000", "items": [body["item"]]}
+    assert journal == {
+        "total": "0.810000",
+        "period_total": "0.810000",
+        "items": [body["item"]],
+    }
 
 
 def test_recalculate_shift_rewrites_session_costs_and_rates(machine: TestClient) -> None:
@@ -1024,7 +1028,7 @@ def test_delete_shift_removes_shift_and_its_sessions(machine: TestClient) -> Non
     assert response.status_code == status.HTTP_200_OK, response.text
     assert response.json() == {"total": "0.405000"}
     journal = machine.get(f"/api/projects/{project['id']}/expenses").json()
-    assert journal == {"total": "0.405000", "items": [manual]}
+    assert journal == {"total": "0.405000", "period_total": "0.405000", "items": [manual]}
 
     detail = machine.get(f"/api/usage/shifts/{shift_id}")
     assert detail.status_code == status.HTTP_404_NOT_FOUND
@@ -1300,3 +1304,178 @@ def test_recalculate_shift_overflow_refuses_without_touching_shift(machine: Test
     assert detail["cost_usd"] == "270000.000000"
     assert detail["rates"]["inputUsdPerM"] == 0.27
     assert detail["sessions"][0]["cost_usd"] == "270000.000000"
+
+
+# ── период журнала и код агента (#111) ──────────────────────────────────────
+
+
+def _period(client: TestClient, project_id: int, **params: str) -> Any:
+    """Прочитать журнал с периодом в query: границы передаются как `from`/`to`."""
+    return client.get(f"/api/projects/{project_id}/expenses", params=params)
+
+
+def _three_days(client: TestClient) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Три ручные записи по 0,27 $ за 17, 18 и 19 ноября."""
+    project = _create_project(client, **ACCEPTANCE_PRICES)
+    first = _post(client, project["id"], spent_on="2026-11-17", **{"in": 1_000_000})
+    _post(client, project["id"], spent_on="2026-11-18", **{"in": 1_000_000})
+    third = _post(client, project["id"], spent_on="2026-11-19", **{"in": 1_000_000})
+    return project, first, third
+
+
+def test_period_from_is_inclusive(client: TestClient) -> None:
+    """`from` включает свою дату: строки с дня границы и позже, итог — их сумма."""
+    project, _, third = _three_days(client)
+
+    response = _period(client, project["id"], **{"from": "2026-11-18"})
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    body = response.json()
+    assert [item["spent_on"] for item in body["items"]] == ["2026-11-19", "2026-11-18"]
+    assert body["items"][0]["id"] == third["id"]
+    assert body["period_total"] == "0.540000"
+    assert body["total"] == "0.810000"
+
+
+def test_period_to_is_inclusive(client: TestClient) -> None:
+    """`to` включает свою дату: строки по день границы, итог — их сумма."""
+    project, first, _ = _three_days(client)
+
+    body = _period(client, project["id"], to="2026-11-18").json()
+
+    assert [item["spent_on"] for item in body["items"]] == ["2026-11-18", "2026-11-17"]
+    assert body["items"][1]["id"] == first["id"]
+    assert body["period_total"] == "0.540000"
+
+
+def test_period_both_bounds_inclusive(client: TestClient) -> None:
+    """Обе границы включительно: один день даёт одну строку и её сумму."""
+    project, _, _ = _three_days(client)
+
+    body = _period(client, project["id"], **{"from": "2026-11-18", "to": "2026-11-18"}).json()
+
+    assert [item["spent_on"] for item in body["items"]] == ["2026-11-18"]
+    assert body["period_total"] == "0.270000"
+    assert body["total"] == "0.810000"
+
+
+def test_period_without_rows_returns_zero_period_total(client: TestClient) -> None:
+    """Пустой период: строк нет, `period_total` — ноль, `total` проекта прежний."""
+    project, _, _ = _three_days(client)
+
+    body = _period(client, project["id"], **{"from": "2026-11-20", "to": "2026-11-21"}).json()
+
+    assert body == {"total": "0.810000", "period_total": "0.000000", "items": []}
+
+
+def test_period_total_equals_total_without_filter(client: TestClient) -> None:
+    """Без фильтра `period_total` равен сумме всех строк и на согласованных данных — `total`."""
+    project, _, _ = _three_days(client)
+
+    body = client.get(f"/api/projects/{project['id']}/expenses").json()
+
+    assert body["period_total"] == body["total"] == "0.810000"
+
+
+def test_period_filters_shifts_by_ended_day(machine: TestClient) -> None:
+    """Смена фильтруется по своему дню `ended_at` (UTC), как и показывается в строке."""
+    project = _create_project(machine, code="workflow", **ACCEPTANCE_PRICES)
+    _post(machine, project["id"], spent_on="2026-11-19", **{"in": 1_000_000})
+    _post_shift(machine, project_ref="workflow")
+
+    body = _period(machine, project["id"], **{"from": "2026-11-01", "to": "2026-11-30"}).json()
+
+    assert [item["kind"] for item in body["items"]] == ["manual"]
+    assert body["period_total"] == "0.270000"
+    assert body["total"] == "0.540000"
+
+
+@pytest.mark.parametrize("value", ["05.11.2026", "2026-11-5", "2026-02-30", "", "вчера"])
+def test_period_bad_date_refuses(client: TestClient, value: str) -> None:
+    """Неверная дата периода — свой текст `422`, а не текст даты записи."""
+    project = _create_project(client, **ACCEPTANCE_PRICES)
+
+    response = _period(client, project["id"], **{"from": value})
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["detail"] == api.PERIOD_DATE_INVALID
+
+
+def test_period_from_after_to_refuses(client: TestClient) -> None:
+    """Начало позже конца — отказ `422 «Начало периода позже конца»`."""
+    project = _create_project(client, **ACCEPTANCE_PRICES)
+
+    response = _period(client, project["id"], **{"from": "2026-11-20", "to": "2026-11-19"})
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["detail"] == api.PERIOD_ORDER_INVALID
+
+
+def test_post_with_agent_code_stores_and_returns_it(client: TestClient) -> None:
+    """`agent_code` сохраняется в строке и приезжает в ответе `POST` и в журнале."""
+    project = _create_project(client, **ACCEPTANCE_PRICES)
+
+    body = _post(client, project["id"], agent_code="opencode")
+
+    assert body["agent_code"] == "opencode"
+    journal = client.get(f"/api/projects/{project['id']}/expenses").json()
+    assert journal["items"][0]["agent_code"] == "opencode"
+
+
+def test_post_without_agent_code_is_manual_and_omits_key(client: TestClient) -> None:
+    """Отсутствующий, `null` и пустой код — ручная запись: ключа `agent_code` в ответе нет."""
+    project = _create_project(client, **ACCEPTANCE_PRICES)
+
+    for payload in ({}, {"agent_code": None}, {"agent_code": "  "}):
+        body = _post(client, project["id"], **payload)
+        assert "agent_code" not in body
+
+
+@pytest.mark.parametrize(
+    ("value", "detail"),
+    [
+        ("OpenCode", api.CODE_FORMAT),
+        ("-opencode", api.CODE_FORMAT),
+        ("open_code", api.CODE_FORMAT),
+        ("a" * (api.CODE_MAX_LENGTH + 1), api.CODE_TOO_LONG),
+        (5, api.CODE_FORMAT),
+    ],
+)
+def test_post_bad_agent_code_refuses(client: TestClient, value: Any, detail: str) -> None:
+    """Не слаг или слишком длинный код — те же тексты, что у `/api/agents`."""
+    project = _create_project(client, **ACCEPTANCE_PRICES)
+
+    response = client.post(
+        f"/api/projects/{project['id']}/expenses",
+        json=_expense_body(agent_code=value),
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["detail"] == detail
+
+
+def test_post_accepts_agent_code_missing_from_directory(client: TestClient) -> None:
+    """Живость кода не проверяется: код — снимок, запись проходит и без строки в справочнике."""
+    project = _create_project(client, **ACCEPTANCE_PRICES)
+
+    body = _post(client, project["id"], agent_code="runner-legacy")
+
+    assert body["agent_code"] == "runner-legacy"
+
+
+def test_shift_row_has_no_agent_code(machine: TestClient) -> None:
+    """У смены кода агента нет: ключ не приезжает вовсе."""
+    project = _create_project(machine, code="workflow", **ACCEPTANCE_PRICES)
+    _post_shift(machine, project_ref="workflow")
+
+    body = machine.get(f"/api/projects/{project['id']}/expenses").json()
+
+    assert body["items"][0]["kind"] == "shift"
+    assert "agent_code" not in body["items"][0]
+
+
+def test_expense_model_has_nullable_agent_code_column() -> None:
+    """Колонка `agent_code` есть в модели и допускает `NULL` — миграция аддитивная."""
+    column = ProjectExpense.__table__.columns["agent_code"]
+    assert column.nullable is True
+    assert column.type.length == 50

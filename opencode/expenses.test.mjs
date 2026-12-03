@@ -1,6 +1,6 @@
-// Проверки суточного расхода OpenCode: календарь, разложение ходов по дням,
-// привязка сессии к проекту и запись в журнал без сети. Сервер и OpenCode
-// поддельные, файлы — во временном каталоге.
+// Проверки внутридневного расхода OpenCode: календарь, разложение ходов по дням,
+// привязка сессии к проекту, прирост по дельте и запись в журнал без сети. Сервер и
+// OpenCode поддельные, файлы — во временном каталоге.
 // Запуск: node opencode/expenses.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -9,13 +9,14 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   bucketMessages,
-  completedDays,
   contractTokens,
+  deltaTokens,
   isDay,
   messagesSince,
   noPrices,
   normalizeRepo,
   opencodePages,
+  pendingDays,
   tick,
 } from './expenses.mjs'
 
@@ -40,7 +41,6 @@ function tokens(input, output, reasoning = 0, cacheRead = 0, cacheWrite = 0) {
 
 function fake(sessions, overrides = {}) {
   const posts = []
-  const journals = new Map()
   const deps = {
     loadWebProjects: async () => [
       { id: 5, code: 'workflow', repo_url: 'https://github.com/gidvantus/workflow' },
@@ -50,7 +50,6 @@ function fake(sessions, overrides = {}) {
       sessions,
       messagesOf: async (session) => session.messages || [],
     }),
-    loadJournal: async (projectId) => ({ items: journals.get(projectId) || [] }),
     postExpense: async (projectId, body) => {
       posts.push({ projectId, body })
       return { status: 201, body: { id: posts.length, amount: '0.100000' } }
@@ -58,19 +57,33 @@ function fake(sessions, overrides = {}) {
     repoOf: () => 'git@github.com:gidvantus/workflow.git',
     ...overrides,
   }
-  return { deps, posts, journals }
+  return { deps, posts }
 }
 
-test('календарь: первый запуск берёт только вчера, догон ограничен', () => {
+function readState(file) {
+  return JSON.parse(fs.readFileSync(file, 'utf8'))
+}
+
+test('календарь: сегодня в плане, вчера — ради остатка, догон ограничен', () => {
   const now = new Date(2026, 11, 1, 0, 5)
-  assert.deepEqual(completedDays(null, now), { days: ['2026-11-30'], skipped: [] })
-  assert.deepEqual(completedDays('2026-11-29', now), { days: ['2026-11-30'], skipped: [] })
-  assert.deepEqual(completedDays('2026-11-30', now), { days: [], skipped: [] })
-  const backfill = completedDays('2026-11-20', now, 3)
-  assert.deepEqual(backfill.days, ['2026-11-28', '2026-11-29', '2026-11-30'])
-  assert.equal(backfill.skipped.length, 7)
-  assert.deepEqual(completedDays('2026-10-31', new Date(2026, 10, 2, 1), 7).days,
-    ['2026-11-01'])
+  assert.deepEqual(pendingDays(null, now), { days: ['2026-12-01'], skipped: [] })
+  // lastDay — сегодня: перечитываем только сегодня ради прироста.
+  assert.deepEqual(pendingDays('2026-12-01', now), { days: ['2026-12-01'], skipped: [] })
+  // lastDay — вчера: вчерашний остаток плюс сегодня.
+  assert.deepEqual(pendingDays('2026-11-30', now), {
+    days: ['2026-11-30', '2026-12-01'],
+    skipped: [],
+  })
+  // Старый lastDay: дни после него по сегодня.
+  assert.deepEqual(pendingDays('2026-11-29', now), {
+    days: ['2026-11-30', '2026-12-01'],
+    skipped: [],
+  })
+  const backfill = pendingDays('2026-11-20', now, 3)
+  assert.deepEqual(backfill.days, ['2026-11-29', '2026-11-30', '2026-12-01'])
+  assert.equal(backfill.skipped.length, 8)
+  assert.deepEqual(pendingDays('2026-10-31', new Date(2026, 10, 2, 1), 7).days,
+    ['2026-11-01', '2026-11-02'])
   assert.equal(isDay('2026-02-30'), false)
   assert.equal(isDay('30.11.2026'), false)
 })
@@ -88,6 +101,24 @@ test('ходы: день берётся по локальному времени
     cacheRead: 100,
     cacheWrite: 7,
   })
+})
+
+test('дельта: только положительный прирост, без списания вниз', () => {
+  assert.deepEqual(
+    deltaTokens(
+      { in: 30, out: 5, cacheRead: 0, cacheWrite: 0 },
+      { in: 10, out: 5, cacheRead: 0, cacheWrite: 0 },
+    ),
+    { in: 20, out: 0, cacheRead: 0, cacheWrite: 0 },
+  )
+  assert.deepEqual(
+    deltaTokens({ in: 1, out: 1, cacheRead: 1, cacheWrite: 1 }, undefined),
+    { in: 1, out: 1, cacheRead: 1, cacheWrite: 1 },
+  )
+  assert.deepEqual(
+    deltaTokens({ in: 1, out: 0, cacheRead: 0, cacheWrite: 0 }, { in: 5, out: 0, cacheRead: 0, cacheWrite: 0 }),
+    { in: 0, out: 0, cacheRead: 0, cacheWrite: 0 },
+  )
 })
 
 test('репозиторий: ссылки с хостом, git@ и слаг сводятся к одному виду', () => {
@@ -146,105 +177,172 @@ test('OpenCode: страницы склеиваются, ходы старше �
   assert.equal(calls.filter((url) => url.includes('/message')).length, 1)
 })
 
-test('тик: вчерашние ходы одного проекта — одна запись, повторный тик молчит', async () => {
+test('тик: сегодняшние ходы пишутся сразу, с agent_code', async () => {
   const state = statePath()
   const { deps, posts } = fake([{
     id: 's1',
     projectID: 'pid',
-    time: { updated: at(2026, 11, 30, 23) },
-    messages: [
-      message(at(2026, 11, 30), tokens(10, 2, 3, 100, 0)),
-      message(at(2026, 11, 29), tokens(50, 50)),
-    ],
+    time: { updated: at(2026, 12, 1, 11) },
+    messages: [message(at(2026, 12, 1, 10), tokens(10, 2, 3, 100, 0))],
   }])
 
-  const first = await tick({
+  const result = await tick({
     state,
-    now: new Date(2026, 11, 1, 0, 5),
+    now: new Date(2026, 11, 1, 12, 0),
     settings: SETTINGS,
     deps,
   })
+
   assert.equal(posts.length, 1)
   assert.equal(posts[0].projectId, 5)
   assert.deepEqual(posts[0].body, {
-    spent_on: '2026-11-30',
+    spent_on: '2026-12-01',
     tokens: { in: 10, out: 5, cacheRead: 100, cacheWrite: 0 },
+    agent_code: 'opencode',
   })
-  assert.equal(first.lastDayAfter, '2026-11-30')
-  assert.equal(first.days[0].projects[0].status, 'sent')
-  assert.equal(JSON.parse(fs.readFileSync(state, 'utf8')).lastDay, '2026-11-30')
-
-  const second = await tick({
-    state,
-    now: new Date(2026, 11, 1, 0, 10),
-    settings: SETTINGS,
-    deps,
-  })
-  assert.equal(posts.length, 1)
-  assert.equal(second.note, 'прошедшие сутки уже обработаны')
+  assert.equal(result.days[0].projects[0].status, 'sent')
+  const saved = readState(state)
+  assert.equal(saved.version, 2)
+  assert.equal(saved.lastDay, '2026-12-01')
+  assert.deepEqual(saved.posted['2026-12-01']['5'], { in: 10, out: 5, cacheRead: 100, cacheWrite: 0 })
 })
 
-test('тик: незакрытый ход прошлых суток откладывает день', async () => {
+test('тик: повтор без новых токенов не пишет', async () => {
   const state = statePath()
   const { deps, posts } = fake([{
     id: 's1',
     projectID: 'pid',
-    time: {
-      created: at(2026, 11, 30, 10),
-      updated: at(2026, 11, 30, 23),
-      busy: at(2026, 11, 30, 23),
-      idle: at(2026, 11, 30, 22),
+    time: { updated: at(2026, 12, 1, 11) },
+    messages: [message(at(2026, 12, 1, 10), tokens(10, 2))],
+  }])
+
+  await tick({ state, now: new Date(2026, 11, 1, 12, 0), settings: SETTINGS, deps })
+  const second = await tick({ state, now: new Date(2026, 11, 1, 12, 5), settings: SETTINGS, deps })
+
+  assert.equal(posts.length, 1)
+  assert.equal(second.days[0].projects[0].status, 'unchanged')
+})
+
+test('тик: прирост пишется только дельтой', async () => {
+  const state = statePath()
+  const messages = [message(at(2026, 12, 1, 10), tokens(10, 2))]
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: { updated: at(2026, 12, 1, 11) },
+    messages,
+  }])
+
+  await tick({ state, now: new Date(2026, 11, 1, 12, 0), settings: SETTINGS, deps })
+  messages.push(message(at(2026, 12, 1, 11), tokens(20, 0)))
+  await tick({ state, now: new Date(2026, 11, 1, 12, 5), settings: SETTINGS, deps })
+
+  assert.equal(posts.length, 2)
+  assert.deepEqual(posts[1].body.tokens, { in: 20, out: 0, cacheRead: 0, cacheWrite: 0 })
+  assert.deepEqual(readState(state).posted['2026-12-01']['5'], {
+    in: 30,
+    out: 2,
+    cacheRead: 0,
+    cacheWrite: 0,
+  })
+})
+
+test('тик: ручная запись больше не блокирует автоматику', async () => {
+  const state = statePath()
+  let journalReads = 0
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: { updated: at(2026, 12, 1, 11) },
+    messages: [message(at(2026, 12, 1, 10), tokens(10, 2))],
+  }], {
+    loadJournal: async () => {
+      journalReads += 1
+      return { items: [{ kind: 'manual', spent_on: '2026-12-01' }] }
     },
-    messages: [message(at(2026, 11, 30), tokens(10, 2))],
-  }])
+  })
 
-  const result = await tick({ state, now: new Date(2026, 11, 1, 0, 5), settings: SETTINGS, deps })
-  assert.equal(posts.length, 0)
-  assert.match(result.error, /ещё пишет/)
-  assert.equal(result.lastDayAfter, null)
+  const result = await tick({ state, now: new Date(2026, 11, 1, 12, 0), settings: SETTINGS, deps })
+
+  assert.equal(journalReads, 0)
+  assert.equal(posts.length, 1)
+  assert.equal(result.days[0].projects[0].status, 'sent')
 })
 
-test('тик: ручная запись за день останавливает авто-запись', async () => {
+test('тик: после полуночи остаток дня дописывается, а не дублируется', async () => {
   const state = statePath()
-  const { deps, posts, journals } = fake([{
+  const messages = [message(at(2026, 11, 30, 10), tokens(10, 2))]
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: { updated: at(2026, 11, 30, 23) },
+    messages,
+  }])
+
+  // Внутри дня: записан первый кусок.
+  await tick({ state, now: new Date(2026, 10, 30, 12, 0), settings: SETTINGS, deps })
+  assert.equal(posts.length, 1)
+  assert.deepEqual(posts[0].body.tokens, { in: 10, out: 2, cacheRead: 0, cacheWrite: 0 })
+
+  // Хвост дня дописался, наступила полночь: дописывается только остаток.
+  messages.push(message(at(2026, 11, 30, 23), tokens(20, 0)))
+  const after = await tick({ state, now: new Date(2026, 11, 1, 0, 5), settings: SETTINGS, deps })
+
+  assert.equal(posts.length, 2)
+  assert.equal(posts[1].body.spent_on, '2026-11-30')
+  assert.deepEqual(posts[1].body.tokens, { in: 20, out: 0, cacheRead: 0, cacheWrite: 0 })
+  assert.ok(after.days.some((item) => item.day === '2026-11-30'))
+  const saved = readState(state)
+  assert.equal(saved.lastDay, '2026-12-01')
+  assert.equal(saved.posted['2026-11-30'], undefined)
+})
+
+test('тик: старое состояние версии 1 читается', async () => {
+  const state = statePath()
+  fs.writeFileSync(state, JSON.stringify({ version: 1, lastDay: '2026-11-29' }))
+  const { deps, posts } = fake([{
     id: 's1',
     projectID: 'pid',
     time: { updated: at(2026, 11, 30, 23) },
     messages: [message(at(2026, 11, 30), tokens(10, 2))],
   }])
-  journals.set(5, [{ kind: 'manual', spent_on: '2026-11-30' }])
 
-  const result = await tick({ state, now: new Date(2026, 11, 1, 0, 5), settings: SETTINGS, deps })
-  assert.equal(posts.length, 0)
-  assert.equal(result.days[0].projects[0].status, 'skipped')
-  assert.match(result.days[0].projects[0].reason, /ручная запись/)
+  const result = await tick({ state, now: new Date(2026, 10, 30, 23, 50), settings: SETTINGS, deps })
+
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].body.spent_on, '2026-11-30')
   assert.equal(result.lastDayAfter, '2026-11-30')
+  const saved = readState(state)
+  assert.equal(saved.version, 2)
+  assert.equal(saved.lastDay, '2026-11-30')
 })
 
-test('тик: незаполненные цены — окончательный пропуск, день закрыт', async () => {
+test('тик: незаполненные цены — окончательный пропуск, день идёт дальше', async () => {
   const state = statePath()
-  const { deps } = fake([{
+  const { deps, posts } = fake([{
     id: 's1',
     projectID: 'pid',
-    time: { updated: at(2026, 11, 30, 23) },
-    messages: [message(at(2026, 11, 30), tokens(10, 2))],
+    time: { updated: at(2026, 12, 1, 11) },
+    messages: [message(at(2026, 12, 1, 10), tokens(10, 2))],
   }], {
     postExpense: async () => ({ status: 422, body: { detail: 'Цены проекта не заполнены' } }),
   })
 
-  const result = await tick({ state, now: new Date(2026, 11, 1, 0, 5), settings: SETTINGS, deps })
+  const result = await tick({ state, now: new Date(2026, 11, 1, 12, 0), settings: SETTINGS, deps })
+
+  assert.equal(posts.length, 0)
   assert.equal(result.days[0].projects[0].status, 'skipped')
-  assert.equal(result.lastDayAfter, '2026-11-30')
+  assert.equal(result.lastDayAfter, '2026-12-01')
   assert.equal(result.error, null)
 })
 
-test('тик: нулевые цены — пропуск без POST, день закрыт', async () => {
+test('тик: нулевые цены — пропуск без POST', async () => {
   const state = statePath()
   const { deps, posts } = fake([{
     id: 's1',
     projectID: 'pid',
-    time: { updated: at(2026, 11, 30, 23) },
-    messages: [message(at(2026, 11, 30), tokens(10, 2))],
+    time: { updated: at(2026, 12, 1, 11) },
+    messages: [message(at(2026, 12, 1, 10), tokens(10, 2))],
   }], {
     loadWebProjects: async () => [{
       id: 5,
@@ -257,21 +355,21 @@ test('тик: нулевые цены — пропуск без POST, день �
     }],
   })
 
-  const result = await tick({ state, now: new Date(2026, 11, 1, 0, 5), settings: SETTINGS, deps })
+  const result = await tick({ state, now: new Date(2026, 11, 1, 12, 0), settings: SETTINGS, deps })
+
   assert.equal(posts.length, 0)
   assert.equal(result.days[0].projects[0].status, 'skipped')
   assert.match(result.days[0].projects[0].reason, /цены/)
-  assert.equal(result.lastDayAfter, '2026-11-30')
 })
 
-test('тик: сеть упала — день не закрыт и повторяется', async () => {
+test('тик: сеть упала — состояние не двигается и прирост повторяется', async () => {
   const state = statePath()
   let fail = true
   const { deps, posts } = fake([{
     id: 's1',
     projectID: 'pid',
-    time: { updated: at(2026, 11, 30, 23) },
-    messages: [message(at(2026, 11, 30), tokens(10, 2))],
+    time: { updated: at(2026, 12, 1, 11) },
+    messages: [message(at(2026, 12, 1, 10), tokens(10, 2))],
   }], {
     postExpense: async (projectId, body) => {
       if (fail) throw new Error('сеть недоступна')
@@ -280,15 +378,15 @@ test('тик: сеть упала — день не закрыт и повтор
     },
   })
 
-  const first = await tick({ state, now: new Date(2026, 11, 1, 0, 5), settings: SETTINGS, deps })
+  const first = await tick({ state, now: new Date(2026, 11, 1, 12, 0), settings: SETTINGS, deps })
   assert.equal(first.lastDayAfter, null)
   assert.match(first.error, /не записалась/)
-  assert.equal(fs.existsSync(state) ? JSON.parse(fs.readFileSync(state, 'utf8')).lastDay : null, null)
+  assert.equal(fs.existsSync(state) ? readState(state).lastDay : null, null)
 
   fail = false
-  const second = await tick({ state, now: new Date(2026, 11, 1, 0, 10), settings: SETTINGS, deps })
+  const second = await tick({ state, now: new Date(2026, 11, 1, 12, 5), settings: SETTINGS, deps })
   assert.equal(posts.length, 1)
-  assert.equal(second.lastDayAfter, '2026-11-30')
+  assert.equal(second.lastDayAfter, '2026-12-01')
 })
 
 test('тик: два проекта — две записи, сессия вне веба не считается', async () => {
@@ -308,20 +406,20 @@ test('тик: два проекта — две записи, сессия вне
         {
           id: 's1',
           projectID: 'p-workflow',
-          time: { updated: at(2026, 11, 30, 23) },
-          messages: [message(at(2026, 11, 30), tokens(10, 2))],
+          time: { updated: at(2026, 12, 1, 11) },
+          messages: [message(at(2026, 12, 1, 10), tokens(10, 2))],
         },
         {
           id: 's2',
           projectID: 'p-vahta',
-          time: { updated: at(2026, 11, 30, 23) },
-          messages: [message(at(2026, 11, 30), tokens(7, 1))],
+          time: { updated: at(2026, 12, 1, 11) },
+          messages: [message(at(2026, 12, 1, 10), tokens(7, 1))],
         },
         {
           id: 's3',
           projectID: 'p-other',
-          time: { updated: at(2026, 11, 30, 23) },
-          messages: [message(at(2026, 11, 30), tokens(1000, 1000))],
+          time: { updated: at(2026, 12, 1, 11) },
+          messages: [message(at(2026, 12, 1, 10), tokens(1000, 1000))],
         },
       ],
       messagesOf: async (session) => session.messages,
@@ -333,29 +431,30 @@ test('тик: два проекта — две записи, сессия вне
     })[directory],
   })
 
-  const result = await tick({ state, now: new Date(2026, 11, 1, 0, 5), settings: SETTINGS, deps })
+  const result = await tick({ state, now: new Date(2026, 11, 1, 12, 0), settings: SETTINGS, deps })
   assert.deepEqual(posts.map((item) => item.projectId).sort(), [1, 5])
   assert.equal(result.unmapped.length, 1)
   assert.equal(result.days[0].projects.length, 2)
 })
 
-test('тик: dry-run показывает, но не пишет и не двигает состояние', async () => {
+test('тик: dry-run показывает дельту, но не пишет и не двигает состояние', async () => {
   const state = statePath()
   const { deps, posts } = fake([{
     id: 's1',
     projectID: 'pid',
-    time: { updated: at(2026, 11, 30, 23) },
-    messages: [message(at(2026, 11, 30), tokens(10, 2))],
+    time: { updated: at(2026, 12, 1, 11) },
+    messages: [message(at(2026, 12, 1, 10), tokens(10, 2))],
   }])
 
   const result = await tick({
     state,
-    now: new Date(2026, 11, 1, 0, 5),
+    now: new Date(2026, 11, 1, 12, 0),
     settings: SETTINGS,
     deps,
     dryRun: true,
   })
   assert.equal(posts.length, 0)
   assert.equal(result.days[0].projects[0].status, 'would-post')
+  assert.deepEqual(result.days[0].projects[0].tokens, { in: 10, out: 2, cacheRead: 0, cacheWrite: 0 })
   assert.equal(fs.existsSync(state), false)
 })

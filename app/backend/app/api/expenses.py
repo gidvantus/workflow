@@ -29,10 +29,11 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
+from app.api.agents import CODE_FORMAT, CODE_MAX_LENGTH, CODE_PATTERN, CODE_TOO_LONG
 from app.api.projects import (
     PROJECT_NOT_FOUND,
     _get_alive_project,
@@ -97,6 +98,8 @@ CONTRACT_TOKENS: tuple[tuple[str, str], ...] = (
 )
 
 SPENT_ON_INVALID = "Дата указывается как ГГГГ-ММ-ДД, например 2026-11-05"
+PERIOD_DATE_INVALID = "Дата периода указывается как ГГГГ-ММ-ДД, например 2026-11-05"
+PERIOD_ORDER_INVALID = "Начало периода позже конца"
 TOKENS_INVALID = "Количество токенов указывается целым неотрицательным числом"
 NO_TOKENS = "Укажите хотя бы одно количество токенов"
 NO_PRICES = "Цены проекта не заполнены"
@@ -124,6 +127,44 @@ def validate_spent_on(value: object) -> date:
         return date.fromisoformat(text)
     except ValueError as error:
         raise _reject(SPENT_ON_INVALID) from error
+
+
+def validate_period_date(value: object) -> date:
+    """Граница периода `ГГГГ-ММ-ДД`: вернуть `date` или отказать `422` текстом периода.
+
+    Тот же разбор, что у `spent_on`, но свой текст отказа: период — часть запроса чтения,
+    и его ошибка не должна звучать как ошибка записи.
+    """
+    if not isinstance(value, str):
+        raise _reject(PERIOD_DATE_INVALID)
+    text = value.strip()
+    if not DATE_PATTERN.match(text):
+        raise _reject(PERIOD_DATE_INVALID)
+    try:
+        return date.fromisoformat(text)
+    except ValueError as error:
+        raise _reject(PERIOD_DATE_INVALID) from error
+
+
+def validate_agent_code(value: object) -> str | None:
+    """Код агента автоматики (#111): слаг или `None` для ручной записи.
+
+    Пустая строка, `None` и отсутствие значения — ручная запись; непустое значение
+    проверяется теми же правилами и текстами, что код агента в `/api/agents`. Живость
+    кода не проверяется: это снимок, как `project_title` у смены.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise _reject(CODE_FORMAT)
+    text = value.strip()
+    if text == "":
+        return None
+    if len(text) > CODE_MAX_LENGTH:
+        raise _reject(CODE_TOO_LONG)
+    if not CODE_PATTERN.match(text):
+        raise _reject(CODE_FORMAT)
+    return text
 
 
 def validate_tokens(value: object) -> int:
@@ -267,6 +308,7 @@ def _manual_entry(expense: ProjectExpense) -> JournalEntry:
             expense.tokens_cache_write,
         ),
         amount=expense.amount,
+        agent_code=expense.agent_code,
     )
 
 
@@ -320,10 +362,25 @@ def _merged(
     summary="Журнал расходов проекта",
     responses={
         status.HTTP_404_NOT_FOUND: {"description": f"Проекта нет: «{PROJECT_NOT_FOUND}»."},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {
+            "description": (
+                f"Дата периода не по формату: «{PERIOD_DATE_INVALID}»; "
+                f"начало позже конца: «{PERIOD_ORDER_INVALID}»."
+            ),
+        },
     },
 )
-def list_expenses(project_id: int, db: DbSession) -> ExpenseListResponse:
-    """Обе половины журнала одного проекта и хранимый итог проекта.
+def list_expenses(
+    project_id: int,
+    db: DbSession,
+    from_date: Annotated[str | None, Query(alias="from")] = None,
+    to_date: Annotated[str | None, Query(alias="to")] = None,
+) -> ExpenseListResponse:
+    """Обе половины журнала одного проекта, итог проекта и итог выбранного периода.
+
+    `from` и `to` — необязательные границы периода `ГГГГ-ММ-ДД`, обе включительно. Строки
+    фильтруются по дню `spent_on` своей половины: у смены это дата `ended_at` в UTC — та же,
+    что уже показывается в строке. Без обеих границ журнал полный.
 
     Смены ищутся по всем ключам проекта, какие у него были (`project_ref_keys`): пока
     кода нет, реестр зовёт его `str(id)`, а с появлением кода — кодом, и смены, записанные
@@ -331,19 +388,32 @@ def list_expenses(project_id: int, db: DbSession) -> ExpenseListResponse:
     (в который деньги тех смен уже прибавлены) перестал бы сходиться с суммой строк.
     Внешнего ключа у смен нет: реестр отдела существует и без строки проекта в вебе.
 
-    Итог — `projects.total_cost`, в который прибавляют обе половины, а не сумма
+    `total` — `projects.total_cost`, в который прибавляют обе половины, а не сумма
     прочитанных строк: пустой журнал отдаёт `{"total": "0.000000", "items": []}`.
+    `period_total` — сумма `amount` только отфильтрованных строк (#111), через `Decimal`.
     """
     project = _get_alive_project(db, project_id)
+    start = validate_period_date(from_date) if from_date is not None else None
+    end = validate_period_date(to_date) if to_date is not None else None
+    if start is not None and end is not None and start > end:
+        raise _reject(PERIOD_ORDER_INVALID)
+
     expenses: list[ProjectExpense] = list(
         db.scalars(select(ProjectExpense).where(ProjectExpense.project_id == project_id)).all()
     )
     shifts: list[UsageShift] = list(
         db.scalars(select(UsageShift).where(shifts_of_project(project))).all()
     )
+    items = _merged(expenses, shifts)
+    if start is not None:
+        items = [entry for entry in items if entry.spent_on >= start]
+    if end is not None:
+        items = [entry for entry in items if entry.spent_on <= end]
+    period_total = sum((Decimal(entry.amount) for entry in items), Decimal(0))
     return ExpenseListResponse(
         total=project.total_cost,
-        items=_merged(expenses, shifts),
+        period_total=period_total,
+        items=items,
     )
 
 
@@ -359,7 +429,8 @@ def list_expenses(project_id: int, db: DbSession) -> ExpenseListResponse:
             "description": (
                 f"Дата не по формату: «{SPENT_ON_INVALID}»; количество не целое или вне "
                 f"диапазона: «{TOKENS_INVALID}»; все количества нулевые: «{NO_TOKENS}»; "
-                f"у проекта нет цен: «{NO_PRICES}»."
+                f"у проекта нет цен: «{NO_PRICES}»; код агента не слаг: «{CODE_FORMAT}»; "
+                f"код агента длиннее 50 символов: «{CODE_TOO_LONG}»."
             ),
         },
     },
@@ -368,13 +439,17 @@ def create_expense(project_id: int, payload: ExpenseCreate, db: DbSession) -> Jo
     """`201` со строкой журнала; сумма и инкремент итога — на сервере.
 
     Порядок проверок — контракт: сначала `404` (проекта нет или он мягко удалён), потом
-    формат даты, количества, «хотя бы одно количество больше нуля» и только затем «у
-    проекта нет цен»: сообщение «Цены проекта не заполнены» пользователь видит уже после
-    того, как заполнил количества, а не вместо этой проверки.
+    формат даты, количества, код агента, «хотя бы одно количество больше нуля» и только
+    затем «у проекта нет цен»: сообщение «Цены проекта не заполнены» пользователь видит уже
+    после того, как заполнил количества, а не вместо этой проверки.
+
+    `agent_code` необязателен: пустое или отсутствующее значение — ручная запись (`NULL`),
+    непустое — слаг агента-автоматики, снимок без проверки живости (#111).
     """
     project = _get_alive_project(db, project_id)
     spent_on = validate_spent_on(payload.spent_on)
     tokens = validate_token_counts(payload.tokens)
+    agent_code = validate_agent_code(payload.agent_code)
     if all(value == 0 for value in tokens.values()):
         raise _reject(NO_TOKENS)
     if _prices_are_empty(project):
@@ -384,6 +459,7 @@ def create_expense(project_id: int, payload: ExpenseCreate, db: DbSession) -> Jo
         project_id=project.id,
         spent_on=spent_on,
         amount=amount_for(tokens, prices_of(project)),
+        agent_code=agent_code,
         **tokens,
     )
     db.add(expense)
