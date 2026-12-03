@@ -1,0 +1,1855 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Макет #111 — журнал расходов: период и источник строки</title>
+<!--
+  Макет постановки #111. Статичный: без сборки, без JS, без внешних шрифтов и иконок.
+
+  Токены и компоненты взяты из app/frontend/src/index.css (палитра :root, .app, .sidebar,
+  .nav, .topbar, .crumbs, .content, .page-head, .project-head, .tabs, .btn, .field__input,
+  .card, .card__head, .card__prices, .cost-sum, .journal-row, .state__*, .error).
+  Новые классы (.journal-head, .journal-filter, .journal-filter__error, .source-code) в
+  продукте отсутствуют — их место в том же index.css, см. notes.md.
+-->
+<style>
+:root {
+  --canvas: #e8e6e0;
+  --chrome: #fcfbf8;
+  --rail: #edebe4;
+  --band: #f2f0ea;
+  --shell: #f7f6f3;
+  --panel: #ffffff;
+  --line: #ece9e2;
+  --border: #e4e1d9;
+  --ink: #17170f;
+  --muted: #6f6d64;
+  --muted-rail: #6b6a61;
+  --muted-2: #9c9a90;
+  --dark: #1b1b16;
+  --dark-hover: #2e2e26;
+  --danger: #a63d2e;
+  --danger-soft: #fbeeea;
+
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--ink);
+  background-color: var(--canvas);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  padding: 1.75rem;
+  background-color: var(--canvas);
+}
+
+/* ---------- подпись к кадру (часть макета, не продукта) ---------- */
+
+.shot {
+  max-width: 80rem;
+  margin: 0 auto;
+}
+
+.shot + .shot { margin-top: 2.5rem; }
+
+.shot__caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  margin: 0 0 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.shot__caption strong {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ---------- оболочка приложения ---------- */
+
+.app {
+  display: grid;
+  grid-template-columns: 15.5rem minmax(0, 1fr);
+  min-height: 24rem;
+  background-color: var(--chrome);
+  border: 1px solid var(--border);
+  border-radius: 1.125rem;
+  box-shadow: 0 30px 60px -48px rgba(23, 23, 15, 0.55);
+  overflow: hidden;
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+  padding: 1.25rem 1rem 1rem;
+  background-color: var(--rail);
+  border-right: 1px solid var(--border);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.25rem 0.375rem;
+}
+
+.brand__mark {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  color: var(--shell);
+  background-color: var(--dark);
+  border-radius: 0.5rem;
+}
+
+.brand__name {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.brand__sub {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted-rail);
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.nav__label {
+  margin: 0;
+  padding: 0 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-rail);
+}
+
+.nav__item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.625rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--muted-rail);
+  text-decoration: none;
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+}
+
+.nav__item:hover {
+  color: var(--ink);
+  background-color: rgba(255, 255, 255, 0.65);
+}
+
+.nav__item[aria-current='page'] {
+  color: var(--ink);
+  background-color: var(--panel);
+  border-color: var(--border);
+}
+
+.nav__item svg { flex: none; }
+
+.nav__count {
+  margin-left: auto;
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--muted);
+  background-color: var(--band);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 0.875rem 1.5rem;
+  background-color: var(--chrome);
+  border-bottom: 1px solid var(--border);
+}
+
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.crumbs__sep { color: var(--muted-2); }
+
+.crumbs__current {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding: 1.5rem;
+}
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.page-head__title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.project-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.project-head__desc {
+  margin: 0;
+  max-width: 68ch;
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.project-head__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+  margin: 0.125rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.project-repo,
+.project-code {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.project-spend { color: var(--muted); }
+
+.project-spend__value {
+  color: var(--ink);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  position: relative;
+  margin-bottom: -1px;
+  padding: 0.4375rem 0.75rem 0.5rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--muted);
+  background-color: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+
+.tab:hover { color: var(--ink); }
+
+.tab[aria-selected='true'] {
+  color: var(--ink);
+  border-bottom-color: var(--ink);
+}
+
+.footbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  margin-top: auto;
+  padding: 0.875rem 1.5rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+}
+
+.footbar__note { margin: 0; }
+
+/* ---------- кнопки ---------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  padding: 0.4375rem 0.75rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--ink);
+  background-color: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  cursor: pointer;
+}
+
+.btn:hover { background-color: var(--shell); }
+
+.btn--dark {
+  padding: 0.5rem 0.9375rem;
+  color: var(--shell);
+  background-color: var(--dark);
+  border-color: var(--dark);
+}
+
+.btn--dark:hover {
+  background-color: var(--dark-hover);
+  border-color: var(--dark-hover);
+}
+
+.btn--row {
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+  background-color: transparent;
+}
+
+.btn--row:hover {
+  color: var(--ink);
+  background-color: var(--panel);
+}
+
+.btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.btn:focus-visible,
+.field__input:focus-visible,
+.nav__item:focus-visible,
+.tab:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* ---------- поля ---------- */
+
+.field__input {
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: var(--ink);
+  background-color: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.field__input[aria-invalid='true'] { border-color: var(--danger); }
+
+/* ---------- карточка журнала ---------- */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  background-color: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+  overflow: hidden;
+}
+
+.card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.875rem 1.125rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.card__title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.card__meta {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.card__tools {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.card__body { padding: 1.5rem 1.125rem; }
+
+/* Шапка журнала — две пачки одного заголовка: название, счётчик, итог и действие;
+   под ними строка периода. Период относится к тому же заголовку, поэтому это одна
+   шапка с линией внутри, а не отдельная серая полоса над списком. */
+.journal-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'title tools'
+    'filter filter';
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.875rem 1.125rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.journal-head__title {
+  grid-area: title;
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.journal-head__tools {
+  grid-area: tools;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.cost-sum {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0;
+  margin-right: 0.375rem;
+  line-height: 1.15;
+}
+
+.cost-sum__label {
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+
+.cost-sum__value {
+  font-size: 1.25rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Строка периода: читается как фраза «с … по …», поля стоят на месте слов, а не
+   под таблицей подписей. Сброс — тихая кнопка справа: это возврат вида, а не действие. */
+.journal-filter {
+  grid-area: filter;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--line);
+}
+
+.journal-filter__field {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.journal-filter__word {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.journal-filter__input {
+  width: 8.75rem;
+  padding: 0.3125rem 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-filter__input::placeholder { color: var(--muted); }
+
+.journal-filter__reset { margin-left: auto; }
+
+.journal-filter__error {
+  flex-basis: 100%;
+  margin: 0.125rem 0 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--danger);
+}
+
+/* Строка цен — прежняя серая полоса карточки. */
+.card__prices {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'label list button';
+  align-items: center;
+  gap: 0.375rem 1.25rem;
+  padding: 0.4375rem 1.125rem;
+  background-color: var(--band);
+  border-bottom: 1px solid var(--line);
+}
+
+.prices__label {
+  grid-area: label;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted-rail);
+  white-space: nowrap;
+}
+
+.prices__unit { color: var(--muted-rail); }
+
+.prices__list {
+  grid-area: list;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 1.125rem;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  list-style: none;
+}
+
+.prices__list .tok__label {
+  font-size: 0.75rem;
+  color: var(--muted-rail);
+}
+
+.prices__list .tok__value { font-size: 0.75rem; }
+
+.card__prices .btn {
+  grid-area: button;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.75rem;
+}
+
+.tok {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3125rem;
+  white-space: nowrap;
+}
+
+.tok__label {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.tok__value {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- строка журнала ---------- */
+
+.table__body {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.journal-row {
+  display: grid;
+  grid-template-columns: 6.75rem 9rem minmax(0, 1fr) 7rem 14.75rem;
+  grid-template-areas: 'when source tokens amount actions';
+  align-items: baseline;
+  gap: 1rem;
+  padding: 0.6875rem 1.125rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.journal-row:last-child { border-bottom: 0; }
+
+.journal-row:hover { background-color: #fbfaf7; }
+
+.journal-row__when { grid-area: when; min-width: 0; }
+
+.journal-row__date {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-row__period {
+  margin: 0.125rem 0 0;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-row__source { grid-area: source; min-width: 0; }
+
+.journal-row__source-label {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+/* Кода агента нет в справочнике: на экране остаётся сам код. Моноширинный отличает
+   снимок кода от названия агента, которое пришло из справочника. */
+.source-code {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.journal-row__source-note {
+  margin: 0.125rem 0 0;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-row__tokens {
+  grid-area: tokens;
+  display: grid;
+  grid-template-columns: 8.75rem minmax(0, max-content);
+  gap: 0.125rem 0.875rem;
+  margin: 0;
+  min-width: 0;
+}
+
+.journal-row__amount {
+  grid-area: amount;
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-row__actions {
+  grid-area: actions;
+  display: grid;
+  grid-template-columns: 3.75rem 5.75rem 4.5rem;
+  gap: 0.375rem;
+  justify-content: end;
+  align-self: center;
+}
+
+.journal-row__open { grid-column: 1; }
+.journal-row__recalc { grid-column: 2; }
+.journal-row__delete { grid-column: 3; }
+
+/* ---------- состояния ---------- */
+
+.state__line {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.state__hint {
+  margin: 0.375rem 0 0;
+  max-width: 68ch;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* ---------- отдельные карточки состояний ---------- */
+
+.standalone {
+  max-width: 61.5rem;
+  margin: 0 auto;
+}
+
+.standalone .shot__caption { margin-top: 0.75rem; }
+
+/* ---------- ≤ 1150 px ---------- */
+
+@media (max-width: 1150px) {
+  .journal-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'when amount'
+      'source actions'
+      'tokens tokens';
+    gap: 0.1875rem 0.75rem;
+    padding: 0.75rem 1rem;
+  }
+}
+
+/* ---------- ≤ 900 px ---------- */
+
+@media (max-width: 900px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+
+  .sidebar {
+    flex-direction: row;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.75rem 1rem;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .nav__item { white-space: nowrap; }
+  .nav__count { flex: none; }
+  .nav__label { display: none; }
+
+  .topbar { padding: 0.75rem 1rem; }
+  .content { padding: 1.25rem 1rem; }
+
+  .journal-row__when {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.5rem;
+  }
+
+  .journal-row__period { margin: 0; }
+
+  .journal-row__source {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.5rem;
+  }
+
+  .journal-row__source-note { margin: 0; }
+}
+
+/* ---------- ≤ 600 px ---------- */
+
+@media (max-width: 600px) {
+  body { padding: 0.75rem; }
+
+  .app {
+    min-height: calc(100vh - 1.5rem);
+    border-radius: 0.875rem;
+  }
+
+  .sidebar {
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+  }
+
+  .brand__sub { display: none; }
+
+  .topbar .btn { width: 100%; }
+
+  .page-head { align-items: flex-start; }
+
+  .page-head__title { font-size: 1.375rem; }
+
+  .project-head__desc { font-size: 0.875rem; }
+
+  /* Шапка журнала: название, период, затем счётчик с итогом и кнопкой. Период стоит
+     до данных, потому что итог под ним — сумма именно этого периода. */
+  .journal-head {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'title'
+      'filter'
+      'tools';
+    gap: 0.5rem;
+    padding: 0.75rem 1rem;
+  }
+
+  .journal-head__tools {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 0.5rem 0.75rem;
+    width: 100%;
+  }
+
+  .journal-head__tools .card__meta {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+
+  .journal-head__tools .btn { flex-basis: 100%; }
+
+  .journal-head .cost-sum {
+    align-items: flex-start;
+    margin-right: 0;
+  }
+
+  .journal-filter {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.375rem;
+    padding-top: 0.5rem;
+  }
+
+  .journal-filter__field { width: 100%; }
+
+  .journal-filter__word {
+    flex: none;
+    min-width: 1.25rem;
+  }
+
+  .journal-filter__input {
+    flex: 1;
+    width: auto;
+  }
+
+  .journal-filter__reset {
+    margin-left: 0;
+    justify-self: start;
+  }
+
+  .card__prices {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'label button'
+      'list list';
+    gap: 0.375rem 0.75rem;
+    padding: 0.5rem 1rem;
+  }
+
+  .card__body { padding: 1.25rem 1rem; }
+
+  .journal-row {
+    grid-template-areas:
+      'when amount'
+      'source source'
+      'tokens tokens'
+      'actions actions';
+  }
+
+  .journal-head__title { font-size: 0.875rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+</style>
+</head>
+<body>
+
+<!-- ============================ Кадр 1 ============================ -->
+
+<section class="shot">
+  <p class="shot__caption">
+    <strong>Кадр 1 — журнал без фильтра: весь список и полная стоимость</strong>
+    Период пуст, «Сбросить» недоступен. В шапке — «Итого за период» равный полной
+    стоимости проекта; то же число стоит в паспорте. В одном дне рядом живут смена,
+    ручная запись и две записи OpenCode.
+  </p>
+
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M2.5 5.5 8 2.5l5.5 3L8 8.5z"></path>
+            <path d="M2.5 8.5 8 11.5l5.5-3"></path>
+          </svg>
+        </span>
+        <span>
+          <p class="brand__name">Workflow</p>
+          <p class="brand__sub">Отдел разработки</p>
+        </span>
+      </div>
+
+      <nav class="nav" aria-label="Разделы">
+        <p class="nav__label">Разделы</p>
+        <a class="nav__item" href="#" aria-current="page">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h3l1.5 1.5h4A1.5 1.5 0 0 1 13.5 7v4.5A1.5 1.5 0 0 1 12 13H3.5A1.5 1.5 0 0 1 2 11.5z"></path>
+          </svg>
+          Проекты
+          <span class="nav__count">4</span>
+        </a>
+        <a class="nav__item" href="#">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M8 2.5a2.75 2.75 0 1 1 0 5.5 2.75 2.75 0 0 1 0-5.5z"></path>
+            <path d="M2.75 13.5c0-2.4 2.35-4 5.25-4s5.25 1.6 5.25 4"></path>
+          </svg>
+          Роли
+        </a>
+        <a class="nav__item" href="#">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="11" height="8" rx="1.5"></rect>
+            <path d="M5.5 6.5h5M5.5 9h3M8 2v1.5M8 11.5V13"></path>
+          </svg>
+          Агенты
+          <span class="nav__count">2</span>
+        </a>
+        <a class="nav__item" href="#">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M5.5 4.5 2.5 8l3 3.5M10.5 4.5l3 3.5-3 3.5M9 3.5l-2 9"></path>
+          </svg>
+          API
+        </a>
+      </nav>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <p class="crumbs">
+          Приложение
+          <span class="crumbs__sep" aria-hidden="true">/</span>
+          Проекты
+          <span class="crumbs__sep" aria-hidden="true">/</span>
+          <span class="crumbs__current">Workflow</span>
+        </p>
+        <button class="btn" type="button">← К проектам</button>
+      </header>
+
+      <main class="content">
+        <div class="page-head">
+          <div class="project-head">
+            <h1 class="page-head__title">Workflow</h1>
+            <p class="project-head__desc">Пульт управления агентами: заявки, отделы, расходы и реестр проектов.</p>
+            <p class="project-head__meta">
+              <span class="project-repo">gidvantus/workflow</span>
+              <span class="crumbs__sep" aria-hidden="true">·</span>
+              <span class="project-spend">
+                Стоимость
+                <span class="project-spend__value" data-testid="project-total">367,15 $</span>
+              </span>
+              <span class="crumbs__sep" aria-hidden="true">·</span>
+              <span>Обновлён 3 дек 2026</span>
+              <span class="crumbs__sep" aria-hidden="true">·</span>
+              <span class="project-code">Код проекта: workflow</span>
+            </p>
+          </div>
+        </div>
+
+        <div class="tabs" role="tablist" aria-label="Подразделы проекта">
+          <button class="tab" type="button" role="tab" aria-selected="false">Задачи</button>
+          <button class="tab" type="button" role="tab" aria-selected="false">Отделы</button>
+          <button class="tab" type="button" role="tab" aria-selected="true">Расходы</button>
+        </div>
+
+        <section class="card" aria-label="Журнал расходов" data-testid="expenses-card">
+          <div class="journal-head">
+            <h2 class="journal-head__title">Журнал расходов</h2>
+            <div class="journal-head__tools">
+              <span class="card__meta" data-testid="expenses-count">11 записей</span>
+              <div class="cost-sum">
+                <span class="cost-sum__label">Итого за период</span>
+                <span class="cost-sum__value" data-testid="expenses-total">367,15 $</span>
+              </div>
+              <button class="btn btn--dark" type="button" data-testid="expense-create">Добавить запись</button>
+            </div>
+
+            <div class="journal-filter">
+              <div class="journal-filter__field">
+                <label class="journal-filter__word" for="f1-from">с</label>
+                <input class="field__input journal-filter__input" id="f1-from" type="text"
+                       placeholder="ГГГГ-ММ-ДД" aria-label="Начало периода"
+                       autocomplete="off" data-testid="expenses-filter-from">
+              </div>
+              <div class="journal-filter__field">
+                <label class="journal-filter__word" for="f1-to">по</label>
+                <input class="field__input journal-filter__input" id="f1-to" type="text"
+                       placeholder="ГГГГ-ММ-ДД" aria-label="Конец периода"
+                       autocomplete="off" data-testid="expenses-filter-to">
+              </div>
+              <button class="btn btn--row journal-filter__reset" type="button"
+                      data-testid="expenses-filter-reset" disabled>Сбросить</button>
+            </div>
+          </div>
+
+          <div class="card__prices" data-testid="expenses-prices">
+            <p class="prices__label">
+              Цены за токены <span class="prices__unit">в $ за 1 млн</span>
+            </p>
+            <ul class="prices__list">
+              <li class="tok"><span class="tok__label">вход</span><span class="tok__value">0,27</span></li>
+              <li class="tok"><span class="tok__label">выход</span><span class="tok__value">1,10</span></li>
+              <li class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">0,07</span></li>
+              <li class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">0,34</span></li>
+            </ul>
+            <button class="btn" type="button" data-testid="expenses-prices-edit">Изменить</button>
+          </div>
+
+          <ul class="table__body" data-testid="expenses-list">
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">3 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">OpenCode</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">412 900</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">38 400</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">5 120 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">640 000</span></span>
+              </p>
+              <p class="journal-row__amount" data-testid="expense-item-amount">5,82 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">3 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">OpenCode</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">96 300</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">11 800</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">1 840 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">210 000</span></span>
+              </p>
+              <p class="journal-row__amount" data-testid="expense-item-amount">1,47 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">3 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">ручная запись</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">180 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">24 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">2 200 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">300 000</span></span>
+              </p>
+              <p class="journal-row__amount" data-testid="expense-item-amount">2,36 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">3 дек 2026</p>
+                <p class="journal-row__period">09:00 → 17:00</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">смена</p>
+                <p class="journal-row__source-note">14 сессий · окно</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">2 940 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">318 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">41 600 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">5 260 000</span></span>
+              </p>
+              <p class="journal-row__amount" data-testid="expense-item-amount">185,24 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__open" type="button">Сессии</button>
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">2 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">OpenCode</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">331 500</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">29 700</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">4 080 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">520 000</span></span>
+              </p>
+              <p class="journal-row__amount" data-testid="expense-item-amount">4,08 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">2 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">ручная запись</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">142 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">18 600</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">1 760 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">240 000</span></span>
+              </p>
+              <p class="journal-row__amount" data-testid="expense-item-amount">1,92 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">2 дек 2026</p>
+                <p class="journal-row__period">22:00 → 03:00</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">смена</p>
+                <p class="journal-row__source-note">6 сессий · окно</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">1 620 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">176 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">22 400 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">2 980 000</span></span>
+              </p>
+              <p class="journal-row__amount" data-testid="expense-item-amount">98,40 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__open" type="button">Сессии</button>
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">1 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">ручная запись</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">214 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">27 300</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">3 140 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">390 000</span></span>
+              </p>
+              <p class="journal-row__amount" data-testid="expense-item-amount">3,08 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">30 ноя 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">ручная запись</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">88 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">9 400</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">980 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">120 000</span></span>
+              </p>
+              <p class="journal-row__amount" data-testid="expense-item-amount">1,13 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">29 ноя 2026</p>
+                <p class="journal-row__period">18:00 → 22:00</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">смена</p>
+                <p class="journal-row__source-note">4 сессии · окно</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">1 080 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">120 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">15 300 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">1 920 000</span></span>
+              </p>
+              <p class="journal-row__amount" data-testid="expense-item-amount">61,20 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__open" type="button">Сессии</button>
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">28 ноя 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">ручная запись</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">163 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">21 800</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">2 480 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">310 000</span></span>
+              </p>
+              <p class="journal-row__amount" data-testid="expense-item-amount">2,45 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </main>
+
+      <footer class="footbar">
+        <p class="footbar__note">© 2026 Workflow</p>
+      </footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ Кадр 2 ============================ -->
+
+<section class="shot">
+  <p class="shot__caption">
+    <strong>Кадр 2 — период 30 ноя — 3 дек: фильтр включён</strong>
+    «Итого за период» считает только показанные строки (303,50 $), а паспорт проекта
+    по-прежнему показывает полную стоимость (367,15 $). Счётчик тоже относится к периоду.
+  </p>
+
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M2.5 5.5 8 2.5l5.5 3L8 8.5z"></path>
+            <path d="M2.5 8.5 8 11.5l5.5-3"></path>
+          </svg>
+        </span>
+        <span>
+          <p class="brand__name">Workflow</p>
+          <p class="brand__sub">Отдел разработки</p>
+        </span>
+      </div>
+
+      <nav class="nav" aria-label="Разделы">
+        <p class="nav__label">Разделы</p>
+        <a class="nav__item" href="#" aria-current="page">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h3l1.5 1.5h4A1.5 1.5 0 0 1 13.5 7v4.5A1.5 1.5 0 0 1 12 13H3.5A1.5 1.5 0 0 1 2 11.5z"></path>
+          </svg>
+          Проекты
+          <span class="nav__count">4</span>
+        </a>
+        <a class="nav__item" href="#">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M8 2.5a2.75 2.75 0 1 1 0 5.5 2.75 2.75 0 0 1 0-5.5z"></path>
+            <path d="M2.75 13.5c0-2.4 2.35-4 5.25-4s5.25 1.6 5.25 4"></path>
+          </svg>
+          Роли
+        </a>
+        <a class="nav__item" href="#">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="11" height="8" rx="1.5"></rect>
+            <path d="M5.5 6.5h5M5.5 9h3M8 2v1.5M8 11.5V13"></path>
+          </svg>
+          Агенты
+          <span class="nav__count">2</span>
+        </a>
+        <a class="nav__item" href="#">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M5.5 4.5 2.5 8l3 3.5M10.5 4.5l3 3.5-3 3.5M9 3.5l-2 9"></path>
+          </svg>
+          API
+        </a>
+      </nav>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <p class="crumbs">
+          Приложение
+          <span class="crumbs__sep" aria-hidden="true">/</span>
+          Проекты
+          <span class="crumbs__sep" aria-hidden="true">/</span>
+          <span class="crumbs__current">Workflow</span>
+        </p>
+        <button class="btn" type="button">← К проектам</button>
+      </header>
+
+      <main class="content">
+        <div class="page-head">
+          <div class="project-head">
+            <h1 class="page-head__title">Workflow</h1>
+            <p class="project-head__desc">Пульт управления агентами: заявки, отделы, расходы и реестр проектов.</p>
+            <p class="project-head__meta">
+              <span class="project-repo">gidvantus/workflow</span>
+              <span class="crumbs__sep" aria-hidden="true">·</span>
+              <span class="project-spend">
+                Стоимость
+                <span class="project-spend__value" data-testid="project-total">367,15 $</span>
+              </span>
+              <span class="crumbs__sep" aria-hidden="true">·</span>
+              <span>Обновлён 3 дек 2026</span>
+              <span class="crumbs__sep" aria-hidden="true">·</span>
+              <span class="project-code">Код проекта: workflow</span>
+            </p>
+          </div>
+        </div>
+
+        <div class="tabs" role="tablist" aria-label="Подразделы проекта">
+          <button class="tab" type="button" role="tab" aria-selected="false">Задачи</button>
+          <button class="tab" type="button" role="tab" aria-selected="false">Отделы</button>
+          <button class="tab" type="button" role="tab" aria-selected="true">Расходы</button>
+        </div>
+
+        <section class="card" aria-label="Журнал расходов" data-testid="expenses-card">
+          <div class="journal-head">
+            <h2 class="journal-head__title">Журнал расходов</h2>
+            <div class="journal-head__tools">
+              <span class="card__meta" data-testid="expenses-count">9 записей</span>
+              <div class="cost-sum">
+                <span class="cost-sum__label">Итого за период</span>
+                <span class="cost-sum__value" data-testid="expenses-total">303,50 $</span>
+              </div>
+              <button class="btn btn--dark" type="button" data-testid="expense-create">Добавить запись</button>
+            </div>
+
+            <div class="journal-filter">
+              <div class="journal-filter__field">
+                <label class="journal-filter__word" for="f2-from">с</label>
+                <input class="field__input journal-filter__input" id="f2-from" type="text"
+                       value="2026-11-30" aria-label="Начало периода"
+                       autocomplete="off" data-testid="expenses-filter-from">
+              </div>
+              <div class="journal-filter__field">
+                <label class="journal-filter__word" for="f2-to">по</label>
+                <input class="field__input journal-filter__input" id="f2-to" type="text"
+                       value="2026-12-03" aria-label="Конец периода"
+                       autocomplete="off" data-testid="expenses-filter-to">
+              </div>
+              <button class="btn btn--row journal-filter__reset" type="button"
+                      data-testid="expenses-filter-reset">Сбросить</button>
+            </div>
+          </div>
+
+          <div class="card__prices" data-testid="expenses-prices">
+            <p class="prices__label">
+              Цены за токены <span class="prices__unit">в $ за 1 млн</span>
+            </p>
+            <ul class="prices__list">
+              <li class="tok"><span class="tok__label">вход</span><span class="tok__value">0,27</span></li>
+              <li class="tok"><span class="tok__label">выход</span><span class="tok__value">1,10</span></li>
+              <li class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">0,07</span></li>
+              <li class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">0,34</span></li>
+            </ul>
+            <button class="btn" type="button" data-testid="expenses-prices-edit">Изменить</button>
+          </div>
+
+          <ul class="table__body" data-testid="expenses-list">
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">3 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">OpenCode</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">412 900</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">38 400</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">5 120 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">640 000</span></span>
+              </p>
+              <p class="journal-row__amount">5,82 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">3 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">OpenCode</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">96 300</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">11 800</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">1 840 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">210 000</span></span>
+              </p>
+              <p class="journal-row__amount">1,47 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">3 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">ручная запись</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">180 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">24 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">2 200 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">300 000</span></span>
+              </p>
+              <p class="journal-row__amount">2,36 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">3 дек 2026</p>
+                <p class="journal-row__period">09:00 → 17:00</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">смена</p>
+                <p class="journal-row__source-note">14 сессий · окно</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">2 940 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">318 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">41 600 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">5 260 000</span></span>
+              </p>
+              <p class="journal-row__amount">185,24 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__open" type="button">Сессии</button>
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">2 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">OpenCode</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">331 500</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">29 700</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">4 080 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">520 000</span></span>
+              </p>
+              <p class="journal-row__amount">4,08 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">2 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">ручная запись</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">142 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">18 600</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">1 760 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">240 000</span></span>
+              </p>
+              <p class="journal-row__amount">1,92 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">2 дек 2026</p>
+                <p class="journal-row__period">22:00 → 03:00</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">смена</p>
+                <p class="journal-row__source-note">6 сессий · окно</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">1 620 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">176 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">22 400 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">2 980 000</span></span>
+              </p>
+              <p class="journal-row__amount">98,40 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__open" type="button">Сессии</button>
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">1 дек 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">ручная запись</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">214 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">27 300</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">3 140 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">390 000</span></span>
+              </p>
+              <p class="journal-row__amount">3,08 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+
+            <li class="journal-row" data-testid="expense-item">
+              <div class="journal-row__when">
+                <p class="journal-row__date">30 ноя 2026</p>
+              </div>
+              <div class="journal-row__source">
+                <p class="journal-row__source-label" data-testid="expense-item-source">ручная запись</p>
+              </div>
+              <p class="journal-row__tokens" data-testid="expense-item-tokens">
+                <span class="tok"><span class="tok__label">вход</span><span class="tok__value">88 000</span></span>
+                <span class="tok"><span class="tok__label">выход</span><span class="tok__value">9 400</span></span>
+                <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">980 000</span></span>
+                <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">120 000</span></span>
+              </p>
+              <p class="journal-row__amount">1,13 $</p>
+              <div class="journal-row__actions">
+                <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+                <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </main>
+
+      <footer class="footbar">
+        <p class="footbar__note">© 2026 Workflow</p>
+      </footer>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ Кадр 3 ============================ -->
+
+<section class="shot">
+  <p class="shot__caption">
+    <strong>Кадр 3 — смена периода: загрузка, пустой период, ошибка</strong>
+    Счётчик и итог принадлежат периоду и меняются вместе с ним; паспорт остаётся полным.
+    Ошибка периода — отказ сервера, а не пустой список: она стоит в строке периода, и
+    журнал под ней не показывается.
+  </p>
+
+  <div class="standalone">
+    <p class="shot__caption"><strong>Загрузка</strong> после смены периода: старые строки уже убраны, нового ответа ещё нет.</p>
+    <section class="card" aria-label="Журнал расходов">
+      <div class="journal-head">
+        <h2 class="journal-head__title">Журнал расходов</h2>
+        <div class="journal-head__tools">
+          <button class="btn btn--dark" type="button">Добавить запись</button>
+        </div>
+        <div class="journal-filter">
+          <div class="journal-filter__field">
+            <span class="journal-filter__word" aria-hidden="true">с</span>
+            <input class="field__input journal-filter__input" type="text" value="2026-11-30" aria-label="Начало периода">
+          </div>
+          <div class="journal-filter__field">
+            <span class="journal-filter__word" aria-hidden="true">по</span>
+            <input class="field__input journal-filter__input" type="text" value="2026-12-03" aria-label="Конец периода">
+          </div>
+          <button class="btn btn--row journal-filter__reset" type="button">Сбросить</button>
+        </div>
+      </div>
+      <div class="card__prices">
+        <p class="prices__label">Цены за токены <span class="prices__unit">в $ за 1 млн</span></p>
+        <ul class="prices__list">
+          <li class="tok"><span class="tok__label">вход</span><span class="tok__value">0,27</span></li>
+          <li class="tok"><span class="tok__label">выход</span><span class="tok__value">1,10</span></li>
+          <li class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">0,07</span></li>
+          <li class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">0,34</span></li>
+        </ul>
+        <button class="btn" type="button">Изменить</button>
+      </div>
+      <div class="card__body">
+        <p class="state__line" aria-live="polite">Загрузка…</p>
+      </div>
+    </section>
+  </div>
+
+  <div class="standalone">
+    <p class="shot__caption"><strong>Пустой период</strong> — 27–28 дек: строк нет, итог периода нулевой, журнал не потерян.</p>
+    <section class="card" aria-label="Журнал расходов">
+      <div class="journal-head">
+        <h2 class="journal-head__title">Журнал расходов</h2>
+        <div class="journal-head__tools">
+          <span class="card__meta">0 записей</span>
+          <div class="cost-sum">
+            <span class="cost-sum__label">Итого за период</span>
+            <span class="cost-sum__value">0,00 $</span>
+          </div>
+          <button class="btn btn--dark" type="button">Добавить запись</button>
+        </div>
+        <div class="journal-filter">
+          <div class="journal-filter__field">
+            <span class="journal-filter__word" aria-hidden="true">с</span>
+            <input class="field__input journal-filter__input" type="text" value="2026-12-27" aria-label="Начало периода">
+          </div>
+          <div class="journal-filter__field">
+            <span class="journal-filter__word" aria-hidden="true">по</span>
+            <input class="field__input journal-filter__input" type="text" value="2026-12-28" aria-label="Конец периода">
+          </div>
+          <button class="btn btn--row journal-filter__reset" type="button">Сбросить</button>
+        </div>
+      </div>
+      <div class="card__prices">
+        <p class="prices__label">Цены за токены <span class="prices__unit">в $ за 1 млн</span></p>
+        <ul class="prices__list">
+          <li class="tok"><span class="tok__label">вход</span><span class="tok__value">0,27</span></li>
+          <li class="tok"><span class="tok__label">выход</span><span class="tok__value">1,10</span></li>
+          <li class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">0,07</span></li>
+          <li class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">0,34</span></li>
+        </ul>
+        <button class="btn" type="button">Изменить</button>
+      </div>
+      <div class="card__body" data-testid="expenses-empty">
+        <p class="state__line">За выбранный период записей нет</p>
+        <p class="state__hint">Сбросьте период, чтобы увидеть весь журнал.</p>
+      </div>
+    </section>
+  </div>
+
+  <div class="standalone">
+    <p class="shot__caption"><strong>Ошибка периода</strong> — начало позже конца; текст отказа стоит у полей, сумма и счётчик не показываются.</p>
+    <section class="card" aria-label="Журнал расходов">
+      <div class="journal-head">
+        <h2 class="journal-head__title">Журнал расходов</h2>
+        <div class="journal-head__tools">
+          <button class="btn btn--dark" type="button">Добавить запись</button>
+        </div>
+        <div class="journal-filter">
+          <div class="journal-filter__field">
+            <span class="journal-filter__word" aria-hidden="true">с</span>
+            <input class="field__input journal-filter__input" type="text" value="2026-12-05"
+                   aria-label="Начало периода" aria-invalid="true">
+          </div>
+          <div class="journal-filter__field">
+            <span class="journal-filter__word" aria-hidden="true">по</span>
+            <input class="field__input journal-filter__input" type="text" value="2026-12-01" aria-label="Конец периода">
+          </div>
+          <button class="btn btn--row journal-filter__reset" type="button">Сбросить</button>
+          <p class="journal-filter__error" data-testid="expenses-error" role="alert">Начало периода позже конца</p>
+        </div>
+      </div>
+      <div class="card__prices">
+        <p class="prices__label">Цены за токены <span class="prices__unit">в $ за 1 млн</span></p>
+        <ul class="prices__list">
+          <li class="tok"><span class="tok__label">вход</span><span class="tok__value">0,27</span></li>
+          <li class="tok"><span class="tok__label">выход</span><span class="tok__value">1,10</span></li>
+          <li class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">0,07</span></li>
+          <li class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">0,34</span></li>
+        </ul>
+        <button class="btn" type="button">Изменить</button>
+      </div>
+      <div class="card__body">
+        <p class="state__hint">Журнал не показан, пока даты периода не исправлены.</p>
+      </div>
+    </section>
+  </div>
+</section>
+
+<!-- ============================ Кадр 4 ============================ -->
+
+<section class="shot">
+  <p class="shot__caption">
+    <strong>Кадр 4 — источник строки: название агента, ручная запись, смена и код без справочника</strong>
+    Источник — обычный текст в той же колонке, без новой метки и цвета. Для «runner-legacy»
+    в справочнике названия нет, поэтому показан сам код — моноширинным, чтобы не
+    принять снимок за имя.
+  </p>
+
+  <div class="standalone">
+    <section class="card" aria-label="Журнал расходов">
+      <div class="journal-head">
+        <h2 class="journal-head__title">Журнал расходов</h2>
+        <div class="journal-head__tools">
+          <span class="card__meta">4 записи</span>
+          <div class="cost-sum">
+            <span class="cost-sum__label">Итого за период</span>
+            <span class="cost-sum__value">107,05 $</span>
+          </div>
+          <button class="btn btn--dark" type="button">Добавить запись</button>
+        </div>
+        <div class="journal-filter">
+          <div class="journal-filter__field">
+            <span class="journal-filter__word" aria-hidden="true">с</span>
+            <input class="field__input journal-filter__input" type="text" value="2026-12-02" aria-label="Начало периода">
+          </div>
+          <div class="journal-filter__field">
+            <span class="journal-filter__word" aria-hidden="true">по</span>
+            <input class="field__input journal-filter__input" type="text" value="2026-12-03" aria-label="Конец периода">
+          </div>
+          <button class="btn btn--row journal-filter__reset" type="button">Сбросить</button>
+        </div>
+      </div>
+
+      <ul class="table__body">
+        <li class="journal-row" data-testid="expense-item">
+          <div class="journal-row__when">
+            <p class="journal-row__date">3 дек 2026</p>
+          </div>
+          <div class="journal-row__source">
+            <p class="journal-row__source-label" data-testid="expense-item-source">OpenCode</p>
+          </div>
+          <p class="journal-row__tokens">
+            <span class="tok"><span class="tok__label">вход</span><span class="tok__value">412 900</span></span>
+            <span class="tok"><span class="tok__label">выход</span><span class="tok__value">38 400</span></span>
+            <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">5 120 000</span></span>
+            <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">640 000</span></span>
+          </p>
+          <p class="journal-row__amount">5,82 $</p>
+          <div class="journal-row__actions">
+            <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+            <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+          </div>
+        </li>
+
+        <li class="journal-row" data-testid="expense-item">
+          <div class="journal-row__when">
+            <p class="journal-row__date">3 дек 2026</p>
+          </div>
+          <div class="journal-row__source">
+            <p class="journal-row__source-label" data-testid="expense-item-source">ручная запись</p>
+          </div>
+          <p class="journal-row__tokens">
+            <span class="tok"><span class="tok__label">вход</span><span class="tok__value">180 000</span></span>
+            <span class="tok"><span class="tok__label">выход</span><span class="tok__value">24 000</span></span>
+            <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">2 200 000</span></span>
+            <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">300 000</span></span>
+          </p>
+          <p class="journal-row__amount">2,36 $</p>
+          <div class="journal-row__actions">
+            <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+            <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+          </div>
+        </li>
+
+        <li class="journal-row" data-testid="expense-item">
+          <div class="journal-row__when">
+            <p class="journal-row__date">2 дек 2026</p>
+            <p class="journal-row__period">22:00 → 03:00</p>
+          </div>
+          <div class="journal-row__source">
+            <p class="journal-row__source-label" data-testid="expense-item-source">смена</p>
+            <p class="journal-row__source-note">6 сессий · окно</p>
+          </div>
+          <p class="journal-row__tokens">
+            <span class="tok"><span class="tok__label">вход</span><span class="tok__value">1 620 000</span></span>
+            <span class="tok"><span class="tok__label">выход</span><span class="tok__value">176 000</span></span>
+            <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">22 400 000</span></span>
+            <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">2 980 000</span></span>
+          </p>
+          <p class="journal-row__amount">98,40 $</p>
+          <div class="journal-row__actions">
+            <button class="btn btn--row journal-row__open" type="button">Сессии</button>
+            <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+            <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+          </div>
+        </li>
+
+        <li class="journal-row" data-testid="expense-item">
+          <div class="journal-row__when">
+            <p class="journal-row__date">3 дек 2026</p>
+          </div>
+          <div class="journal-row__source">
+            <p class="journal-row__source-label source-code" data-testid="expense-item-source">runner-legacy</p>
+          </div>
+          <p class="journal-row__tokens">
+            <span class="tok"><span class="tok__label">вход</span><span class="tok__value">31 600</span></span>
+            <span class="tok"><span class="tok__label">выход</span><span class="tok__value">4 200</span></span>
+            <span class="tok"><span class="tok__label">кэш-чтение</span><span class="tok__value">540 000</span></span>
+            <span class="tok"><span class="tok__label">кэш-запись</span><span class="tok__value">61 000</span></span>
+          </p>
+          <p class="journal-row__amount">0,47 $</p>
+          <div class="journal-row__actions">
+            <button class="btn btn--row journal-row__recalc" type="button">Пересчитать</button>
+            <button class="btn btn--row journal-row__delete" type="button">Удалить</button>
+          </div>
+        </li>
+      </ul>
+    </section>
+  </div>
+</section>
+
+</body>
+</html>
