@@ -193,6 +193,9 @@ export function parseRegistry(raw, at = 'projects.json') {
         continue
       }
       kinds.add(kind)
+      if (kind === DEVELOPMENT_KIND && isObject(rawDepartment.labels)) {
+        problems.push(id + ': department.labels больше не поддерживается — имена тегов задаёт процесс')
+      }
       departments.push(Object.assign(clone(rawDepartment), { kind }))
     }
 
@@ -336,8 +339,9 @@ export const DEFAULT_API_PORT = 8001
 /**
  * Маппинг проекта в прежнюю внутреннюю форму диспетчера: `repo`, `base`,
  * `workspace`, `humanClone`, `artifacts`, `composeProject`, `frontendPort`,
- * `apiPort`, `labels`, `areas`, `telegram`. Внутренняя форма намеренно не
- * меняется — её читают тысячи строк конвейера ниже `loadProjects()`.
+ * `apiPort`, `areas`, `telegram`. Внутренняя форма намеренно не меняется — её читают
+ * тысячи строк конвейера ниже `loadProjects()`. Карты `labels` здесь больше нет: имена
+ * тегов задаёт процесс отдела.
  *
  * Расписание, лимиты и `enabled` сюда не входят: их разбирает диспетчер, потому
  * что «ЧЧ:ММ» → минуты и запасные значения из общего конфига — его дело.
@@ -359,7 +363,6 @@ export function projectFields(project, documentAgents) {
       ? department.artifacts
       : (workspace ? workspace.replace(/[\\/]+$/, '') + '-artifacts' : ''),
     telegram: telegramOf(department),
-    labels: isObject(department.labels) ? department.labels : undefined,
     // Каталоги половин работы. Необязательны: по умолчанию работают AREA_PREFIXES.
     areas: isObject(department.areas) ? department.areas : undefined,
     // Процесс отдела — таблица ступеней конвейера, сохранённая в вебе. Веб отдаёт ключ
@@ -569,7 +572,7 @@ export function convertLegacyDocument(raw) {
     const department = { kind: DEVELOPMENT_KIND, title: nonEmptyString(row.title) ? row.title : id }
     // Порядок полей — тот же, что в примере `config/projects.example.json`: id,
     // название, затем отдел. Так файл читается глазами после конвертации.
-    for (const key of ['repo', 'base', 'workspace', 'humanClone', 'artifacts', 'composeProject', 'frontendPort', 'apiPort', 'areas', 'labels', 'telegram']) {
+    for (const key of ['repo', 'base', 'workspace', 'humanClone', 'artifacts', 'composeProject', 'frontendPort', 'apiPort', 'areas', 'telegram']) {
       if (row[key] !== undefined) department[key] = clone(row[key])
     }
     for (const key of ['enabled', 'windows', 'maxRework', 'maxAttempts', 'stuckAfterMinutes']) {
@@ -580,7 +583,7 @@ export function convertLegacyDocument(raw) {
       problems.push('проект «' + id + '»: поле department.' + key + ' в версии 2 неизвестно — не перенесено')
     }
     for (const key of Object.keys(row)) {
-      if (['title', 'repo', 'base', 'workspace', 'humanClone', 'artifacts', 'composeProject', 'frontendPort', 'apiPort', 'areas', 'labels', 'telegram', 'department'].indexOf(key) !== -1) continue
+      if (['title', 'repo', 'base', 'workspace', 'humanClone', 'artifacts', 'composeProject', 'frontendPort', 'apiPort', 'areas', 'telegram', 'department'].indexOf(key) !== -1) continue
       problems.push('проект «' + id + '»: поле ' + key + ' в версии 2 неизвестно — не перенесено')
     }
     return { id, title: nonEmptyString(row.title) ? row.title : id, departments: [department] }

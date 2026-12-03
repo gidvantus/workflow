@@ -166,6 +166,43 @@ test('статусы берутся из ступеней процесса, а �
   assert.equal(picked.candidate.agent, 'code-review')
 })
 
+test('v4-документ: ready-for-dev + area:backend берётся ступенью OpenCode', () => {
+  // Документ версии 4: `tags` — массив имён, ступень хранит имена напрямую.
+  // Исходный дефект: поллер искал ключи (`dev`, `areaBackend`) и не находил
+  // кандидата, поэтому дежурный тик вечно оставался idle.
+  const process = {
+    version: 4,
+    tags: ['ready-for-dev', 'area:backend', 'area:frontend', 'in-progress', 'for-code-review'],
+    steps: [
+      {
+        id: 'dev-backend',
+        title: 'Бэкенд',
+        kind: 'session',
+        role: 'dev-backend',
+        agent: 'opencode',
+        when: ['ready-for-dev', 'area:backend'],
+        unless: ['in-progress', 'for-code-review'],
+        put: ['in-progress'],
+        drop: ['ready-for-dev'],
+        guard: 'dispatch',
+        priority: 421,
+        enabled: true,
+      },
+    ],
+  }
+  const labels = labelsOf(process)
+  const steps = opencodeSteps(process)
+  const issues = [
+    issue(1, ['ready-for-dev', 'area:frontend']),
+    issue(2, ['ready-for-dev', 'area:backend']),
+  ]
+  const picked = pickIssue(issues, labels, NOW, 2, 3, steps)
+  assert.equal(picked.candidate.issue.number, 2)
+  assert.equal(picked.candidate.agent, 'dev-backend')
+  assert.equal(picked.candidate.via, 'dev-backend')
+  assert.deepEqual(picked.candidate.step.drop, ['ready-for-dev'])
+})
+
 test('ступень без роли маршрутизирует по area, needs-mockup ждёт макета', () => {
   const steps = opencodeSteps({
     steps: [

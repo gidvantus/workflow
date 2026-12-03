@@ -35,13 +35,10 @@ import { createPortal } from 'react-dom';
 
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
 import {
-  PROCESS_LABEL_KEYS,
   getProcess,
   saveProcess,
-  tagNameOf,
   type ProcessDocument,
   type ProcessGuard,
-  type ProcessLabelKey,
   type ProcessStep,
   type ProcessStepKind,
 } from '../api/process';
@@ -73,9 +70,9 @@ function plural(count: number, one: string, few: string, many: string): string {
   return many;
 }
 
-/** Подпись метки: имя лейбла из документа, а если имени нет — ключ контракта. */
+/** Подпись метки: имя метки на GitHub из документа. */
 function labelText(item: ProcessGraphLabel): string {
-  return item.name === '' ? item.key : item.name;
+  return item.name;
 }
 
 /* ---------- пиктограммы ---------- */
@@ -193,8 +190,8 @@ function LabelRow({
         labels.map((item) => (
           <span
             className={`proc-map__label${struck ? ' proc-map__label--struck' : ''}`}
-            key={item.key}
-            data-label-key={item.key}
+            key={item.name}
+            data-label-key={item.name}
           >
             {!struck && (
               <span
@@ -305,8 +302,8 @@ function StepBlock({
             {node.unlessLabels.map((item) => (
               <span
                 className="proc-map__label proc-map__label--struck"
-                key={item.key}
-                data-label-key={item.key}
+                key={item.name}
+                data-label-key={item.name}
               >
                 {labelText(item)}
               </span>
@@ -359,9 +356,8 @@ function UnusedLine({ graph }: { graph: ProcessGraph }): JSX.Element | null {
     <p className="proc-map__unused" data-testid="process-map-unused">
       <span className="proc-map__unused-title">Вне схемы:</span>
       {graph.unused.map((item) => (
-        <span className="proc-map__unused-item" key={item.key} data-label-key={item.key}>
-          <b>{item.name === '' ? item.key : item.name}</b> <code>{item.key}</code> —{' '}
-          {UNUSED_REASON_TITLES[item.reason]}
+        <span className="proc-map__unused-item" key={item.name} data-label-key={item.name}>
+          <b>{item.name}</b> — {UNUSED_REASON_TITLES[item.reason]}
         </span>
       ))}
     </p>
@@ -392,24 +388,24 @@ function LabelEditor({
   onChange,
 }: {
   field: LabelField;
-  keys: ProcessLabelKey[];
+  keys: string[];
   document: ProcessDocument;
-  onChange: (keys: ProcessLabelKey[]) => void;
+  onChange: (keys: string[]) => void;
 }): JSX.Element {
-  const free = PROCESS_LABEL_KEYS.filter((key) => !keys.includes(key));
+  const free = document.tags.filter((name) => !keys.includes(name));
   return (
     <div className="proc-map__field">
       <p className="proc-map__field-label">{LABEL_FIELD_TITLES[field]}</p>
       <div className="proc-map__chips" data-testid={`process-map-field-${field}`}>
-        {keys.map((key) => (
-          <span className="proc-map__chip" key={key} data-label-key={key}>
-            {tagNameOf(document, key) === '' ? key : tagNameOf(document, key)}
+        {keys.map((name) => (
+          <span className="proc-map__chip" key={name} data-label-key={name}>
+            {name}
             <button
               className="proc-map__chip-x"
               type="button"
-              aria-label={`Убрать метку ${key}`}
-              data-testid={`process-map-remove-${field}-${key}`}
-              onClick={() => onChange(keys.filter((current) => current !== key))}
+              aria-label={`Убрать метку ${name}`}
+              data-testid={`process-map-remove-${field}-${name}`}
+              onClick={() => onChange(keys.filter((current) => current !== name))}
             >
               ×
             </button>
@@ -426,16 +422,15 @@ function LabelEditor({
               if (value === '') {
                 return;
               }
-              const key = value as ProcessLabelKey;
-              if (!keys.includes(key)) {
-                onChange([...keys, key]);
+              if (!keys.includes(value)) {
+                onChange([...keys, value]);
               }
             }}
           >
             <option value="">+ метка</option>
-            {free.map((key) => (
-              <option key={key} value={key}>
-                {tagNameOf(document, key) === '' ? key : `${tagNameOf(document, key)} · ${key}`}
+            {free.map((name) => (
+              <option key={name} value={name}>
+                {name}
               </option>
             ))}
           </select>
@@ -477,7 +472,7 @@ function StepPanel({
   onClose: () => void;
   onSave: () => void;
 }): JSX.Element {
-  const setField = (field: LabelField) => (keys: ProcessLabelKey[]) => onChange({ [field]: keys });
+  const setField = (field: LabelField) => (keys: string[]) => onChange({ [field]: keys });
   return (
     <aside className="proc-map__panel" data-testid="process-map-step-panel" aria-label={`Поля ступени «${draft.title}»`}>
       <div className="proc-map__panel-head">
@@ -1146,7 +1141,7 @@ export default function DepartmentProcessMap({
                           key={placed.wire.id}
                           data-testid="process-map-edge"
                           data-kind="wire"
-                          data-label-key={placed.wire.key}
+                          data-label-key={placed.wire.tag}
                           data-from={placed.wire.from}
                           data-to={placed.wire.to}
                         >

@@ -5,42 +5,34 @@
 фиксирован, чтобы на документе с двумя ошибками ответ был предсказуемым. Проверка живёт
 здесь, а не в ручке, потому что её же пересказывает `plugins/docs/DEPARTMENT-PROCESS.md`.
 
-**Версия 3.** Сохранение принимает v2 и v3 и всегда возвращает канонический v3:
-`{"version": 3, "tags": [{key, name, title}], "steps": [...agent...]}`. Агент живёт на
-ступени (`steps[].agent`), у тега этого поля больше нет. Тегов ровно 14 — по одному на
-ключ `LABEL_KEYS`, — и состав менять нельзя: ключи прошиты в диспетчере. Меняются имя,
-подпись и агент ступени. `agent` — `null` («ступень берёт диспетчер») или код живого
-агента справочника; агент, которого нет в справочнике, документом не принимается, иначе
-ступень молча ждала бы несуществующего гостя.
+**Версия 4.** Сохранение принимает v2, v3 и v4 и всегда возвращает канонический v4:
+`{"version": 4, "tags": ["ready-for-dev", ...], "steps": [...]}`. Тег — имя метки на
+GitHub, ступень хранит имена напрямую. `tags` — справочник имён проекта: в нём могут быть
+неиспользуемые имена, но имя ступени обязано в нём быть. Агент живёт на ступени
+(`steps[].agent`): `null` — «ступень берёт диспетчер», иначе код живого агента.
 
-**Конверсия v2 → v3.** В версии 2 агент стоял на теге, а ступень брала его из своих
-`when`-ключей. При чтении ступень получает `agent` = единственный код тега, не равный
-`dsh`, среди её `when`-ключей (порядок — порядок `when`); тег `null` или `dsh` агента не
-даёт. Совсем старая версия 1 (`labels`) переводится в теги с `agent: null`, а затем — тем
-же правилом: её ступени остаются за диспетчером.
+**Конверсия старых версий.** v3 (`tags: [{key, name, title}]`) и v2 (то же плюс `agent`
+на теге) переводятся по карте «ключ → имя»: `title` и агент на теге отбрасываются, ступень
+получает имя вместо ключа. У v2 агент ступени по-прежнему выводится из её `when`-ключей
+(единственный код тега, не равный `dsh`, в порядке `when`). v1 (`labels`) при чтении
+переводится так же (имя из `labels`, агент `null`), но `PUT` v1 отклоняет.
 
 **Порядок проверок** (нарушать нельзя, на нём держатся тесты):
 
-1. версия — `Поддерживается только версия процесса 3`;
-2. форма — объект с `version`, `tags`, `steps` (сюда же попадают тег не-объект, `key` не
-   строка, пропущенный ключ тега, ступень не-объект, `id` не строка);
-3. `tags` — неизвестный ключ, пустое имя, повтор имени, пустая подпись, подпись длиннее
-   100;
+1. версия — `Поддерживается только версия процесса 4`;
+2. форма — объект с `version`, `tags`, `steps` (сюда же попадают тег не-строка и
+   ступень не-объект);
+3. `tags` — пустое имя, повтор имени;
 4. внутри ступени — форма → `id` → дубль `id` → роль → агент → страж → приоритет → вид →
-   ключи меток (`when`, `unless`, `put`, `drop`) → маршрутный страж → `enabled` → `title`.
+   имена тегов (`when`, `unless`, `put`, `drop`) → маршрутный страж → `enabled` → `title`.
 
-Внутри `tags` неизвестный ключ называется **до** проверки полноты набора: иначе опечатка
-в ключе выглядела бы как «документ не той формы».
-
-**Нормализация.** Проверенный документ возвращается каноническим: теги в порядке
-`LABEL_KEYS`, ступени — в присланном порядке (порядок исполнения задаёт `priority`), у
+**Нормализация.** Проверенный документ возвращается каноническим: теги — присланные имена
+без повторов, ступени — в присланном порядке (порядок исполнения задаёт `priority`), у
 каждой ступени ровно ключи контракта, `enabled` — `bool`, `priority` — `int`. Лишние
-ключи в теле отбрасываются, а не попадают в колонку: документ — это контракт, и мусор в
-нём читал бы диспетчер.
+ключи в теле отбрасываются, а не попадают в колонку.
 
 **Роль.** Код роли принимается только из живых ролей справочника (`roles`) плюс два
-резолвера `by-area`/`by-findings`. Роль, которую завели и удалили, документом не
-принимается: сессия по ней не поднялась бы молча.
+резолвера `by-area`/`by-findings`.
 """
 
 from collections.abc import Sequence
@@ -51,7 +43,6 @@ from pydantic import BaseModel
 from app.models.agent import DISPATCHER_AGENT_CODE
 from app.process_defaults import (
     GUARD_IDS,
-    LABEL_KEYS,
     LEGACY_PROCESS_VERSION,
     PRIORITY_MAX,
     PRIORITY_MIN,
@@ -59,33 +50,47 @@ from app.process_defaults import (
     ROLE_RESOLVERS,
     STEP_KINDS,
     V1_PROCESS_VERSION,
+    V3_PROCESS_VERSION,
 )
 
 # Тексты отказов — часть контракта: их показывает экран «Процесс» дословно, и тестировщик
 # сверяет их по таблице «Контракт половин». Ни одна другая половина их не сочиняет.
-VERSION_UNSUPPORTED = "Поддерживается только версия процесса 3"
+VERSION_UNSUPPORTED = "Поддерживается только версия процесса 4"
 SHAPE_INVALID = "Нужен объект процесса с полями version, tags, steps"
-TAG_UNKNOWN = "Неизвестный ключ тега: «{key}»"
-TAG_NAME_EMPTY = "Имя тега пустое: «{key}»"
+TAG_NAME_EMPTY = "Имя тега пустое"
 TAG_NAME_DUPLICATE = "Имена тегов повторяются: «{name}»"
-TAG_TITLE_EMPTY = "Подпись тега пустая: «{key}»"
-TAG_TITLE_TOO_LONG = "Подпись тега длиннее 100 символов: «{key}»"
 STEP_AGENT_UNKNOWN = "Агент ступени «{id}» не найден: «{code}»"
 STEP_NO_WHEN = "У ступени «{id}» нет входящих тегов"
 STEP_ID_DUPLICATE = "Дублируется id ступени: «{id}»"
-STEP_LABEL_UNKNOWN = "Неизвестный ключ тега в ступени «{id}»: «{key}»"
+STEP_TAG_UNKNOWN = "Неизвестный тег в ступени «{id}»: «{tag}»"
 STEP_KIND_UNKNOWN = "Неизвестный вид ступени у «{id}»: «{kind}»"
 STEP_ROLE_UNKNOWN = "Неизвестная роль у ступени «{id}»: «{role}»"
 STEP_GUARD_UNKNOWN = "Неизвестный страж у ступени «{id}»: «{guard}»"
 STEP_PRIORITY_INVALID = "Ступень «{id}»: приоритет — целое от 1 до 999"
 STEP_ROUTE_GUARD = "Ступень «{id}»: у маршрутной ступени должен быть страж route"
 
-# Предел подписи тега — тот же, что у названия роли и агента.
-TAG_TITLE_MAX_LENGTH = 100
-
 # Страж маршрутной ступени: ступень вида `route` без него ничего не делает, и принять такой
 # документ значило бы молча потерять входную ступень конвейера.
 ROUTE_GUARD = "route"
+
+# Ключи тегов версий 1–3 в том порядке, в котором они лежали в старом документе. Нужны
+# только конверсии: новая форма ключей не знает.
+_LEGACY_KEYS: tuple[str, ...] = (
+    "mockup",
+    "mockupsReady",
+    "progress",
+    "dev",
+    "frontend",
+    "phaseFrontend",
+    "review",
+    "test",
+    "ok",
+    "failed",
+    "merged",
+    "areaBackend",
+    "areaFrontend",
+    "areaFullstack",
+)
 
 
 class ProcessError(ValueError):
@@ -105,7 +110,7 @@ class ProcessResponse(BaseModel):
     `document: null` — своего процесса у отдела нет, диспетчер исполняет `defaults`.
     `roles` и `guards` приходят с сервера: своей копии справочников у фронта нет, иначе
     следующая роль появлялась бы в редакторе только после выкатки веба. Документ
-    приводится к версии 3 на чтении, даже если в колонке лежит версия 2.
+    приводится к версии 4 на чтении, даже если в колонке лежит версия 3, 2 или 1.
     """
 
     document: dict[str, Any] | None
@@ -118,9 +123,7 @@ class ProcessSaveResponse(BaseModel):
     """`PUT .../process`: номер действующей ревизии реестра и сохранённый документ.
 
     Ревизия — это ревизия `registry_documents`, а не отдельный счётчик процесса: история
-    процесса и есть история реестра, отдельной таблицы у неё нет. Новая строка появляется,
-    только если сохранение изменило документ реестра; повтор того же документа отдаёт
-    номер прежней ревизии.
+    процесса и есть история реестра, отдельной таблицы у неё нет.
     """
 
     revision: int
@@ -131,91 +134,41 @@ def _reject(text: str) -> ProcessError:
     return ProcessError(text)
 
 
-def _label_key(value: Any) -> str | None:
-    """Ключ тега из ссылки ступени: строка из `LABEL_KEYS` или `None`."""
-    return value if isinstance(value, str) else None
+def _tags(value: Any) -> list[str]:
+    """Справочник имён: непустые строки без повторов, порядок присланный."""
+    if not isinstance(value, list):
+        raise _reject(SHAPE_INVALID)
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        if not isinstance(raw, str):
+            raise _reject(SHAPE_INVALID)
+        name = raw.strip()
+        if not name:
+            raise _reject(TAG_NAME_EMPTY)
+        if name in seen:
+            raise _reject(TAG_NAME_DUPLICATE.format(name=name))
+        seen.add(name)
+        names.append(name)
+    return names
 
 
-def _label_list(step_id: str, value: Any) -> list[str]:
-    """Список ключей тегов ступени: все ключи должны быть из каталога."""
+def _tag_list(step_id: str, value: Any, tags: Sequence[str]) -> list[str]:
+    """Имена тегов ступени: каждое обязано быть в справочнике `tags`."""
     if value is None:
         return []
     if not isinstance(value, list):
         raise _reject(SHAPE_INVALID)
-    keys: list[str] = []
+    names: list[str] = []
     for item in value:
-        key = _label_key(item)
-        if key is None:
+        if not isinstance(item, str):
             raise _reject(SHAPE_INVALID)
-        if key not in LABEL_KEYS:
-            raise _reject(STEP_LABEL_UNKNOWN.format(id=step_id, key=key))
-        if key not in keys:
-            keys.append(key)
-    return keys
-
-
-def _tags(value: Any) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Теги проекта: полный набор ключей, имена, подписи и (для конверсии) агенты.
-
-    Возвращает пару: канонические теги `{key, name, title}` в порядке `LABEL_KEYS` и
-    карту «ключ → код агента» из присланного v2-документа. У v3-тега поля `agent` нет, и
-    карта остаётся пустой: агент живёт на ступени.
-    """
-    if not isinstance(value, list):
-        raise _reject(SHAPE_INVALID)
-    raw_by_key: dict[str, dict[str, Any]] = {}
-    for raw in value:
-        if not isinstance(raw, dict):
-            raise _reject(SHAPE_INVALID)
-        key = raw.get("key")
-        if not isinstance(key, str) or not key.strip():
-            raise _reject(SHAPE_INVALID)
-        key = key.strip()
-        if key not in LABEL_KEYS:
-            raise _reject(TAG_UNKNOWN.format(key=key))
-        if key in raw_by_key:
-            raise _reject(SHAPE_INVALID)
-        raw_by_key[key] = raw
-    missing = [key for key in LABEL_KEYS if key not in raw_by_key]
-    if missing:
-        # Пропущенный ключ — не «умолчание», а неполный документ: имена и подписи задают
-        # все 14 ключей, и подставлять недостающие значило бы смешать два источника.
-        raise _reject(SHAPE_INVALID)
-
-    names: dict[str, str] = {}
-    for key in LABEL_KEYS:
-        name = raw_by_key[key].get("name")
-        if not isinstance(name, str) or not name.strip():
-            raise _reject(TAG_NAME_EMPTY.format(key=key))
-        names[key] = name.strip()
-    seen_names: set[str] = set()
-    for key in LABEL_KEYS:
-        if names[key] in seen_names:
-            raise _reject(TAG_NAME_DUPLICATE.format(name=names[key]))
-        seen_names.add(names[key])
-
-    titles: dict[str, str] = {}
-    for key in LABEL_KEYS:
-        title = raw_by_key[key].get("title")
-        if not isinstance(title, str) or not title.strip():
-            raise _reject(TAG_TITLE_EMPTY.format(key=key))
-        titles[key] = title.strip()
-        if len(titles[key]) > TAG_TITLE_MAX_LENGTH:
-            raise _reject(TAG_TITLE_TOO_LONG.format(key=key))
-
-    tag_agents: dict[str, str] = {}
-    for key in LABEL_KEYS:
-        agent = raw_by_key[key].get("agent")
-        if agent is None:
-            continue
-        if not isinstance(agent, str):
-            raise _reject(SHAPE_INVALID)
-        agent = agent.strip()
-        if agent and agent != DISPATCHER_AGENT_CODE:
-            tag_agents[key] = agent
-
-    tags = [{"key": key, "name": names[key], "title": titles[key]} for key in LABEL_KEYS]
-    return tags, tag_agents
+        name = item.strip()
+        if not name or name not in tags:
+            raise _reject(STEP_TAG_UNKNOWN.format(id=step_id, tag=name or item))
+        if name not in names:
+            names.append(name)
+    return names
 
 
 def _priority(step_id: str, value: Any) -> int:
@@ -236,19 +189,109 @@ def _step_agent_from_tags(when: Sequence[str], tag_agents: dict[str, str]) -> st
     return None
 
 
+def _legacy_tags(value: dict[str, Any], version: int) -> tuple[list[str], dict[str, str]] | None:
+    """Имена тегов старого документа и карта «ключ → агент» для v2.
+
+    Возвращает `None`, если набор неполный или чужой: подставлять умолчания вместо
+    опечатки значит молча работать по другим тегам, чем человек сохранил.
+    """
+    if version == V1_PROCESS_VERSION:
+        labels = value.get("labels")
+        if not isinstance(labels, dict):
+            return None
+        names: list[str] = []
+        for key in _LEGACY_KEYS:
+            name = labels.get(key)
+            if not isinstance(name, str) or not name.strip():
+                return None
+            names.append(name.strip())
+        return names, {}
+
+    raw_tags = value.get("tags")
+    if not isinstance(raw_tags, list):
+        return None
+    by_key: dict[str, dict[str, Any]] = {}
+    for entry in raw_tags:
+        if isinstance(entry, dict) and isinstance(entry.get("key"), str):
+            by_key[entry["key"].strip()] = entry
+    names = []
+    tag_agents: dict[str, str] = {}
+    for key in _LEGACY_KEYS:
+        entry = by_key.get(key)
+        if not isinstance(entry, dict):
+            return None
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        names.append(name.strip())
+        if version == LEGACY_PROCESS_VERSION:
+            agent = entry.get("agent")
+            if isinstance(agent, str) and agent.strip() and agent.strip() != DISPATCHER_AGENT_CODE:
+                tag_agents[key] = agent.strip()
+    return names, tag_agents
+
+
+def _convert_legacy_document(value: dict[str, Any], version: int) -> dict[str, Any] | None:
+    """Привести документ версий 1–3 к форме v4 без проверки по живым справочникам."""
+    tags = _legacy_tags(value, version)
+    steps_value = value.get("steps")
+    if tags is None or not isinstance(steps_value, list):
+        return None
+    names, tag_agents = tags
+    key_names = dict(zip(_LEGACY_KEYS, names, strict=True))
+    converted: list[dict[str, Any]] = []
+    for step in steps_value:
+        if not isinstance(step, dict):
+            return None
+        out = dict(step)
+        for field in ("when", "unless", "put", "drop"):
+            raw = step.get(field)
+            if raw is None:
+                continue
+            if not isinstance(raw, list):
+                return None
+            mapped: list[str] = []
+            for key in raw:
+                if not isinstance(key, str) or key not in key_names:
+                    return None
+                if key_names[key] not in mapped:
+                    mapped.append(key_names[key])
+            out[field] = mapped
+        if version in (V1_PROCESS_VERSION, LEGACY_PROCESS_VERSION):
+            when = step.get("when")
+            when_keys = (
+                [key for key in when if isinstance(key, str)] if isinstance(when, list) else []
+            )
+            out["agent"] = _step_agent_from_tags(when_keys, tag_agents)
+        converted.append(out)
+    return {"version": PROCESS_VERSION, "tags": names, "steps": converted}
+
+
+def to_process_v4(value: Any) -> dict[str, Any] | None:
+    """Привести сохранённый документ к версии 4 без проверки по живым справочникам.
+
+    Нужен чтению (`GET` процесса и документ реестра): в колонке может лежать v3, v2 или
+    v1, а плагин и гость обязаны видеть одну форму. `None` — документ не разобран; ручки
+    отдают `null` вместо выдуманной таблицы.
+    """
+    if not isinstance(value, dict):
+        return None
+    version = value.get("version")
+    if version == PROCESS_VERSION:
+        return value
+    if version in (V1_PROCESS_VERSION, LEGACY_PROCESS_VERSION, V3_PROCESS_VERSION):
+        return _convert_legacy_document(value, version)
+    return None
+
+
 def _step(
     raw: Any,
     roles: Sequence[str],
     seen: set[str],
     agent_codes: Sequence[str],
-    version: int,
-    tag_agents: dict[str, str],
+    tags: Sequence[str],
 ) -> dict[str, Any]:
-    """Одна ступень: проверки в порядке таблицы отказов и канонический вид.
-
-    Для версии 2 `agent` выводится из `when`-тегов; для версии 3 берётся из поля
-    ступени. В обоих случаях код обязан быть живым.
-    """
+    """Одна ступень: проверки в порядке таблицы отказов и канонический вид."""
     if not isinstance(raw, dict):
         raise _reject(SHAPE_INVALID)
     step_id = raw.get("id")
@@ -264,17 +307,15 @@ def _step(
             raise _reject(SHAPE_INVALID)
         if role not in roles:
             raise _reject(STEP_ROLE_UNKNOWN.format(id=step_id, role=role))
-    agent: str | None = None
-    if version == PROCESS_VERSION:
-        agent = raw.get("agent")
-        if agent is not None:
-            if not isinstance(agent, str):
-                raise _reject(SHAPE_INVALID)
-            agent = agent.strip()
-            if agent == "":
-                agent = None
-            elif agent not in agent_codes:
-                raise _reject(STEP_AGENT_UNKNOWN.format(id=step_id, code=agent))
+    agent = raw.get("agent")
+    if agent is not None:
+        if not isinstance(agent, str):
+            raise _reject(SHAPE_INVALID)
+        agent = agent.strip()
+        if agent == "":
+            agent = None
+        elif agent not in agent_codes:
+            raise _reject(STEP_AGENT_UNKNOWN.format(id=step_id, code=agent))
     guard = raw.get("guard")
     if guard is not None:
         if not isinstance(guard, str):
@@ -285,16 +326,12 @@ def _step(
     kind = raw.get("kind", "session")
     if kind not in STEP_KINDS:
         raise _reject(STEP_KIND_UNKNOWN.format(id=step_id, kind=kind))
-    when = _label_list(step_id, raw.get("when"))
+    when = _tag_list(step_id, raw.get("when"), tags)
     if not when:
         raise _reject(STEP_NO_WHEN.format(id=step_id))
-    unless = _label_list(step_id, raw.get("unless"))
-    put = _label_list(step_id, raw.get("put"))
-    drop = _label_list(step_id, raw.get("drop"))
-    if version == LEGACY_PROCESS_VERSION:
-        agent = _step_agent_from_tags(when, tag_agents)
-        if agent is not None and agent not in agent_codes:
-            raise _reject(STEP_AGENT_UNKNOWN.format(id=step_id, code=agent))
+    unless = _tag_list(step_id, raw.get("unless"), tags)
+    put = _tag_list(step_id, raw.get("put"), tags)
+    drop = _tag_list(step_id, raw.get("drop"), tags)
     if kind == "route" and guard != ROUTE_GUARD:
         raise _reject(STEP_ROUTE_GUARD.format(id=step_id))
     enabled = raw.get("enabled", True)
@@ -320,82 +357,17 @@ def _step(
     }
 
 
-def to_process_v3(value: Any) -> dict[str, Any] | None:
-    """Привести сохранённый документ к версии 3 без проверки по живым справочникам.
-
-    Нужен чтению (`GET` процесса и документ реестра): в колонке может лежать v2 или v1, а
-    плагин и гость обязаны видеть одну форму. `None` — документ не разобран; ручки
-    отдают `null` вместо выдуманной таблицы. Агент ступени при конверсии v2 — единственный
-    код тега, не равный `dsh`, среди её `when`-ключей.
-    """
-    if not isinstance(value, dict):
-        return None
-    version = value.get("version")
-    if version == PROCESS_VERSION:
-        return value
-    steps = value.get("steps")
-    if not isinstance(steps, list):
-        return None
-    tag_agents: dict[str, str] = {}
-    if version == V1_PROCESS_VERSION:
-        labels = value.get("labels")
-        if not isinstance(labels, dict):
-            return None
-        tags: list[dict[str, Any]] = []
-        for key in LABEL_KEYS:
-            name = labels.get(key)
-            if not isinstance(name, str) or not name.strip():
-                return None
-            tags.append({"key": key, "name": name.strip(), "title": key})
-    elif version == LEGACY_PROCESS_VERSION:
-        raw_tags = value.get("tags")
-        if not isinstance(raw_tags, list):
-            return None
-        by_key: dict[str, dict[str, Any]] = {}
-        for entry in raw_tags:
-            if isinstance(entry, dict) and isinstance(entry.get("key"), str):
-                by_key[entry["key"].strip()] = entry
-        tags = []
-        for key in LABEL_KEYS:
-            entry = by_key.get(key)
-            if not isinstance(entry, dict):
-                return None
-            name = entry.get("name")
-            title = entry.get("title")
-            if not isinstance(name, str) or not name.strip():
-                return None
-            if not isinstance(title, str) or not title.strip():
-                return None
-            tags.append({"key": key, "name": name.strip(), "title": title.strip()})
-            agent = entry.get("agent")
-            if isinstance(agent, str) and agent.strip() and agent.strip() != DISPATCHER_AGENT_CODE:
-                tag_agents[key] = agent.strip()
-    else:
-        return None
-
-    converted: list[dict[str, Any]] = []
-    for step in steps:
-        if not isinstance(step, dict):
-            return None
-        when = step.get("when")
-        when_keys = [key for key in when if isinstance(key, str)] if isinstance(when, list) else []
-        converted.append({**step, "agent": _step_agent_from_tags(when_keys, tag_agents)})
-    return {"version": PROCESS_VERSION, "tags": tags, "steps": converted}
-
-
 def validate_process_document(
     value: Any,
     role_codes: Sequence[str],
     agent_codes: Sequence[str],
 ) -> dict[str, Any]:
-    """Проверить документ процесса и вернуть его каноническим в версии 3.
+    """Проверить документ процесса и вернуть его каноническим в версии 4.
 
-    Принимаются версии 2 и 3: стенды с сохранённым v2-процессом продолжают работать, а
-    веб пишет только v3. Версия 2 конвертируется в v3 по `when`-тегам, версия 1 в `PUT`
-    отклоняется — её переводит только чтение.
+    Принимаются версии 2, 3 и 4: стенды с сохранённым процессом продолжают работать, а
+    веб пишет только v4. Версия 1 в `PUT` отклоняется — её переводит только чтение.
 
-    `role_codes` — коды живых ролей справочника: ими ограничен `role` ступени, потому что
-    документ с несуществующей ролью дал бы отказ при подъёме сессии уже в диспетчере.
+    `role_codes` — коды живых ролей справочника: ими ограничен `role` ступени.
     Исключение — резолверы `by-area` и `by-findings`: они не роли, а правила выбора.
     `agent_codes` — коды живых агентов: ими ограничен `agent` ступени.
     """
@@ -403,14 +375,23 @@ def validate_process_document(
         raise _reject(SHAPE_INVALID)
     # `True == 1` в Python: версия должна быть числом-версией, а не флагом.
     version = value.get("version")
-    if isinstance(version, bool) or version not in (LEGACY_PROCESS_VERSION, PROCESS_VERSION):
+    if isinstance(version, bool) or version not in (
+        LEGACY_PROCESS_VERSION,
+        V3_PROCESS_VERSION,
+        PROCESS_VERSION,
+    ):
         raise _reject(VERSION_UNSUPPORTED)
+    if version != PROCESS_VERSION:
+        converted = _convert_legacy_document(value, version)
+        if converted is None:
+            raise _reject(SHAPE_INVALID)
+        value = converted
     raw_tags = value.get("tags")
     raw_steps = value.get("steps")
     if not isinstance(raw_tags, list) or not isinstance(raw_steps, list):
         raise _reject(SHAPE_INVALID)
-    tags, tag_agents = _tags(raw_tags)
+    tags = _tags(raw_tags)
     roles = list(role_codes) + list(ROLE_RESOLVERS)
     seen: set[str] = set()
-    steps = [_step(raw, roles, seen, agent_codes, version, tag_agents) for raw in raw_steps]
+    steps = [_step(raw, roles, seen, agent_codes, tags) for raw in raw_steps]
     return {"version": PROCESS_VERSION, "tags": tags, "steps": steps}

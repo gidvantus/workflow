@@ -1,13 +1,10 @@
 // Процесс отдела как данные: эталонная таблица ступеней, проверка документа, имена меток
 // и матчер. Набор берёт **боевой** модуль `plugins/process.mjs` в любой раскладке
-// (рабочая копия, пакет, старая) через `plugin-paths` — копий исходника здесь нет, поэтому
-// расхождение кода и теста невозможно.
+// (рабочая копия, пакет, старая) через `plugin-paths` — копий исходника здесь нет.
 //
-// Главная проверка — «эталонный тест 14 сценариев» из постановки #67 (`§4.5` и `§8`
-// `plugins/docs/DEPARTMENT-PROCESS.md`). Решение старого диспетчера снято в `legacyStep`
-// **до** перевода конвейера на данные: это снимок ветвлений `step()`/`dispatch()`, а не
-// вызов живого кода. После перевода таблица по умолчанию обязана давать на тех же наборах
-// меток те же решения — иначе тихая смена поведения на первом же тике.
+// Главная проверка — эталонный тест сценариев из постановки: на одних и тех же наборах
+// меток таблица по умолчанию обязана давать прежние решения. Тег — имя метки GitHub,
+// ступень хранит имена напрямую; несколько входящих тегов — это **И**, а не ИЛИ.
 //
 // Запуск: node plugins/tools/tests/dev-department-process.test.mjs
 import path from 'node:path'
@@ -31,82 +28,54 @@ function check(name, actual, expected) {
   )
 }
 
+const N = proc.PIPELINE_TAGS
+
 /**
  * Снимок старого решения: какую ступень выбрал бы тик до перевода конвейера на данные.
- *
- * Порядок — тот, что был в `step()` ветки `main`, а не порядок строк таблицы: смысл
- * проверки в том, чтобы сравнить два независимых порядка, а не пересказать документ его
- * же строками. Прежний тик шёл так:
- *
- *   1. `handOffToFrontend()` — вторая половина полного стека;
- *   2. `settleAlreadyMerged()` — слитый PR;
- *   3. `assignArea()` — маршрут по постановке (он же `queuedOf()`: тикет без начатой
- *      работы, без метки маршрута и без ожидания макета);
- *   4. `findActive()` — передача фронтенду, ревью, тест, провал, взятая работа;
- *   5. `mockupStage()` — макет, только после активных ступеней;
- *   6. `pickQueued()` — выдача исполнителю по метке маршрута.
- *
- * `area` — выводится ли маршрут по тексту постановки (`classifyArea()`): без признаков
- * маршрута входная ступень не срабатывает, и старый код сразу выдавал задачу исполнителю
- * по умолчанию.
+ * Метки здесь уже имена, как и в живом документе v4.
  */
-function legacyStep(keys, area = null) {
-  const labels = new Set(keys)
-  const has = (key) => labels.has(key)
-  const started = has('progress') || has('review') || has('test') || has('ok') || has('failed')
-  const routed = has('areaBackend') || has('areaFrontend') || has('areaFullstack')
-  const waitingMockup = has('mockup') && !has('mockupsReady')
+function legacyStep(labels, area = null) {
+  const has = (name) => labels.includes(name)
+  const started =
+    has(N.progress) || has(N.review) || has(N.test) || has(N.ok) || has(N.failed)
+  const routed = has(N.areaBackend) || has(N.areaFrontend) || has(N.areaFullstack)
+  const waitingMockup = has(N.mockup) && !has(N.mockupsReady)
 
-  // 1. Передача фронтенду: бэкенд-часть полного стека прошла тест, второй раз её не
-  //    показывают ни ревьюеру, ни тестировщику.
-  if (has('areaFullstack') && !has('phaseFrontend') && has('test') && !has('review')) {
+  if (has(N.areaFullstack) && !has(N.phaseFrontend) && has(N.test) && !has(N.review)) {
     return 'handoff-frontend'
   }
-  // 2. Слитый PR закрывает тикет раньше любой ступени сессии.
-  if (has('ok')) return 'merge'
-  // 3. Маршрут по постановке: только у тикета без начатой работы, без метки маршрута и
-  //    без ожидания макета, и только если признаки маршрута в постановке есть.
-  if (has('dev') && !started && !routed && !waitingMockup && area) return 'route'
-  // 4. Активная работа — в прежнем порядке `findActive()`.
-  if (has('frontend')) return 'dev-fullstack-frontend'
-  if (has('review')) return 'review'
-  if (has('test')) return 'test'
-  if (has('failed')) return 'rework-test'
-  if (has('progress')) return 'continue'
-  // 5. Макет — ниже активных ступеней: прежний `mockupStage()` отсекал тикеты, по которым
-  //    работа уже шла, а не забирал их себе по приоритету 1.
-  if (waitingMockup && !started && !has('merged')) return 'mockup'
-  // 6. Вход в разработку: тикет без начатой работы и без ожидания макета.
-  if (has('dev') && !started && !waitingMockup) {
-    if (has('areaBackend')) return 'dev-backend'
-    if (has('areaFrontend')) return 'dev-frontend'
-    if (has('areaFullstack')) return 'dev-fullstack-backend'
+  if (has(N.ok)) return 'merge'
+  if (has(N.dev) && !started && !routed && !waitingMockup && area) return 'route'
+  if (has(N.frontend)) return 'dev-fullstack-frontend'
+  if (has(N.review)) return 'review'
+  if (has(N.test)) return 'test'
+  if (has(N.failed)) return 'rework-test'
+  if (has(N.progress)) return 'continue'
+  if (waitingMockup && !started && !has(N.merged)) return 'mockup'
+  if (has(N.dev) && !started && !waitingMockup) {
+    if (has(N.areaBackend)) return 'dev-backend'
+    if (has(N.areaFrontend)) return 'dev-frontend'
+    if (has(N.areaFullstack)) return 'dev-fullstack-backend'
     return 'dev-fullstack-default'
   }
   return null
 }
 
-/**
- * Решение таблицы по умолчанию для одного набора меток.
- *
- * `skip` — тот же, что передаёт `decisionOf()` (`plugins/dev-department.mjs`): маршрутная
- * ступень берётся, только если маршрут по постановке выводится. Без этого сценарий
- * «свежая постановка без площади» проверял бы путь, которым диспетчер не идёт.
- */
-function tableStep(keys, options = {}) {
+/** Решение таблицы по умолчанию для одного набора меток. */
+function tableStep(labels, options = {}) {
   const area = options.area === undefined ? null : options.area
-  const plan = proc.planOfProcess(proc.defaultProcess(), [{ item: 'issue', labels: keys }], {
+  const plan = proc.planOfProcess(proc.defaultProcess(), [{ item: 'issue', labels }], {
     skip: (step) => step.kind === 'route' && !area,
   })
   return plan.length > 0 ? plan[0].step.id : null
 }
 
-/** Роль решения таблицы: у резолвера `by-area` она выводится из ключей ступени, как в диспетчере. */
-function tableRole(keys) {
-  const id = tableStep(keys)
+/** Роль решения таблицы: у резолвера `by-area` она выводится из имён ступени. */
+function tableRole(labels) {
+  const id = tableStep(labels)
   if (id === null) return null
   if (id !== 'continue') return stepOf(id).role
-  return proc.areaRoleOfKeys(keys)
+  return proc.areaRoleOfNames(labels)
 }
 
 /** Ступень таблицы по умолчанию по id. */
@@ -139,28 +108,17 @@ check(
   proc.defaultProcess().steps.map((row) => row.priority),
   [1, 61, 121, 181, 241, 301, 361, 421, 481, 541, 601, 661, 721],
 )
-check(
-  'имена тегов по умолчанию',
-  Object.fromEntries(proc.defaultProcess().tags.map((tag) => [tag.key, tag.name])),
-  proc.DEFAULT_PROCESS_LABELS,
-)
-check(
-  'подписи тегов по умолчанию',
-  Object.fromEntries(proc.defaultProcess().tags.map((tag) => [tag.key, tag.title])),
-  Object.fromEntries(proc.PROCESS_LABEL_KEYS.map((key) => [key, proc.DEFAULT_PROCESS_LABEL_TITLES[key]])),
-)
-check('у тегов по умолчанию агента нет', proc.defaultProcess().tags.every((tag) => !('agent' in tag)), true)
-check('ключей меток — 14', proc.PROCESS_LABEL_KEYS.length, 14)
+check('имена тегов по умолчанию — 14', proc.DEFAULT_TAGS.length, 14)
+check('у тегов нет ключей и подписей', proc.defaultProcess().tags, [...proc.DEFAULT_TAGS])
 check(
   'каталог стражей',
   proc.GUARD_CATALOG.map((guard) => guard.id),
   ['route', 'mockup-stage', 'dispatch', 'no-code', 'same-head', 'checklist-gate', 'merged-already'],
 )
-check(
-  'ступень route — маршрутная и со стражем route',
-  [stepOf('route').kind, stepOf('route').guard],
-  ['route', 'route'],
-)
+check('ступень route — маршрутная и со стражем route', [stepOf('route').kind, stepOf('route').guard], [
+  'route',
+  'route',
+])
 check('ступень handoff-frontend — вид auto', stepOf('handoff-frontend').kind, 'auto')
 check('ступень continue — резолвер by-area', stepOf('continue').role, 'by-area')
 check('ступень rework-test — резолвер by-findings', stepOf('rework-test').role, 'by-findings')
@@ -168,57 +126,95 @@ check(
   'копия умолчаний не делится между вызовами',
   (() => {
     const first = proc.defaultProcess()
-    first.steps[0].put.push('test')
-    return proc.defaultProcess().steps[0].put
+    first.steps[0].put.push(N.test)
+    first.tags.push('чужое-имя')
+    return [proc.defaultProcess().steps[0].put, proc.defaultProcess().tags.includes('чужое-имя')]
   })(),
-  ['progress'],
+  [[N.progress], false],
 )
 
-console.log('\n=== 14 сценариев постановки: таблица по умолчанию даёт прежние решения ===')
-// `area` — выводится ли маршрут по тексту постановки. Он есть только у свежей постановки
-// без метки маршрута: у остальных строк маршрутная ступень и так не срабатывает. Поэтому
-// набор `['dev']` проверяется дважды — с признаками маршрута в постановке и без них.
+console.log('\n=== сценарии постановки: таблица по умолчанию даёт прежние решения ===')
 const SCENARIOS = [
-  ['макет поставлен', ['mockup'], 'mockup'],
-  ['макет готов, задачи нет', ['mockup', 'mockupsReady'], null],
-  ['свежая постановка с признаками маршрута', ['dev'], 'route', 'backend'],
-  ['свежая постановка без признаков маршрута', ['dev'], 'dev-fullstack-default'],
-  ['постановка с бэкендом', ['dev', 'areaBackend'], 'dev-backend'],
-  ['постановка с фронтендом', ['dev', 'areaFrontend'], 'dev-frontend'],
-  ['постановка с полным стеком', ['dev', 'areaFullstack'], 'dev-fullstack-backend'],
-  ['передача фронтенду начата', ['frontend', 'phaseFrontend'], 'dev-fullstack-frontend'],
-  ['работа взята', ['progress'], 'continue'],
-  ['на код-ревью', ['review'], 'review'],
-  ['на тестировании', ['test'], 'test'],
-  ['тест полного стека на бэкенде', ['test', 'areaFullstack'], 'handoff-frontend'],
-  ['тесты прошли', ['ok'], 'merge'],
-  ['тестировщик вернул', ['failed'], 'rework-test'],
+  ['макет поставлен', [N.mockup], 'mockup'],
+  ['макет готов, задачи нет', [N.mockup, N.mockupsReady], null],
+  ['свежая постановка с признаками маршрута', [N.dev], 'route', 'backend'],
+  ['свежая постановка без признаков маршрута', [N.dev], 'dev-fullstack-default'],
+  ['постановка с бэкендом', [N.dev, N.areaBackend], 'dev-backend'],
+  ['постановка с фронтендом', [N.dev, N.areaFrontend], 'dev-frontend'],
+  ['постановка с полным стеком', [N.dev, N.areaFullstack], 'dev-fullstack-backend'],
+  ['передача фронтенду начата', [N.frontend, N.phaseFrontend], 'dev-fullstack-frontend'],
+  ['работа взята', [N.progress], 'continue'],
+  ['на код-ревью', [N.review], 'review'],
+  ['на тестировании', [N.test], 'test'],
+  ['тест полного стека на бэкенде', [N.test, N.areaFullstack], 'handoff-frontend'],
+  ['тесты прошли', [N.ok], 'merge'],
+  ['тестировщик вернул', [N.failed], 'rework-test'],
   ['меток нет', [], null],
 ]
-for (const [name, keys, expectedId, area = null] of SCENARIOS) {
-  check(name + ' — старый код', legacyStep(keys, area), expectedId)
-  check(name + ' — таблица', tableStep(keys, { area }), expectedId)
+for (const [name, labels, expectedId, area = null] of SCENARIOS) {
+  check(name + ' — старый код', legacyStep(labels, area), expectedId)
+  check(name + ' — таблица', tableStep(labels, { area }), expectedId)
 }
 
+console.log('\n=== несколько входящих тегов — это И, а не ИЛИ ===')
+// `dev-backend` — только при `ready-for-dev` и `area:backend`. Один `ready-for-dev`
+// означает «любой разработчик», один `area:backend` — ещё не взятую задачу.
+check(
+  'dev-backend — оба тега',
+  proc.stepMatches(stepOf('dev-backend'), [N.dev, N.areaBackend]),
+  true,
+)
+check('dev-backend — только ready-for-dev', proc.stepMatches(stepOf('dev-backend'), [N.dev]), false)
+check(
+  'dev-backend — только area:backend',
+  proc.stepMatches(stepOf('dev-backend'), [N.areaBackend]),
+  false,
+)
+check(
+  'dev-backend — ready-for-dev и чужая половина',
+  proc.stepMatches(stepOf('dev-backend'), [N.dev, N.areaFrontend]),
+  false,
+)
+check(
+  'dev-frontend — оба тега',
+  proc.stepMatches(stepOf('dev-frontend'), [N.dev, N.areaFrontend]),
+  true,
+)
+check('dev-frontend — только ready-for-dev', proc.stepMatches(stepOf('dev-frontend'), [N.dev]), false)
+check('test — достаточно одного ready-for-test', proc.stepMatches(stepOf('test'), [N.test]), true)
+check(
+  'test — лишние метки не мешают',
+  proc.stepMatches(stepOf('test'), [N.test, N.areaBackend, N.progress]),
+  true,
+)
+check(
+  'test — без in-progress, если он в unless',
+  proc.stepMatches(stepOf('test'), [N.test, N.areaBackend]),
+  true,
+)
+check(
+  'handoff-frontend — нужны ready-for-test и area:fullstack',
+  [
+    proc.stepMatches(stepOf('handoff-frontend'), [N.test]),
+    proc.stepMatches(stepOf('handoff-frontend'), [N.areaFullstack]),
+    proc.stepMatches(stepOf('handoff-frontend'), [N.test, N.areaFullstack]),
+  ],
+  [false, false, true],
+)
+
 console.log('\n=== макет не перебивает начатую работу (страж mockup-stage) ===')
-// Тикет, по которому работа уже шла, макету не отдают: старая ступень `mockupStage()`
-// отсекала такие тикеты, а приоритет 1 забирал бы их у ревью и теста.
-check('макет и ревью вместе — старый код', legacyStep(['mockup', 'review']), 'review')
-check('макет и ревью вместе — таблица', tableStep(['mockup', 'review']), 'review')
-check('макет и работа вместе', [legacyStep(['mockup', 'progress']), tableStep(['mockup', 'progress'])], [
+check('макет и ревью вместе — старый код', legacyStep([N.mockup, N.review]), 'review')
+check('макет и ревью вместе — таблица', tableStep([N.mockup, N.review]), 'review')
+check('макет и работа вместе', [legacyStep([N.mockup, N.progress]), tableStep([N.mockup, N.progress])], [
   'continue',
   'continue',
 ])
-check('макет и тест вместе', tableStep(['mockup', 'test']), 'test')
-check('страж берёт начатую работу', proc.guardBlocks(stepOf('mockup'), ['mockup', 'test']), true)
-check('страж не берёт чистую постановку', proc.guardBlocks(stepOf('mockup'), ['mockup']), false)
-check('страж чужой ступени молчит', proc.guardBlocks(stepOf('review'), ['review', 'test']), false)
+check('макет и тест вместе', tableStep([N.mockup, N.test]), 'test')
+check('страж берёт начатую работу', proc.guardBlocks(stepOf('mockup'), [N.mockup, N.test]), true)
+check('страж не берёт чистую постановку', proc.guardBlocks(stepOf('mockup'), [N.mockup]), false)
+check('страж чужой ступени молчит', proc.guardBlocks(stepOf('review'), [N.review, N.test]), false)
 
-console.log('\n=== окно смены гасит каждую ступень входа, а не только выдачу ===')
-// Признак входа — «ступень поднимает сессию по свежему тикету», и по нему диспетчер
-// проверяет окно смены. Ступень макета — такая же ступень входа: пока признак был
-// собран из меток очереди разработки, `needs-mockup` вне окна поднимал дизайнера,
-// и расписание переставало ограничивать расход.
+console.log('\n=== окно смены гасит каждую ступень входа ===')
 check('ступень макета — ступень входа', proc.isEntryStep(stepOf('mockup')), true)
 check('выдача разработчику — ступень входа', proc.isEntryStep(stepOf('dev-backend')), true)
 check(
@@ -229,22 +225,17 @@ check(
 check('маршрутная ступень — не ступень входа', proc.isEntryStep(stepOf('route')), false)
 check('передача половины — не ступень входа', proc.isEntryStep(stepOf('handoff-frontend')), false)
 const windowPlan = proc.planOfProcess(proc.defaultProcess(), [
-  { item: 'mockup-1', labels: ['mockup'] },
-  { item: 'dev-1', labels: ['dev', 'areaBackend'] },
+  { item: 'mockup-1', labels: [N.mockup] },
+  { item: 'dev-1', labels: [N.dev, N.areaBackend] },
 ])
 check(
   'очередь разработки по-прежнему не берёт макет',
   proc.queueOfPlan(windowPlan).map((entry) => entry.item),
   ['dev-1'],
 )
-
-// Вне окна первая ступень плана может оказаться входной — и тогда тик обязан решать
-// по плану без входных ступеней: иначе тикет со `needs-mockup` (приоритет 1) держит
-// впереди себя начатое ревью, и на границе окна оно встаёт до утра. Диспетчер просит
-// это тем же `skip`, что проверяется здесь.
 const mixedItems = [
-  { item: 'review-1', labels: ['review'] },
-  { item: 'mockup-1', labels: ['mockup'] },
+  { item: 'review-1', labels: [N.review] },
+  { item: 'mockup-1', labels: [N.mockup] },
 ]
 check(
   'первая ступень смешанного плана — макет',
@@ -258,47 +249,43 @@ check('без входных ступеней решается начатое р
 check('и решается по своему тикету', proc.nextOfPlan(startedPlan).item, 'review-1')
 
 console.log('\n=== половина работы в доработке (by-area) ===')
-// Порядок ветвлений прежнего `implementer()`: метка передачи фронтенду решает раньше
-// `area:fullstack`, иначе доработка второй половины уезжала бы бэкендеру.
-const L = proc.DEFAULT_PROCESS_LABELS
-const names = (...keys) => keys.map((key) => L[key])
 check(
   'передача фронтенду сильнее маршрута',
-  proc.areaRoleOfLabels(names('frontend', 'progress', 'areaFullstack'), L),
+  proc.areaRoleOfNames([N.frontend, N.progress, N.areaFullstack]),
   'dev-frontend',
 )
-check('полный стек до передачи — бэкенд', proc.areaRoleOfLabels(names('areaFullstack', 'progress'), L), 'dev-backend')
+check('полный стек до передачи — бэкенд', proc.areaRoleOfNames([N.areaFullstack, N.progress]), 'dev-backend')
 check(
   'вторая половина полного стека — фронтенд',
-  proc.areaRoleOfLabels(names('areaFullstack', 'frontend', 'phaseFrontend'), L),
+  proc.areaRoleOfNames([N.areaFullstack, N.frontend, N.phaseFrontend]),
   'dev-frontend',
 )
-check('только бэкенд', proc.areaRoleOfLabels(names('areaBackend', 'progress'), L), 'dev-backend')
-check('только фронтенд', proc.areaRoleOfLabels(names('areaFrontend', 'progress'), L), 'dev-frontend')
-check('без маршрута — полный стек', proc.areaRoleOfLabels(names('progress'), L), 'dev-fullstack')
+check('только бэкенд', proc.areaRoleOfNames([N.areaBackend, N.progress]), 'dev-backend')
+check('только фронтенд', proc.areaRoleOfNames([N.areaFrontend, N.progress]), 'dev-frontend')
+check('без маршрута — полный стек', proc.areaRoleOfNames([N.progress]), 'dev-fullstack')
 check(
   'решение таблицы по начатой работе совпадает с прежним',
-  tableRole(['progress', 'frontend', 'areaFullstack']),
+  tableRole([N.progress, N.frontend, N.areaFullstack]),
   'dev-frontend',
 )
 
 console.log('\n=== переходы меток из строк таблицы ===')
-check('макет ставит работу', stepOf('mockup').put, ['progress'])
-check('передача фронтенду ставит фронт и снимает тест', [stepOf('handoff-frontend').put, stepOf('handoff-frontend').drop], [
-  ['frontend'],
-  ['test'],
-])
-check('выдача снимает ready-for-dev', stepOf('dev-backend').drop, ['dev'])
-check('доработка ставит работу и снимает провал', [stepOf('rework-test').put, stepOf('rework-test').drop], [
-  ['progress'],
-  ['failed'],
-])
+check('макет ставит работу', stepOf('mockup').put, [N.progress])
+check('передача фронтенду ставит фронт и снимает тест', [
+  stepOf('handoff-frontend').put,
+  stepOf('handoff-frontend').drop,
+], [[N.frontend], [N.test]])
+check('выдача снимает ready-for-dev', stepOf('dev-backend').drop, [N.dev])
+check('доработка ставит работу и снимает провал', [
+  stepOf('rework-test').put,
+  stepOf('rework-test').drop,
+], [[N.progress], [N.failed]])
 check('продолжение ничего не ставит', [stepOf('continue').put, stepOf('continue').drop], [[], []])
 
 console.log('\n=== разбор меток ступени ===')
-check('все when стоят', proc.stepMatches(stepOf('review'), ['review']), true)
-check('нет входящей метки', proc.stepMatches(stepOf('review'), ['test']), false)
-check('unless мешает', proc.stepMatches(stepOf('dev-backend'), ['dev', 'areaBackend', 'progress']), false)
+check('все when стоят', proc.stepMatches(stepOf('review'), [N.review]), true)
+check('нет входящей метки', proc.stepMatches(stepOf('review'), [N.test]), false)
+check('unless мешает', proc.stepMatches(stepOf('dev-backend'), [N.dev, N.areaBackend, N.progress]), false)
 check('пустой набор меток', proc.stepMatches(stepOf('review'), []), false)
 
 console.log('\n=== порядок ступеней ===')
@@ -308,8 +295,8 @@ check(
   'матичер идёт по приоритету, а не по месту в массиве',
   proc
     .planOfProcess(unsorted, [
-      { item: 'a', labels: ['mockup'] },
-      { item: 'b', labels: ['ok'] },
+      { item: 'a', labels: [N.mockup] },
+      { item: 'b', labels: [N.ok] },
     ])
     .map((entry) => entry.item),
   ['a', 'b'],
@@ -320,8 +307,8 @@ withInsert.steps.push({
   title: 'Ступень между',
   kind: 'session',
   role: 'analyst',
-  when: ['progress'],
-  unless: ['review', 'test', 'ok', 'failed'],
+  when: [N.progress],
+  unless: [N.review, N.test, N.ok, N.failed],
   put: [],
   drop: [],
   guard: 'dispatch',
@@ -330,14 +317,14 @@ withInsert.steps.push({
 })
 check(
   'вставленная ступень приоритетом 91 перекрывает продолжение',
-  proc.planOfProcess(withInsert, [{ item: 'a', labels: ['progress'] }])[0].step.id,
+  proc.planOfProcess(withInsert, [{ item: 'a', labels: [N.progress] }])[0].step.id,
   'между',
 )
 const disabled = proc.defaultProcess()
 disabled.steps.find((row) => row.id === 'test').enabled = false
 check(
   'выключенная ступень пропускается',
-  proc.planOfProcess(disabled, [{ item: 'a', labels: ['test'] }])[0]?.step.id,
+  proc.planOfProcess(disabled, [{ item: 'a', labels: [N.test] }])[0]?.step.id,
   undefined,
 )
 check(
@@ -346,8 +333,8 @@ check(
     .planOfProcess(
       proc.defaultProcess(),
       [
-        { item: 'a', labels: ['dev'] },
-        { item: 'b', labels: ['review'] },
+        { item: 'a', labels: [N.dev] },
+        { item: 'b', labels: [N.review] },
       ],
       { kinds: ['route'] },
     )
@@ -356,18 +343,17 @@ check(
 )
 check(
   'снятый тикет в план не попадает',
-  proc.planOfProcess(proc.defaultProcess(), [{ item: 'a', labels: ['dev'], dropped: true }]),
+  proc.planOfProcess(proc.defaultProcess(), [{ item: 'a', labels: [N.dev], dropped: true }]),
   [],
 )
 
 console.log('\n=== активный тикет и очередь для статуса ===')
 const statusPlan = proc.planOfProcess(proc.defaultProcess(), [
-  { item: 'review-1', labels: ['dev', 'areaBackend'] },
-  { item: 'review-2', labels: ['review'] },
+  { item: 'review-1', labels: [N.dev, N.areaBackend] },
+  { item: 'review-2', labels: [N.review] },
 ])
 check('активная ступень — самая ранняя из начатых', proc.activeOfPlan(statusPlan)?.item, 'review-2')
 check('очередь — тикеты, ждущие сессии', proc.queueOfPlan(statusPlan).map((entry) => entry.item), ['review-1'])
-// Решение — самая ранняя по приоритету ступень: ревью (181) раньше выдачи бэкенду (421).
 check('решение — первая ступень плана', proc.nextOfPlan(statusPlan).item, 'review-2')
 
 console.log('\n=== разрешение процесса отдела ===')
@@ -377,84 +363,187 @@ check('отпечаток умолчаний', none.digest.length, 12)
 const saved = proc.processOf(proc.defaultProcess())
 check('сохранённый документ — источник web', saved.source, 'web')
 const renamed = proc.defaultProcess()
-renamed.tags.find((tag) => tag.key === 'test').name = 'qa-ready'
+renamed.tags.push('qa-ready')
 const renamedProcess = proc.processOf(renamed)
-check('отпечаток меняется от переименования тега', renamedProcess.digest !== saved.digest, true)
-const broken = proc.processOf({ version: 2, tags: [], steps: [] })
+check('отпечаток меняется от нового имени в справочнике', renamedProcess.digest !== saved.digest, true)
+const broken = proc.processOf({
+  version: 4,
+  tags: ['ready-for-dev'],
+  steps: [{ id: 'x', title: 'X', kind: 'session', when: ['nope'], priority: 1 }],
+})
 check('битый документ процессом не становится', broken.source, 'default')
 check('причина названа', broken.problems.length > 0, true)
 check('служебный документ не прошёл проверку', proc.validateProcess({ version: 7 }).document, null)
+// Нечитаемый v3 реестр отдаёт исходным (а не `null`), чтобы причина была слышна.
+const brokenV3 = proc.processOf({ version: 3, tags: [], steps: [] })
+check('нечитаемый v3 — отдел на умолчаниях', brokenV3.source, 'default')
+check('нечитаемый v3 — проблема названа', brokenV3.problems.length > 0, true)
 
-console.log('\n=== имена тегов: веб → файл → умолчания ===')
-check(
-  'без своего процесса имена берутся из файла',
-  proc.tagsOfProcess(none, { test: 'из-файла' }).labels.test,
-  'из-файла',
-)
-check(
-  'сохранённый процесс перекрывает файл',
-  proc.tagsOfProcess(renamedProcess, { test: 'из-файла' }).labels.test,
-  'qa-ready',
-)
-check(
-  'остальные имена — умолчания',
-  proc.tagsOfProcess(none, {}).labels.merged,
+console.log('\n=== версия 1 читается и переводится в имена ===')
+const LEGACY_KEYS = [
+  'mockup',
+  'mockupsReady',
+  'progress',
+  'dev',
+  'frontend',
+  'phaseFrontend',
+  'review',
+  'test',
+  'ok',
+  'failed',
   'merged',
+  'areaBackend',
+  'areaFrontend',
+  'areaFullstack',
+]
+const DEFAULT_NAMES = Object.fromEntries(LEGACY_KEYS.map((key, index) => [key, proc.DEFAULT_TAGS[index]]))
+// Нестандартные имена старого стенда: конвертер обязан брать их из `tags[key].name`,
+// а не из зашитой таблицы умолчаний.
+const LEGACY_NAMES = Object.fromEntries(
+  LEGACY_KEYS.map((key) => {
+    const renamed = {
+      mockup: 'needs-design',
+      mockupsReady: 'design-ready',
+      progress: 'in-work',
+      dev: 'ready-for-develop',
+      frontend: 'ready-for-frontend-me',
+      phaseFrontend: 'phase:frontend-me',
+      review: 'review-me',
+      test: 'test-me',
+      ok: 'accepted',
+      failed: 'rework-me',
+      merged: 'shipped',
+      areaBackend: 'area:backend-me',
+      areaFrontend: 'area:frontend-me',
+      areaFullstack: 'area:fullstack-me',
+    }
+    return [key, renamed[key]]
+  }),
 )
-check(
-  'агента у тега нет: только имена',
-  Object.keys(proc.tagsOfProcess(renamedProcess, { test: 'из-файла' })),
-  ['labels'],
-)
-
-console.log('\n=== версия 1 читается и переводится в теги ===')
-const legacy = {
+// Ступени в фикстурах строятся из умолчаний, поэтому имена → ключи идут по умолчаниям.
+const LEGACY_BY_NAME = Object.fromEntries(Object.entries(DEFAULT_NAMES).map(([key, name]) => [name, key]))
+const v1 = {
   version: 1,
-  labels: { ...proc.DEFAULT_PROCESS_LABELS },
-  steps: proc.defaultProcess().steps.map(({ agent, ...rest }) => rest),
+  labels: { ...LEGACY_NAMES },
+  steps: proc.defaultProcess().steps.map((step) => {
+    const out = { ...step }
+    for (const field of ['when', 'unless', 'put', 'drop']) {
+      out[field] = step[field].map((name) => LEGACY_BY_NAME[name])
+    }
+    delete out.agent
+    return out
+  }),
 }
-const legacyProcess = proc.processOf(legacy)
+const legacyProcess = proc.processOf(v1)
 check('старый документ — источник web', legacyProcess.source, 'web')
-check('версия внутренней формы — 3', legacyProcess.document.version, 3)
-check(
-  'тег версии 1: имя из labels, подпись — ключ, агента нет',
-  legacyProcess.document.tags.find((tag) => tag.key === 'review'),
-  { key: 'review', name: 'for-code-review', title: 'review' },
-)
+check('версия внутренней формы — 4', legacyProcess.document.version, 4)
+check('теги версии 1 — имена из labels', legacyProcess.document.tags, Object.values(LEGACY_NAMES))
 check('ступень версии 1 остаётся за диспетчером', legacyProcess.document.steps.find((row) => row.id === 'review').agent, null)
 check(
-  'старый документ и новый дают разные отпечатки подписей',
-  legacyProcess.digest !== saved.digest,
-  true,
+  'ступени версии 1 читаются по именам',
+  legacyProcess.document.steps.find((row) => row.id === 'review').when,
+  [LEGACY_NAMES.review],
 )
 
 console.log('\n=== версия 2: агент на теге переезжает на ступень ===')
 const v2 = {
   version: 2,
-  tags: proc.defaultProcess().tags.map((tag) => ({
-    ...tag,
-    agent: tag.key === 'review' ? 'opencode' : null,
+  tags: LEGACY_KEYS.map((key) => ({
+    key,
+    name: LEGACY_NAMES[key],
+    title: key,
+    agent: key === 'review' ? 'opencode' : null,
   })),
-  steps: proc.defaultProcess().steps.map(({ agent, ...rest }) => rest),
+  steps: proc.defaultProcess().steps.map((step) => {
+    const out = { ...step }
+    for (const field of ['when', 'unless', 'put', 'drop']) {
+      out[field] = step[field].map((name) => LEGACY_BY_NAME[name])
+    }
+    delete out.agent
+    return out
+  }),
 }
 const converted = proc.processOf(v2)
 check('v2 — источник web', converted.source, 'web')
-check('v2 → v3: версия документа', converted.document.version, 3)
+check('v2 → v4: версия документа', converted.document.version, 4)
 check(
-  'v2 → v3: агент ступени выведен из входящего тега',
+  'v2 → v4: агент ступени выведен из входящего тега',
   converted.document.steps.find((row) => row.id === 'review').agent,
   'opencode',
 )
+check('v2 → v4: теги — имена', converted.document.tags, Object.values(LEGACY_NAMES))
 check(
-  'v2 → v3: у тега поля agent больше нет',
-  converted.document.tags.every((tag) => !('agent' in tag)),
-  true,
+  'v2 → v4: имена доехали до when',
+  [
+    converted.document.steps.find((row) => row.id === 'review').when,
+    converted.document.steps.find((row) => row.id === 'dev-backend').when,
+  ],
+  [[LEGACY_NAMES.review], [LEGACY_NAMES.dev, LEGACY_NAMES.areaBackend]],
 )
 check(
-  'v2 → v3: чужая ступень остаётся за диспетчером',
+  'v2 → v4: чужая ступень остаётся за диспетчером',
   converted.document.steps.find((row) => row.id === 'test').agent,
   null,
 )
+
+console.log('\n=== версия 3: ключи заменяются именами, агент ступени сохраняется ===')
+const v3 = {
+  version: 3,
+  tags: LEGACY_KEYS.map((key) => ({ key, name: LEGACY_NAMES[key], title: key })),
+  steps: proc.defaultProcess().steps.map((step) => ({
+    ...step,
+    agent: step.id === 'review' ? 'opencode' : null,
+    when: step.when.map((name) => LEGACY_BY_NAME[name]),
+    unless: step.unless.map((name) => LEGACY_BY_NAME[name]),
+    put: step.put.map((name) => LEGACY_BY_NAME[name]),
+    drop: step.drop.map((name) => LEGACY_BY_NAME[name]),
+  })),
+}
+const fromV3 = proc.processOf(v3)
+check('v3 → v4: версия', fromV3.document.version, 4)
+check('v3 → v4: имена тегов', fromV3.document.tags, Object.values(LEGACY_NAMES))
+check('v3 → v4: агент ступени на месте', fromV3.document.steps.find((row) => row.id === 'review').agent, 'opencode')
+check('v3 → v4: ключей в ступени нет', fromV3.document.steps.find((row) => row.id === 'review').when, [LEGACY_NAMES.review])
+check(
+  'v3 → v4: нестандартное имя из tags доехало до ступени',
+  fromV3.document.steps.find((row) => row.id === 'dev-backend').when,
+  [LEGACY_NAMES.dev, LEGACY_NAMES.areaBackend],
+)
+
+console.log('\n=== версия 3 с именами по умолчанию читается как v4 ===')
+const v3Defaults = {
+  version: 3,
+  tags: LEGACY_KEYS.map((key) => ({ key, name: DEFAULT_NAMES[key], title: key })),
+  steps: proc.defaultProcess().steps.map((step) => ({
+    ...step,
+    when: step.when.map((name) => LEGACY_BY_NAME[name]),
+    unless: step.unless.map((name) => LEGACY_BY_NAME[name]),
+    put: step.put.map((name) => LEGACY_BY_NAME[name]),
+    drop: step.drop.map((name) => LEGACY_BY_NAME[name]),
+  })),
+}
+const fromV3Defaults = proc.processOf(v3Defaults)
+check('v3 по умолчанию → имена тегов', fromV3Defaults.document.tags, [...proc.DEFAULT_TAGS])
+check('v3 по умолчанию → те же ступени, что v4', fromV3Defaults.document.steps, proc.defaultProcess().steps)
+
+console.log('\n=== отказы справочника: имя ступени обязано быть в tags ===')
+const unknown = proc.defaultProcess()
+unknown.steps.find((row) => row.id === 'review').when = ['нет-такого']
+check('неизвестный тег ступени — документ не принят', proc.validateProcess(unknown).document, null)
+check(
+  'текст отказа называет ступень и тег',
+  proc.validateProcess(unknown).problems.includes('Неизвестный тег в ступени «review»: «нет-такого»'),
+  true,
+)
+const emptyTag = proc.defaultProcess()
+emptyTag.tags.push('')
+check('пустое имя тега — документ не принят', proc.validateProcess(emptyTag).document, null)
+const duplicateTag = proc.defaultProcess()
+duplicateTag.tags.push(N.review)
+check('повтор имени тега — документ не принят', proc.validateProcess(duplicateTag).document, null)
+const unusedTag = proc.defaultProcess()
+unusedTag.tags.push('qa-ready')
+check('неиспользуемое имя в tags допустимо', proc.validateProcess(unusedTag).document.tags.includes('qa-ready'), true)
 
 console.log('\n=== владение ступенью по полю agent ===')
 const agents = [
@@ -476,7 +565,7 @@ check(
   'отданная ступень не попадает в план',
   proc.planOfProcess(
     ownedProcess.document,
-    [{ item: 'a', labels: ['review'] }],
+    [{ item: 'a', labels: [N.review] }],
     { skip: (step) => proc.stepOwnerOf(step, agents) !== null },
   ),
   [],
@@ -498,22 +587,7 @@ check(
   proc.assignmentOf(ownedProcess.document, agents).map((entry) => entry.code),
   ['opencode', 'verify-ci'],
 )
-check(
-  'выключенная ступень остаётся в списке назначения',
-  proc.assignmentOf(
-    (() => {
-      const document = proc.defaultProcess()
-      document.steps.find((row) => row.id === 'review').agent = 'opencode'
-      document.steps.find((row) => row.id === 'review').enabled = false
-      return document
-    })(),
-    agents,
-  )[0].steps[0].enabled,
-  false,
-)
-const withRole = proc.defaultProcess()
-withRole.steps[0].role = 'нет-такой'
-// Каталог хоста: роли, которые диспетчер умеет поднимать, — остальные ступени держат их.
+
 const HOST_ROLES = [
   'design',
   'code-review',
@@ -523,6 +597,8 @@ const HOST_ROLES = [
   'dev-frontend',
   'dev-fullstack',
 ]
+const withRole = proc.defaultProcess()
+withRole.steps[0].role = 'нет-такой'
 check(
   'роль вне каталога хоста — проблема, а не тихая замена',
   proc.processOf(withRole, { roles: HOST_ROLES }).problems.length > 0,

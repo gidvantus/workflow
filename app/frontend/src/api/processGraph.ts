@@ -10,22 +10,19 @@
  *
  * - выключенная ступень (`enabled: false`) — диспетчер её пропускает, и на карте её нет
  *   вместе с её проводами;
- * - ключ, встречающийся только в `unless`: у отрицания нет состояния, в которое тикет
+ * - имя тега, встречающееся только в `unless`: у отрицания нет состояния, в которое тикет
  *   входит, поэтому стрелкой оно не рисуется и уходит в список «Вне схемы» с причиной
  *   «только в „кроме“»;
- * - ключ, не встречающийся нигде, — «Вне схемы» с причиной «не используется».
+ * - имя тега, не встречающееся нигде, — «Вне схемы» с причиной «не используется».
  *
- * Подписи меток карта берёт из `document.tags` (`name` — метка на GitHub), подписи стражей —
+ * Имена меток карта берёт из `document.tags` (каждое имя — метка на GitHub), подписи стражей —
  * из каталога `guards` того же `GET`, подписи ролей-резолверов и видов ступеней живут
  * здесь и импортируются экраном «Процесс»: двух копий этих подписей в продукте нет.
  */
 
 import {
-  PROCESS_LABEL_KEYS,
-  tagNameOf,
   type ProcessDocument,
   type ProcessGuard,
-  type ProcessLabelKey,
   type ProcessStep,
   type ProcessStepKind,
 } from './process';
@@ -69,10 +66,9 @@ export const UNUSED_REASON_TITLES: Record<ProcessGraphUnusedReason, string> = {
   unused: 'не используется',
 };
 
-/** Метка в узле ступени: ключ контракта, имя лейбла из документа и откуда метка берётся. */
+/** Метка в узле ступени: имя из документа и откуда метка берётся. */
 export type ProcessGraphLabel = {
-  key: ProcessLabelKey;
-  /** Имя тега из `document.tags`; пустая строка — имени в документе нет. */
+  /** Имя метки на GitHub из `document.tags`. */
   name: string;
   /**
    * `true` — метку ставит включённая ступень, то есть на карте у неё есть источник;
@@ -100,15 +96,15 @@ export type ProcessGraphStepNode = {
 };
 
 /**
- * Провод карты: ступень `from` ставит метку `key`, ступень `to` берёт её в `when`.
+ * Провод карты: ступень `from` ставит метку `tag`, ступень `to` берёт её в `when`.
  * Названия ступеней продублированы здесь, чтобы подпись провода строилась из одного
  * объекта и не расходилась с узлами при переименовании.
  */
 export type ProcessWire = {
-  /** Идентификатор провода: `wire:<from>-><to>:<key>`. */
+  /** Идентификатор провода: `wire:<from>-><to>:<tag>`. */
   id: string;
-  key: ProcessLabelKey;
-  labelName: string;
+  /** Имя метки на GitHub, которой соединены ступени. */
+  tag: string;
   from: string;
   to: string;
   fromTitle: string;
@@ -117,12 +113,11 @@ export type ProcessWire = {
 
 /** Подпись провода для `<title>` и для панели: кто ставит, какой меткой и кто её берёт. */
 export function wireTitle(wire: ProcessWire): string {
-  return `«${wire.fromTitle}» ставит метку «${wire.labelName}», её берёт «${wire.toTitle}»`;
+  return `«${wire.fromTitle}» ставит метку «${wire.tag}», её берёт «${wire.toTitle}»`;
 }
 
 /** Метка, которая в схеме не участвует, и причина. */
 export type ProcessGraphUnused = {
-  key: ProcessLabelKey;
   name: string;
   reason: ProcessGraphUnusedReason;
   reasonTitle: string;
@@ -182,17 +177,16 @@ export function buildProcessGraph(
 
   // Какие метки ставит хоть одна включённая ступень: у таких меток на карте есть источник,
   // и точка входа залита. Остальные приходят извне карты — точка входа рисуется кольцом.
-  const putByStep = new Set<ProcessLabelKey>();
+  const putByStep = new Set<string>();
   for (const step of enabled) {
-    for (const key of step.put) {
-      putByStep.add(key);
+    for (const name of step.put) {
+      putByStep.add(name);
     }
   }
 
-  const label = (key: ProcessLabelKey): ProcessGraphLabel => ({
-    key,
-    name: tagNameOf(document, key),
-    fromStep: putByStep.has(key),
+  const label = (name: string): ProcessGraphLabel => ({
+    name,
+    fromStep: putByStep.has(name),
   });
 
   const links: ProcessGraphLinks = {
@@ -217,19 +211,18 @@ export function buildProcessGraph(
         // не читается, а в документе это почти наверняка не задумано.
         continue;
       }
-      for (const key of source.put) {
-        if (!target.when.includes(key)) {
+      for (const name of source.put) {
+        if (!target.when.includes(name)) {
           continue;
         }
-        const id = `wire:${source.id}->${target.id}:${key}`;
+        const id = `wire:${source.id}->${target.id}:${name}`;
         if (seen.has(id)) {
           continue;
         }
         seen.add(id);
         wires.push({
           id,
-          key,
-          labelName: tagNameOf(document, key),
+          tag: name,
           from: source.id,
           to: target.id,
           fromTitle: source.title,
@@ -263,32 +256,31 @@ export function buildProcessGraph(
   // с причиной, по которой провода у неё нет.
   // Метка «на карте», если она стоит у включённой ступени хоть в одном из трёх полей:
   // «вне схемы» — это про метки, которых на полотне не видно вообще.
-  const used = new Set<ProcessLabelKey>(putByStep);
+  const used = new Set<string>(putByStep);
   for (const step of enabled) {
-    for (const key of [...step.when, ...step.drop]) {
-      used.add(key);
+    for (const name of [...step.when, ...step.drop]) {
+      used.add(name);
     }
   }
-  const unlessOnly = new Set<ProcessLabelKey>();
+  const unlessOnly = new Set<string>();
   for (const step of enabled) {
-    for (const key of step.unless) {
-      if (!used.has(key)) {
-        unlessOnly.add(key);
+    for (const name of step.unless) {
+      if (!used.has(name)) {
+        unlessOnly.add(name);
       }
     }
   }
 
-  const unused: ProcessGraphUnused[] = PROCESS_LABEL_KEYS.filter((key) => !used.has(key)).map(
-    (key) => {
-      const reason: ProcessGraphUnusedReason = unlessOnly.has(key) ? 'unless' : 'unused';
+  const unused: ProcessGraphUnused[] = document.tags
+    .filter((name) => !used.has(name))
+    .map((name) => {
+      const reason: ProcessGraphUnusedReason = unlessOnly.has(name) ? 'unless' : 'unused';
       return {
-        key,
-        name: tagNameOf(document, key),
+        name,
         reason,
         reasonTitle: UNUSED_REASON_TITLES[reason],
       };
-    },
-  );
+    });
 
   return { steps: nodes, wires, unused, links };
 }

@@ -1,15 +1,15 @@
-"""Процесс отдела: умолчания, документ v2, ручки `GET`/`PUT` и тексты отказов.
+"""Процесс отдела: умолчания v4, чтение старых версий, ручки `GET`/`PUT` и тексты отказов.
 
-Проверяется контракт постановки `#79` целиком, потому что половина его — тексты: экран
-«Процесс» показывает `detail` ответа `422` дословно, тестировщик сверяет его по таблице
-«Контракт половин», а диспетчер исполняет ровно то, что вернула ручка. Поэтому таблица
-ступеней по умолчанию закреплена здесь **литералом** — расхождение Python-копии с
-постановкой обязано падать в тесте, а не в конвейере.
+Проверяется контракт постановки `#106`: тег — имя метки, ступень хранит имена, справочник
+`tags` — массив строк. Половина контракта — тексты: экран «Процесс» показывает `detail`
+ответа `422` дословно, тестировщик сверяет его по таблице «Контракт половин», а диспетчер
+исполняет ровно то, что вернула ручка. Поэтому таблица ступеней по умолчанию закреплена
+здесь **литералом**.
 
 Проверки идут в двух слоях. Первый — чистые функции (`default_process`,
-`validate_process_document`): они не требуют клиента и дают точный текст отказа. Второй —
-ручки на клиенте `conftest.py`: `GET` отдаёт умолчания и справочники, `PUT` пишет колонку,
-пересобирает реестр и виден в его документе.
+`validate_process_document`, `to_process_v4`): они не требуют клиента и дают точный текст
+отказа. Второй — ручки на клиенте `conftest.py`: `GET` отдаёт умолчания и справочники,
+`PUT` пишет колонку, пересобирает реестр и виден в его документе.
 """
 
 from collections.abc import Iterator
@@ -27,12 +27,11 @@ from app.models.agent import Agent
 from app.models.department import Department
 from app.models.role import DEFAULT_ROLES, Role
 from app.process_defaults import (
-    DEFAULT_LABEL_TITLES,
-    DEFAULT_LABELS,
     DEFAULT_STEPS,
+    DEFAULT_TAGS,
     GUARDS,
-    LABEL_KEYS,
     PROCESS_VERSION,
+    V3_PROCESS_VERSION,
     default_process,
 )
 from app.schemas.process import (
@@ -41,17 +40,16 @@ from app.schemas.process import (
     STEP_GUARD_UNKNOWN,
     STEP_ID_DUPLICATE,
     STEP_KIND_UNKNOWN,
-    STEP_LABEL_UNKNOWN,
     STEP_NO_WHEN,
     STEP_PRIORITY_INVALID,
     STEP_ROLE_UNKNOWN,
     STEP_ROUTE_GUARD,
+    STEP_TAG_UNKNOWN,
     TAG_NAME_DUPLICATE,
     TAG_NAME_EMPTY,
-    TAG_TITLE_EMPTY,
-    TAG_UNKNOWN,
     VERSION_UNSUPPORTED,
     ProcessError,
+    to_process_v4,
     validate_process_document,
 )
 
@@ -68,9 +66,50 @@ ROLE_CODES = [code for code, _ in DEFAULT_ROLES]
 # Живые агенты для проверки ступени: диспетчер, два гостя и выключенный агент.
 AGENT_CODES = ["dsh", "opencode", "verify-ci", "off"]
 
-# Таблица ступеней по умолчанию — **литерал из постановки** `#67`: id, приоритет, вид,
-# роль, входящие теги, «кроме», ставит, снимает, страж. Порядок строк — порядок
-# конвейера; приоритет растёт на 60 (1, 61, … 721), оставляя место для вставки.
+# Ключи тегов версий 1–3 в том порядке, в котором они лежали в старом документе.
+LEGACY_KEYS = [
+    "mockup",
+    "mockupsReady",
+    "progress",
+    "dev",
+    "frontend",
+    "phaseFrontend",
+    "review",
+    "test",
+    "ok",
+    "failed",
+    "merged",
+    "areaBackend",
+    "areaFrontend",
+    "areaFullstack",
+]
+DEFAULT_LEGACY_NAMES = dict(zip(LEGACY_KEYS, DEFAULT_TAGS, strict=True))
+
+# Старые стенды почти никогда не совпадают с умолчаниями по именам. Нестандартные имена
+# ловят конвертер, который берёт их из зашитой таблицы вместо `tags[key].name`.
+_LEGACY_RENAMES = {
+    "mockup": "needs-design",
+    "mockupsReady": "design-ready",
+    "progress": "in-work",
+    "dev": "ready-for-develop",
+    "frontend": "ready-for-frontend-me",
+    "phaseFrontend": "phase:frontend-me",
+    "review": "review-me",
+    "test": "test-me",
+    "ok": "accepted",
+    "failed": "rework-me",
+    "merged": "shipped",
+    "areaBackend": "area:backend-me",
+    "areaFrontend": "area:frontend-me",
+    "areaFullstack": "area:fullstack-me",
+}
+LEGACY_NAMES = {key: _LEGACY_RENAMES[key] for key in LEGACY_KEYS}
+# Ступени в фикстурах строятся из умолчаний, поэтому имена → ключи идут по умолчаниям.
+LEGACY_BY_NAME = {name: key for key, name in DEFAULT_LEGACY_NAMES.items()}
+
+# Таблица ступеней по умолчанию — **литерал из постановки**: id, приоритет, вид, роль,
+# входящие теги, «кроме», ставит, снимает, страж. Порядок строк — порядок конвейера;
+# приоритет растёт на 60 (1, 61, … 721), оставляя место для вставки.
 DEFAULT_TABLE: list[
     tuple[
         str,
@@ -89,9 +128,9 @@ DEFAULT_TABLE: list[
         1,
         "session",
         "design",
-        ("mockup",),
-        ("mockupsReady",),
-        ("progress",),
+        ("needs-mockup",),
+        ("mockups-ready",),
+        ("in-progress",),
         (),
         "mockup-stage",
     ),
@@ -100,16 +139,16 @@ DEFAULT_TABLE: list[
         61,
         "route",
         None,
-        ("dev",),
+        ("ready-for-dev",),
         (
-            "progress",
-            "review",
-            "test",
-            "ok",
-            "failed",
-            "areaBackend",
-            "areaFrontend",
-            "areaFullstack",
+            "in-progress",
+            "for-code-review",
+            "ready-for-test",
+            "tested",
+            "test-failed",
+            "area:backend",
+            "area:frontend",
+            "area:fullstack",
         ),
         (),
         (),
@@ -120,24 +159,24 @@ DEFAULT_TABLE: list[
         121,
         "auto",
         None,
-        ("test", "areaFullstack"),
-        ("phaseFrontend",),
-        ("frontend",),
-        ("test",),
+        ("ready-for-test", "area:fullstack"),
+        ("phase:frontend",),
+        ("ready-for-frontend",),
+        ("ready-for-test",),
         None,
     ),
-    ("review", 181, "session", "code-review", ("review",), (), (), (), "no-code"),
-    ("test", 241, "session", "tester", ("test",), (), (), (), None),
-    ("merge", 301, "session", "devops-delivery", ("ok",), (), (), (), "merged-already"),
+    ("review", 181, "session", "code-review", ("for-code-review",), (), (), (), "no-code"),
+    ("test", 241, "session", "tester", ("ready-for-test",), (), (), (), None),
+    ("merge", 301, "session", "devops-delivery", ("tested",), (), (), (), "merged-already"),
     (
         "rework-test",
         361,
         "session",
         "by-findings",
-        ("failed",),
+        ("test-failed",),
         (),
-        ("progress",),
-        ("failed",),
+        ("in-progress",),
+        ("test-failed",),
         "dispatch",
     ),
     (
@@ -145,10 +184,10 @@ DEFAULT_TABLE: list[
         421,
         "session",
         "dev-backend",
-        ("dev", "areaBackend"),
-        ("progress", "review", "test", "ok", "failed"),
-        ("progress",),
-        ("dev",),
+        ("ready-for-dev", "area:backend"),
+        ("in-progress", "for-code-review", "ready-for-test", "tested", "test-failed"),
+        ("in-progress",),
+        ("ready-for-dev",),
         "dispatch",
     ),
     (
@@ -156,10 +195,10 @@ DEFAULT_TABLE: list[
         481,
         "session",
         "dev-frontend",
-        ("dev", "areaFrontend"),
-        ("progress", "review", "test", "ok", "failed"),
-        ("progress",),
-        ("dev",),
+        ("ready-for-dev", "area:frontend"),
+        ("in-progress", "for-code-review", "ready-for-test", "tested", "test-failed"),
+        ("in-progress",),
+        ("ready-for-dev",),
         "dispatch",
     ),
     (
@@ -167,10 +206,10 @@ DEFAULT_TABLE: list[
         541,
         "session",
         "dev-backend",
-        ("dev", "areaFullstack"),
-        ("progress", "review", "test", "ok", "failed"),
-        ("progress",),
-        ("dev",),
+        ("ready-for-dev", "area:fullstack"),
+        ("in-progress", "for-code-review", "ready-for-test", "tested", "test-failed"),
+        ("in-progress",),
+        ("ready-for-dev",),
         "dispatch",
     ),
     (
@@ -178,10 +217,10 @@ DEFAULT_TABLE: list[
         601,
         "session",
         "dev-frontend",
-        ("frontend",),
-        ("progress", "review", "test", "ok", "failed"),
-        ("progress", "phaseFrontend"),
-        ("frontend",),
+        ("ready-for-frontend",),
+        ("in-progress", "for-code-review", "ready-for-test", "tested", "test-failed"),
+        ("in-progress", "phase:frontend"),
+        ("ready-for-frontend",),
         "dispatch",
     ),
     (
@@ -189,13 +228,13 @@ DEFAULT_TABLE: list[
         661,
         "session",
         "dev-fullstack",
-        ("dev",),
-        ("progress", "review", "test", "ok", "failed"),
-        ("progress",),
-        ("dev",),
+        ("ready-for-dev",),
+        ("in-progress", "for-code-review", "ready-for-test", "tested", "test-failed"),
+        ("in-progress",),
+        ("ready-for-dev",),
         "dispatch",
     ),
-    ("continue", 721, "session", "by-area", ("progress",), (), (), (), "dispatch"),
+    ("continue", 721, "session", "by-area", ("in-progress",), (), (), (), "dispatch"),
 ]
 
 
@@ -235,7 +274,7 @@ def api_client_fixture(client: TestClient) -> Iterator[TestClient]:
 def open_code_agent_fixture(
     session_factory: sessionmaker[Session],
 ) -> Iterator[None]:
-    """Живой агент `opencode` в справочнике: тег может на него сослаться."""
+    """Живой агент `opencode` в справочнике: ступень может на него сослаться."""
     with session_factory() as session:
         session.add(Agent(code="opencode", title="OpenCode", runtime="opencode"))
         session.commit()
@@ -257,8 +296,67 @@ def _first_step(document: dict[str, Any]) -> dict[str, Any]:
     return document["steps"][0]
 
 
-def _tag(document: dict[str, Any], key: str) -> dict[str, Any]:
-    return next(tag for tag in document["tags"] if tag["key"] == key)
+def _step(document: dict[str, Any], step_id: str) -> dict[str, Any]:
+    return next(step for step in document["steps"] if step["id"] == step_id)
+
+
+def _legacy_step(step: dict[str, Any], version: int) -> dict[str, Any]:
+    """Ступень v4 в форме старого документа: имена → ключи, для v2 без агента."""
+    out = dict(step)
+    for field in ("when", "unless", "put", "drop"):
+        out[field] = [LEGACY_BY_NAME[name] for name in step[field]]
+    if version in (1, 2):
+        out.pop("agent", None)
+    return out
+
+
+def _v3_document(
+    *, review_agent: str | None = None, names: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """Документ версии 3: теги `{key, name, title}`, ступени на ключах."""
+    names = names or LEGACY_NAMES
+    document = default_process()
+    return {
+        "version": V3_PROCESS_VERSION,
+        "tags": [{"key": key, "name": names[key], "title": key} for key in LEGACY_KEYS],
+        "steps": [
+            {**_legacy_step(step, 3), "agent": review_agent if step["id"] == "review" else None}
+            for step in document["steps"]
+        ],
+    }
+
+
+def _v2_document(
+    *,
+    agent_key: str = "review",
+    agent_code: str = "opencode",
+    names: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Документ версии 2: агент на теге, у ступени поля агента нет."""
+    names = names or LEGACY_NAMES
+    document = default_process()
+    return {
+        "version": 2,
+        "tags": [
+            {
+                "key": key,
+                "name": names[key],
+                "title": key,
+                "agent": agent_code if key == agent_key else None,
+            }
+            for key in LEGACY_KEYS
+        ],
+        "steps": [_legacy_step(step, 2) for step in document["steps"]],
+    }
+
+
+def _v1_document(*, names: dict[str, str] | None = None) -> dict[str, Any]:
+    """Документ версии 1: имена лежат в `labels`."""
+    return {
+        "version": 1,
+        "labels": dict(names or LEGACY_NAMES),
+        "steps": [_legacy_step(step, 1) for step in default_process()["steps"]],
+    }
 
 
 def _rebuild(api_client: TestClient) -> None:
@@ -308,16 +406,14 @@ def test_default_priorities_leave_room_between_steps() -> None:
     assert priorities == list(range(1, 1 + 60 * len(priorities), 60))
 
 
-def test_default_tags_cover_every_key_in_contract_order() -> None:
-    """Теги: 14 ключей, порядок контракта, имя и подпись прежние, агента нет."""
+def test_default_tags_are_names_in_contract_order() -> None:
+    """Теги: 14 имён в порядке контракта, без ключей и подписей."""
     document = default_process()
-    assert [tag["key"] for tag in document["tags"]] == list(LABEL_KEYS)
-    assert {tag["key"]: tag["name"] for tag in document["tags"]} == DEFAULT_LABELS
-    assert {tag["key"]: tag["title"] for tag in document["tags"]} == DEFAULT_LABEL_TITLES
-    assert all(set(tag) == {"key", "name", "title"} for tag in document["tags"])
+    assert document["tags"] == list(DEFAULT_TAGS)
+    assert all(isinstance(name, str) and name != "" for name in document["tags"])
     assert list(document) == ["version", "tags", "steps"]
     assert document["version"] == PROCESS_VERSION
-    assert PROCESS_VERSION == 3
+    assert PROCESS_VERSION == 4
     assert all(step["agent"] is None for step in document["steps"])
 
 
@@ -352,10 +448,10 @@ def test_defaults_pass_their_own_validation_unchanged() -> None:
 def test_defaults_do_not_leak_between_calls() -> None:
     """`default_process()` отдаёт копию: правка ответа не меняет образец."""
     first = default_process()
-    _first_step(first)["put"].append("test")
-    _tag(first, "test")["name"] = "чужое-имя"
-    assert _first_step(default_process())["put"] == ["progress"]
-    assert _tag(default_process(), "test")["name"] == "ready-for-test"
+    _first_step(first)["put"].append("ready-for-test")
+    first["tags"].append("чужое-имя")
+    assert _first_step(default_process())["put"] == ["in-progress"]
+    assert "чужое-имя" not in default_process()["tags"]
 
 
 # --- GET -------------------------------------------------------------------
@@ -375,7 +471,7 @@ def test_get_returns_defaults_roles_and_guards(client: TestClient, department_id
 def test_get_returns_saved_document(client: TestClient, department_id: int) -> None:
     """Сохранённый документ возвращается как сохранён, а не пересобранным."""
     document = _document()
-    _tag(document, "test")["name"] = "qa-ready"
+    document["tags"].append("qa-ready")
     assert client.put(_process_url(department_id), json=document).status_code == 200
 
     response = client.get(_process_url(department_id))
@@ -383,72 +479,80 @@ def test_get_returns_saved_document(client: TestClient, department_id: int) -> N
     assert response.json()["document"] == document
 
 
-def test_get_converts_v1_document_to_v3(
+def test_get_converts_v1_document_to_v4(
     client: TestClient,
     department_id: int,
     session_factory: sessionmaker[Session],
 ) -> None:
-    """Стенд с процессом версии 1 получает документ версии 3: ступени без агента."""
-    v1 = {
-        "version": 1,
-        "labels": dict(DEFAULT_LABELS),
-        "steps": [
-            {key: value for key, value in step.items() if key != "agent"}
-            for step in default_process()["steps"]
-        ],
-    }
+    """Стенд с процессом версии 1 получает документ версии 4 с теми же именами."""
     with session_factory() as session:
         department = session.get(Department, department_id)
         assert department is not None
-        department.process = v1
+        department.process = _v1_document()
         session.commit()
 
     body = client.get(_process_url(department_id)).json()["document"]
-    assert body["version"] == PROCESS_VERSION
-    assert all(set(tag) == {"key", "name", "title"} for tag in body["tags"])
+    assert body["version"] == 4
+    assert body["tags"] == list(LEGACY_NAMES.values())
     assert all(step["agent"] is None for step in body["steps"])
-    assert _tag(body, "review")["name"] == DEFAULT_LABELS["review"]
+    assert _step(body, "review")["when"] == [LEGACY_NAMES["review"]]
 
 
-def test_get_converts_v2_document_to_v3(
+def test_get_converts_v2_document_to_v4(
     client: TestClient,
     department_id: int,
     session_factory: sessionmaker[Session],
 ) -> None:
-    """Агент тега v2 переезжает в поле ступени при чтении и уходит с тега."""
-    v2 = {
-        "version": 2,
-        "tags": [
-            {**tag, "agent": "opencode" if tag["key"] == "review" else None}
-            for tag in default_process()["tags"]
-        ],
-        "steps": [
-            {key: value for key, value in step.items() if key != "agent"}
-            for step in default_process()["steps"]
-        ],
-    }
+    """Агент тега v2 переезжает в поле ступени, а ключи становятся именами."""
     with session_factory() as session:
         department = session.get(Department, department_id)
         assert department is not None
-        department.process = v2
+        department.process = _v2_document()
         session.commit()
 
     body = client.get(_process_url(department_id)).json()["document"]
-    assert body["version"] == PROCESS_VERSION
-    assert all("agent" not in tag for tag in body["tags"])
+    assert body["version"] == 4
+    assert body["tags"] == list(LEGACY_NAMES.values())
     by_id = {step["id"]: step for step in body["steps"]}
     assert by_id["review"]["agent"] == "opencode"
+    assert by_id["review"]["when"] == [LEGACY_NAMES["review"]]
     assert by_id["test"]["agent"] is None
 
 
+def test_get_converts_v3_document_to_v4(
+    client: TestClient,
+    department_id: int,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """v3 → v4: `title` и агент на теге отбрасываются, агент ступени сохраняется."""
+    with session_factory() as session:
+        department = session.get(Department, department_id)
+        assert department is not None
+        department.process = _v3_document(review_agent="opencode")
+        session.commit()
+
+    body = client.get(_process_url(department_id)).json()["document"]
+    assert body["version"] == 4
+    assert body["tags"] == list(LEGACY_NAMES.values())
+    by_id = {step["id"]: step for step in body["steps"]}
+    assert by_id["review"]["agent"] == "opencode"
+    assert by_id["review"]["when"] == [LEGACY_NAMES["review"]]
+
+
+def test_put_accepts_v2_v3_and_writes_v4(
+    client: TestClient, department_id: int, open_code_agent: None
+) -> None:
+    """`PUT` v2/v3 сохраняет v4: в колонке и в ответе одна форма."""
+    for document in (_v2_document(), _v3_document()):
+        response = client.put(_process_url(department_id), json=document)
+        assert response.status_code == 200, response.text
+        assert response.json()["document"]["version"] == 4
+        assert client.get(_process_url(department_id)).json()["document"]["version"] == 4
+
+
 def test_put_rejects_v1_document(client: TestClient, department_id: int) -> None:
-    """Сохранение v1 не принимает: старая форма отклоняется, клиент шлёт v3."""
-    v1 = {
-        "version": 1,
-        "labels": dict(DEFAULT_LABELS),
-        "steps": default_process()["steps"],
-    }
-    response = client.put(_process_url(department_id), json=v1)
+    """Сохранение v1 не принимает: старая форма отклоняется, клиент шлёт v4."""
+    response = client.put(_process_url(department_id), json=_v1_document())
     assert response.status_code == 422
     assert response.json()["detail"] == VERSION_UNSUPPORTED
 
@@ -500,28 +604,28 @@ def test_put_process_publishes_registry_revision(client: TestClient, department_
     assert repeat == first
 
     changed = default_process()
-    _tag(changed, "test")["name"] = "qa-ready"
+    changed["tags"].append("qa-ready")
     renamed = client.put(_process_url(department_id), json=changed).json()["revision"]
     assert renamed > first
 
 
-def test_put_renames_tag_and_registry_shows_it(
+def test_put_new_tag_reaches_registry(
     api_client: TestClient,
     department_id: int,
 ) -> None:
-    """Переименование тега доезжает до документа реестра: это и есть путь до диспетчера."""
+    """Новое имя в справочнике доезжает до документа реестра: это и есть путь до диспетчера."""
     _rebuild(api_client)
     before = _registry_department(api_client, department_id)
     assert before["process"] is None
 
     document = default_process()
-    _tag(document, "test")["name"] = "qa-ready"
+    document["tags"].append("qa-ready")
     response = api_client.put(_process_url(department_id), json=document)
     assert response.status_code == 200, response.text
 
     after = _registry_department(api_client, department_id)
     assert after["process"] == document
-    assert _tag(after["process"], "test")["name"] == "qa-ready"
+    assert "qa-ready" in after["process"]["tags"]
 
 
 def test_put_without_saved_process_sends_null_to_registry(
@@ -536,20 +640,19 @@ def test_put_without_saved_process_sends_null_to_registry(
 
 
 def test_put_normalizes_document(client: TestClient, department_id: int) -> None:
-    """Канон: лишние ключи ступени и тега отброшены, `enabled` по умолчанию, строки обрезаны."""
+    """Канон: лишние ключи ступени отброшены, `enabled` по умолчанию, строки обрезаны."""
     document = default_process()
     for step in document["steps"]:
         step.pop("enabled")
     _first_step(document)["лишний"] = "мусор"
-    _tag(document, "dev")["name"] = "  ready-for-dev  "
-    _tag(document, "dev")["лишний"] = "мусор"
+    document["tags"][0] = "  needs-mockup  "
+    _first_step(document)["when"] = ["  needs-mockup  "]
 
     body = client.put(_process_url(department_id), json=document).json()
     saved = body["document"]
     assert "лишний" not in _first_step(saved)
     assert _first_step(saved)["enabled"] is True
-    assert _tag(saved, "dev")["name"] == "ready-for-dev"
-    assert set(_tag(saved, "dev")) == {"key", "name", "title"}
+    assert saved["tags"][0] == "needs-mockup"
     assert set(_first_step(saved)) == {
         "id",
         "title",
@@ -644,55 +747,45 @@ def _rejects(document: Any) -> str:
 
 def test_rejects_unknown_version() -> None:
     assert _rejects(_document(version=1)) == VERSION_UNSUPPORTED
-    assert _rejects(_document(version="2")) == VERSION_UNSUPPORTED
+    assert _rejects(_document(version="4")) == VERSION_UNSUPPORTED
     # `True == 1` в Python: флаг версией не считается.
     assert _rejects(_document(version=True)) == VERSION_UNSUPPORTED
 
 
 @pytest.mark.parametrize(
     "value",
-    [None, "process", 42, [], {"version": 2, "steps": []}, {"version": 2, "tags": []}],
+    [None, "process", 42, [], {"version": 4, "steps": []}, {"version": 4, "tags": []}],
     ids=["null", "text", "number", "array", "no-tags", "no-steps"],
 )
 def test_rejects_wrong_shape(value: Any) -> None:
     assert _rejects(value) == SHAPE_INVALID
 
 
-def test_rejects_unknown_tag_key() -> None:
+def test_rejects_tag_not_a_string() -> None:
     document = default_process()
-    document["tags"].append({"key": "какая-то", "name": "метка", "title": "Метка", "agent": None})
-    assert _rejects(document) == TAG_UNKNOWN.format(key="какая-то")
-
-
-def test_rejects_missing_tag_key() -> None:
+    document["tags"].append({"key": "какая-то", "name": "метка"})
+    assert _rejects(document) == SHAPE_INVALID
     document = default_process()
-    document["tags"].pop()
+    document["tags"].append(None)
     assert _rejects(document) == SHAPE_INVALID
 
 
-@pytest.mark.parametrize("name", ["", "   ", None], ids=["empty", "spaces", "null"])
+@pytest.mark.parametrize("name", ["", "   "], ids=["empty", "spaces"])
 def test_rejects_empty_tag_name(name: Any) -> None:
     document = default_process()
-    _tag(document, "merged")["name"] = name
-    assert _rejects(document) == TAG_NAME_EMPTY.format(key="merged")
+    document["tags"].append(name)
+    assert _rejects(document) == TAG_NAME_EMPTY
 
 
 def test_rejects_duplicate_tag_name() -> None:
     document = default_process()
-    _tag(document, "merged")["name"] = "ready-for-test"
+    document["tags"].append("ready-for-test")
     assert _rejects(document) == TAG_NAME_DUPLICATE.format(name="ready-for-test")
-
-
-@pytest.mark.parametrize("title", ["", "   ", None], ids=["empty", "spaces", "null"])
-def test_rejects_empty_tag_title(title: Any) -> None:
-    document = default_process()
-    _tag(document, "merged")["title"] = title
-    assert _rejects(document) == TAG_TITLE_EMPTY.format(key="merged")
 
 
 def test_rejects_unknown_step_agent() -> None:
     document = default_process()
-    document["steps"][3]["agent"] = "нет-такого"
+    _step(document, "review")["agent"] = "нет-такого"
     assert _rejects(document) == STEP_AGENT_UNKNOWN.format(id="review", code="нет-такого")
 
 
@@ -708,10 +801,10 @@ def test_rejects_duplicate_step_id() -> None:
     assert _rejects(document) == STEP_ID_DUPLICATE.format(id="mockup")
 
 
-def test_rejects_unknown_tag_key_in_step() -> None:
+def test_rejects_unknown_tag_in_step() -> None:
     document = default_process()
     _first_step(document)["put"] = ["какая-то"]
-    assert _rejects(document) == STEP_LABEL_UNKNOWN.format(id="mockup", key="какая-то")
+    assert _rejects(document) == STEP_TAG_UNKNOWN.format(id="mockup", tag="какая-то")
 
 
 def test_rejects_unknown_kind() -> None:
@@ -758,50 +851,63 @@ def test_rejects_route_step_without_route_guard() -> None:
 
 
 def test_accepts_step_with_any_when_tags() -> None:
-    """Входящие теги больше не задают владельца: конфликта «двух агентов» нет."""
+    """Входящие теги не задают владельца: конфликта «двух агентов» нет."""
     document = default_process()
-    document["steps"][3]["when"] = ["review", "test"]
+    _step(document, "review")["when"] = ["for-code-review", "ready-for-test"]
     saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
-    assert saved["steps"][3]["when"] == ["review", "test"]
-    assert saved["steps"][3]["agent"] is None
+    assert _step(saved, "review")["when"] == ["for-code-review", "ready-for-test"]
+    assert _step(saved, "review")["agent"] is None
 
 
 def test_converts_v2_agent_on_tag_to_step_agent() -> None:
-    """v2 → v3: агент ступени — единственный код тега не `dsh` среди её `when`."""
-    document = default_process()
-    document["version"] = 2
-    document["tags"] = [
-        {**tag, "agent": "opencode" if tag["key"] == "review" else None} for tag in document["tags"]
-    ]
-    for step in document["steps"]:
-        step.pop("agent")
-    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
-    assert saved["version"] == 3
-    assert all("agent" not in tag for tag in saved["tags"])
+    """v2 → v4: агент ступени — единственный код тега не `dsh` среди её `when`."""
+    saved = validate_process_document(_v2_document(), ROLE_CODES, AGENT_CODES)
+    assert saved["version"] == 4
+    assert saved["tags"] == list(LEGACY_NAMES.values())
     by_id = {step["id"]: step for step in saved["steps"]}
     assert by_id["review"]["agent"] == "opencode"
+    assert by_id["review"]["when"] == [LEGACY_NAMES["review"]]
+    assert by_id["test"]["when"] == [LEGACY_NAMES["test"]]
     assert by_id["test"]["agent"] is None
 
 
 def test_v2_dsh_tag_does_not_give_agent() -> None:
     """Тег, отданный диспетчеру, ступень не отбирает: `dsh` — не владелец."""
-    document = default_process()
-    document["version"] = 2
-    document["tags"] = [
-        {**tag, "agent": "dsh" if tag["key"] == "review" else None} for tag in document["tags"]
-    ]
-    for step in document["steps"]:
-        step.pop("agent")
-    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    saved = validate_process_document(_v2_document(agent_code="dsh"), ROLE_CODES, AGENT_CODES)
     assert {step["agent"] for step in saved["steps"]} == {None}
 
 
+def test_v3_conversion_keeps_step_agent() -> None:
+    """v3 → v4: агент уже на ступени и переживает замену ключей именами."""
+    saved = validate_process_document(
+        _v3_document(review_agent="opencode"), ROLE_CODES, AGENT_CODES
+    )
+    assert saved["version"] == 4
+    assert _step(saved, "review")["agent"] == "opencode"
+    assert _step(saved, "test")["agent"] is None
+
+
+def test_v3_converted_names_match_defaults() -> None:
+    """Один кейс с именами по умолчанию: v3 читается как v4 построчно."""
+    saved = to_process_v4(_v3_document(names=DEFAULT_LEGACY_NAMES))
+    assert saved == default_process()
+
+
+def test_v3_nonstandard_names_reach_tags_and_steps() -> None:
+    """Имена берутся из `tags[key].name`, а не из зашитой таблицы умолчаний."""
+    saved = to_process_v4(_v3_document())
+    assert saved is not None
+    assert saved["tags"] == list(LEGACY_NAMES.values())
+    assert _step(saved, "review")["when"] == ["review-me"]
+    assert _step(saved, "dev-backend")["when"] == ["ready-for-develop", "area:backend-me"]
+
+
 def test_tags_are_checked_before_steps() -> None:
-    """Порядок отказов: опечатка в ключе тега называется раньше ошибки ступени."""
+    """Порядок отказов: ошибка справочника называется раньше ошибки ступени."""
     document = default_process()
-    document["tags"].append({"key": "какая-то", "name": "метка", "title": "Метка"})
+    document["tags"].append("")
     _first_step(document)["when"] = []
-    assert _rejects(document) == TAG_UNKNOWN.format(key="какая-то")
+    assert _rejects(document) == TAG_NAME_EMPTY
 
 
 def test_step_duplicate_id_is_checked_before_when() -> None:
@@ -820,7 +926,7 @@ def test_put_rejects_unknown_step_agent_and_keeps_everything(
     before = api_client.get("/api/registry", headers=HEADERS)
     assert before.status_code == 200, before.text
     document = default_process()
-    document["steps"][3]["agent"] = "blabla"
+    _step(document, "review")["agent"] = "blabla"
 
     response = api_client.put(_process_url(department_id), json=document)
     assert response.status_code == 422
@@ -831,20 +937,41 @@ def test_put_rejects_unknown_step_agent_and_keeps_everything(
     assert after.json() == before.json()
 
 
+def test_to_process_v4_returns_none_for_unparsed_document() -> None:
+    """Нечитаемый старый документ не превращается в выдуманную таблицу."""
+    assert to_process_v4({"version": 3, "tags": [], "steps": []}) is None
+    assert to_process_v4({"version": 1, "labels": {}, "steps": []}) is None
+
+
+def test_unreadable_process_is_kept_in_registry_with_reason(
+    api_client: TestClient,
+    department_id: int,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """Нечитаемый v3 остаётся в реестре как есть, чтобы `processOf` назвал проблему.
+
+    Если отдавать `process: null`, диспетчер решает, что процесса нет, и молча
+    работает на умолчаниях: человек не видит, что сохранённый документ повреждён.
+    """
+    broken = {"version": 3, "tags": [], "steps": []}
+    with session_factory() as session:
+        department = session.get(Department, department_id)
+        assert department is not None
+        department.process = broken
+        session.commit()
+
+    _rebuild(api_client)
+    row = _registry_department(api_client, department_id)
+    assert row["process"] == broken
+    assert to_process_v4(row["process"]) is None
+
+
 @pytest.mark.parametrize(
     "document,text",
     [
         (_document(version=1), VERSION_UNSUPPORTED),
         ("мусор", SHAPE_INVALID),
-        (
-            _document(
-                tags=[
-                    *default_process()["tags"],
-                    {"key": "лишний", "name": "x", "title": "X", "agent": None},
-                ]
-            ),
-            TAG_UNKNOWN.format(key="лишний"),
-        ),
+        (_document(tags=[*DEFAULT_TAGS, ""]), TAG_NAME_EMPTY),
     ],
     ids=["version", "shape", "tag"],
 )

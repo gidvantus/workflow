@@ -1,32 +1,31 @@
 """Процесс отдела разработки по умолчанию: теги, ступени конвейера, стражи.
 
-Процесс отдела — документ `{"version": 3, "tags": [...], "steps": [...]}`, который лежит
-в колонке `departments.process`. `NULL` в колонке значит «своего процесса у отдела нет»:
-диспетчер исполняет ровно эту таблицу, поэтому до первой правки в вебе конвейер работает
-как раньше — на зашитом графе.
+Процесс отдела — документ `{"version": 4, "tags": [имя, ...], "steps": [...]}`, который
+лежит в колонке `departments.process`. `NULL` в колонке значит «своего процесса у отдела
+нет»: диспетчер исполняет ровно эту таблицу, поэтому до первой правки в вебе конвейер
+работает как раньше — на зашитом графе.
 
-**Теги вместо имён.** До версии 2 имена меток лежали словарём `labels`; с версии 2 на
-каждый из 14 фиксированных ключей заведён тег `{key, name, title}`. `name` — метка на
-GitHub, `title` — подпись для глаза. Ступень по-прежнему ссылается на **ключ**, поэтому
-переименование тега не трогает таблицу ступеней.
+**Тег — имя метки.** Начиная с версии 4 тег — это имя метки на GitHub (`ready-for-dev`),
+а ступень хранит имена напрямую в `when`, `unless`, `put`, `drop`. Ключей, подписей и
+карты «ключ → имя» больше нет: `tags` — справочник имён проекта, из которого редактор
+выбирает значения. Имя, которого нет в `tags`, документом не принимается.
 
-**Агент ступени (версия 3).** До версии 3 агент стоял на теге, и владелец ступени
-выводился из её `when`-тегов. Это давало два правила и конфликт «входящие теги двух
-агентов». В версии 3 агент живёт одним полем `steps[].agent` (`null` — ступень берёт
-диспетчер), а у тега поля `agent` больше нет: одно правило владения вместо вывода из
-тегов и явная возможность отдать ступень `dsh`.
+**Агент ступени (версия 3+).** Агент живёт одним полем `steps[].agent` (`null` —
+ступень берёт диспетчер). При чтении старых документов агент v2 выводится из её
+`when`-ключей, как и раньше.
 
 **Почему копия, а не файл.** Образ `api` собирается из `app/backend`, диспетчер — из
 `plugins/`: файл репозитория не читает ни один из них, а собирать документ из чужого
 дерева на старте контейнера значило бы поставить работу отдела в зависимость от того, что
-смонтировано. Копия вторая и это осознанная плата: расхождение двух копий видно в
-`dev_department_status` полем `process.source` и в тесте на 13 ступеней.
+смонтировано. Копия вторая, и это осознанная плата: `process.source` говорит только,
+откуда взялся документ (`web`/`default`), а совпадение тел двух копий держит тест на 13
+ступеней; поле `digest` — отпечаток одной копии, а не сверка двух.
 
 **Ступень.** `id` (строка, уникальна), `title`, `kind` (`session` — поднимается сессия
 роли, `route` — только маршрут по постановке, `auto` — только метки), `role` (`null`, код
 роли, `by-area` — резолвер `implementer()`, `by-findings` — резолвер `roleForRework()`),
-`agent` (`null` — ступень берёт диспетчер, иначе код живого агента), `when` (≥1 ключ
-тега), `unless`, `put`, `drop` (0..14 ключей), `guard` (`null` или id стража из
+`agent` (`null` — ступень берёт диспетчер, иначе код живого агента), `when` (≥1 имя
+тега), `unless`, `put`, `drop` (0..14 имён), `guard` (`null` или id стража из
 `GUARDS`), `priority` (1..999), `enabled`.
 
 Лимитов (`maxAttempts`, `maxRework`, `stuckAfterMinutes`) в документе нет: они уже живут на
@@ -39,73 +38,38 @@ GitHub, `title` — подпись для глаза. Ступень по-пре
 import copy
 from typing import Any
 
-# Версия формата документа, которую пишет веб. Версия 2 (агент на теге) читается для
-# стендов с сохранённым процессом и приводится к версии 3 при чтении; веб пишет только 3.
-PROCESS_VERSION = 3
+# Версия формата документа, которую пишет веб. Версии 3, 2 и 1 читаются для стендов с
+# сохранённым процессом и приводятся к версии 4 при чтении; веб пишет только 4.
+PROCESS_VERSION = 4
 
-# Предыдущая версия: у наследия агент живёт на теге, у ступени его нет.
+# Версия 3: агент уже на ступени, но тег ещё `{key, name, title}`.
+V3_PROCESS_VERSION = 3
+
+# Версия 2: у наследия агент живёт на теге, у ступени его нет.
 LEGACY_PROCESS_VERSION = 2
 
 # Совсем старая версия 1 с `labels`: диспетчер читает её ради стендов.
 V1_PROCESS_VERSION = 1
 
-# Ключи тегов — 14 штук, порядок фиксирован: он же порядок справочника тегов на экране
-# «Процесс» и порядок тегов в документе. Ступень ссылается на **ключ**, поэтому
-# переименование тега — правка `tags`, а не ступеней.
-LABEL_KEYS: tuple[str, ...] = (
-    "mockup",
-    "mockupsReady",
-    "progress",
-    "dev",
-    "frontend",
-    "phaseFrontend",
-    "review",
-    "test",
-    "ok",
-    "failed",
+# Имена тегов по умолчанию — те же метки, что у зашитого графа диспетчера. Порядок
+# фиксирован: он же порядок справочника тегов на экране «Процесс» и порядок тегов в
+# документе.
+DEFAULT_TAGS: tuple[str, ...] = (
+    "needs-mockup",
+    "mockups-ready",
+    "in-progress",
+    "ready-for-dev",
+    "ready-for-frontend",
+    "phase:frontend",
+    "for-code-review",
+    "ready-for-test",
+    "tested",
+    "test-failed",
     "merged",
-    "areaBackend",
-    "areaFrontend",
-    "areaFullstack",
+    "area:backend",
+    "area:frontend",
+    "area:fullstack",
 )
-
-# Имена тегов по умолчанию: те же метки, что у зашитого графа диспетчера. Проект может
-# переопределить любое из них в вебе; ступени при этом не меняются.
-DEFAULT_LABELS: dict[str, str] = {
-    "mockup": "needs-mockup",
-    "mockupsReady": "mockups-ready",
-    "progress": "in-progress",
-    "dev": "ready-for-dev",
-    "frontend": "ready-for-frontend",
-    "phaseFrontend": "phase:frontend",
-    "review": "for-code-review",
-    "test": "ready-for-test",
-    "ok": "tested",
-    "failed": "test-failed",
-    "merged": "merged",
-    "areaBackend": "area:backend",
-    "areaFrontend": "area:frontend",
-    "areaFullstack": "area:fullstack",
-}
-
-# Подписи тегов для глаза: до версии 2 жили во фронте (`LABEL_TITLES`), теперь приходят
-# с сервера и лежат в документе процесса — иначе экран и процессы разошлись бы.
-DEFAULT_LABEL_TITLES: dict[str, str] = {
-    "dev": "К разработке",
-    "frontend": "Фронтенд",
-    "areaBackend": "Половина: бэкенд",
-    "areaFrontend": "Половина: фронтенд",
-    "areaFullstack": "Половина: полный стек",
-    "phaseFrontend": "Фаза фронтенда",
-    "mockup": "Нужен макет",
-    "mockupsReady": "Макет готов",
-    "progress": "В работе",
-    "review": "На код-ревью",
-    "test": "На тестирование",
-    "ok": "Проверено",
-    "failed": "Тест не прошёл",
-    "merged": "Слито",
-}
 
 # Вид ступени: что она делает, когда её условия выполнены.
 STEP_KINDS: tuple[str, ...] = ("session", "route", "auto")
@@ -134,9 +98,6 @@ GUARD_IDS: tuple[str, ...] = tuple(guard_id for guard_id, _ in GUARDS)
 # в разумных рамках, нижняя — не даёт поставить ступень «раньше первой».
 PRIORITY_MIN = 1
 PRIORITY_MAX = 999
-
-# Сколько ключей меток можно поставить в одно поле ступени: больше, чем ключей, не бывает.
-LABELS_MAX = len(LABEL_KEYS)
 
 
 def _step(
@@ -181,27 +142,27 @@ DEFAULT_STEPS: tuple[dict[str, Any], ...] = (
         1,
         "mockup",
         "Макет постановки",
-        ("mockup",),
+        ("needs-mockup",),
         role="design",
-        unless=("mockupsReady",),
-        put=("progress",),
+        unless=("mockups-ready",),
+        put=("in-progress",),
         guard="mockup-stage",
     ),
     _step(
         61,
         "route",
         "Маршрут по постановке",
-        ("dev",),
+        ("ready-for-dev",),
         kind="route",
         unless=(
-            "progress",
-            "review",
-            "test",
-            "ok",
-            "failed",
-            "areaBackend",
-            "areaFrontend",
-            "areaFullstack",
+            "in-progress",
+            "for-code-review",
+            "ready-for-test",
+            "tested",
+            "test-failed",
+            "area:backend",
+            "area:frontend",
+            "area:fullstack",
         ),
         guard="route",
     ),
@@ -209,17 +170,17 @@ DEFAULT_STEPS: tuple[dict[str, Any], ...] = (
         121,
         "handoff-frontend",
         "Передача фронтенду",
-        ("test", "areaFullstack"),
+        ("ready-for-test", "area:fullstack"),
         kind="auto",
-        unless=("phaseFrontend",),
-        put=("frontend",),
-        drop=("test",),
+        unless=("phase:frontend",),
+        put=("ready-for-frontend",),
+        drop=("ready-for-test",),
     ),
     _step(
         181,
         "review",
         "Код-ревью",
-        ("review",),
+        ("for-code-review",),
         role="code-review",
         guard="no-code",
     ),
@@ -227,14 +188,14 @@ DEFAULT_STEPS: tuple[dict[str, Any], ...] = (
         241,
         "test",
         "Тестирование",
-        ("test",),
+        ("ready-for-test",),
         role="tester",
     ),
     _step(
         301,
         "merge",
         "Слияние",
-        ("ok",),
+        ("tested",),
         role="devops-delivery",
         guard="merged-already",
     ),
@@ -242,72 +203,72 @@ DEFAULT_STEPS: tuple[dict[str, Any], ...] = (
         361,
         "rework-test",
         "Доработка после тестировщика",
-        ("failed",),
+        ("test-failed",),
         role=ROLE_BY_FINDINGS,
-        put=("progress",),
-        drop=("failed",),
+        put=("in-progress",),
+        drop=("test-failed",),
         guard="dispatch",
     ),
     _step(
         421,
         "dev-backend",
         "Бэкенд",
-        ("dev", "areaBackend"),
+        ("ready-for-dev", "area:backend"),
         role="dev-backend",
-        unless=("progress", "review", "test", "ok", "failed"),
-        put=("progress",),
-        drop=("dev",),
+        unless=("in-progress", "for-code-review", "ready-for-test", "tested", "test-failed"),
+        put=("in-progress",),
+        drop=("ready-for-dev",),
         guard="dispatch",
     ),
     _step(
         481,
         "dev-frontend",
         "Фронтенд",
-        ("dev", "areaFrontend"),
+        ("ready-for-dev", "area:frontend"),
         role="dev-frontend",
-        unless=("progress", "review", "test", "ok", "failed"),
-        put=("progress",),
-        drop=("dev",),
+        unless=("in-progress", "for-code-review", "ready-for-test", "tested", "test-failed"),
+        put=("in-progress",),
+        drop=("ready-for-dev",),
         guard="dispatch",
     ),
     _step(
         541,
         "dev-fullstack-backend",
         "Полный стек: бэкенд",
-        ("dev", "areaFullstack"),
+        ("ready-for-dev", "area:fullstack"),
         role="dev-backend",
-        unless=("progress", "review", "test", "ok", "failed"),
-        put=("progress",),
-        drop=("dev",),
+        unless=("in-progress", "for-code-review", "ready-for-test", "tested", "test-failed"),
+        put=("in-progress",),
+        drop=("ready-for-dev",),
         guard="dispatch",
     ),
     _step(
         601,
         "dev-fullstack-frontend",
         "Полный стек: фронтенд",
-        ("frontend",),
+        ("ready-for-frontend",),
         role="dev-frontend",
-        unless=("progress", "review", "test", "ok", "failed"),
-        put=("progress", "phaseFrontend"),
-        drop=("frontend",),
+        unless=("in-progress", "for-code-review", "ready-for-test", "tested", "test-failed"),
+        put=("in-progress", "phase:frontend"),
+        drop=("ready-for-frontend",),
         guard="dispatch",
     ),
     _step(
         661,
         "dev-fullstack-default",
         "Полный стек без маршрута",
-        ("dev",),
+        ("ready-for-dev",),
         role="dev-fullstack",
-        unless=("progress", "review", "test", "ok", "failed"),
-        put=("progress",),
-        drop=("dev",),
+        unless=("in-progress", "for-code-review", "ready-for-test", "tested", "test-failed"),
+        put=("in-progress",),
+        drop=("ready-for-dev",),
         guard="dispatch",
     ),
     _step(
         721,
         "continue",
         "Продолжение взятой работы",
-        ("progress",),
+        ("in-progress",),
         role=ROLE_BY_AREA,
         guard="dispatch",
     ),
@@ -320,19 +281,11 @@ def default_process() -> dict[str, Any]:
     Копия, а не ссылка на константы: ответ ручки и «Сбросить к умолчанию» на экране
     отдают документ наружу, и правка пришедшего объекта не должна менять образец.
 
-    Теги собираются в порядке `LABEL_KEYS`, у каждого агента нет — агент живёт на
-    ступени (`steps[].agent`), `null` значит «ступень берёт диспетчер». Состав тегов
-    фиксирован: ключи — семантика конвейера, их нельзя добавить или убрать из веба.
+    `tags` — справочник имён, `steps` — ступени на этих именах. Агент живёт на ступени
+    (`steps[].agent`), `null` значит «ступень берёт диспетчер».
     """
     return {
         "version": PROCESS_VERSION,
-        "tags": [
-            {
-                "key": key,
-                "name": DEFAULT_LABELS[key],
-                "title": DEFAULT_LABEL_TITLES[key],
-            }
-            for key in LABEL_KEYS
-        ],
+        "tags": list(DEFAULT_TAGS),
         "steps": copy.deepcopy(list(DEFAULT_STEPS)),
     }

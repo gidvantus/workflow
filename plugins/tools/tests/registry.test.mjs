@@ -63,6 +63,16 @@ check('проекты на месте', registry.projectsOf(parsed.document).map
 check('title по умолчанию равен id', registry.parseRegistry({ version: 2, projects: [{ id: 'x', departments: [{ kind: 'development' }] }] }).document.projects[0].title, 'x')
 check('отдел разработки найден', registry.developmentOf(parsed.document.projects[0]).department.repo, 'gidvantus/vahta')
 check('проект без отдела разработки — не наша забота и без проблемы', registry.developmentOf(parsed.document.projects[1]), { department: null, problem: null })
+const withLabels = good()
+withLabels.projects[0].departments[0].labels = { dev: 'ready-for-dev' }
+const labelsParsed = registry.parseRegistry(withLabels)
+check(
+  'department.labels больше не поддерживается — проблема названа',
+  labelsParsed.problems,
+  ['vahta: department.labels больше не поддерживается — имена тегов задаёт процесс'],
+)
+check('и сам ключ в файле уцелел', labelsParsed.document.projects[0].departments[0].labels, { dev: 'ready-for-dev' })
+check('projectFields больше не отдаёт labels', registry.projectFields(labelsParsed.document.projects[0]).labels, undefined)
 
 console.log('\n=== что документ отвергает ===')
 includes('не объект', registry.parseRegistry([]).fatal, 'в файле не объект')

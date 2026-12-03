@@ -73,7 +73,7 @@ from app.schemas.process import (
     ProcessGuard,
     ProcessResponse,
     ProcessSaveResponse,
-    to_process_v3,
+    to_process_v4,
     validate_process_document,
 )
 
@@ -536,13 +536,13 @@ def get_process(department_id: int, db: DbSession) -> ProcessResponse:
     нормальное состояние только что заведённого отдела, а не ошибка. `defaults` приходят
     всегда: по ним экран рисует «Сбросить к умолчанию» без второго запроса.
 
-    Документ приводится к версии 3 на чтении: в колонке может лежать v2 с агентом на
-    теге, но экран и диспетчер обязаны видеть одну форму. Нечитаемый документ отдаётся
-    как есть, чтобы его можно было увидеть и исправить, а не потерять молча.
+    Документ приводится к версии 4 на чтении: в колонке может лежать v3, v2 или v1, но
+    экран и диспетчер обязаны видеть одну форму. Нечитаемый документ отдаётся как есть,
+    чтобы его можно было увидеть и исправить, а не потерять молча.
     """
     department = _get_alive_department(db, department_id)
     return ProcessResponse(
-        document=to_process_v3(department.process) or department.process,
+        document=to_process_v4(department.process) or department.process,
         defaults=default_process(),
         roles=_role_codes(db),
         guards=[ProcessGuard(id=guard_id, title=title) for guard_id, title in GUARDS],

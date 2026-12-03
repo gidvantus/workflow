@@ -1,7 +1,7 @@
 /**
  * Клиент процесса отдела: таблица переходов, по которой диспетчер исполняет конвейер.
  *
- * Процесс — документ (`version`, 14 тегов, ступени), а не набор полей отдела: его
+ * Процесс — документ (`version`, имена тегов, ступени), а не набор полей отдела: его
  * читают и сохраняют **целиком** парой `GET`/`PUT /api/departments/{id}/process`.
  * `PUT` принимает документ как тело запроса, а не `{document: …}`: половины сохранённой
  * таблицы не бывает, поэтому «частичного» сохранения у ручки нет.
@@ -12,55 +12,19 @@
  * справочники для выпадающих списков. Своей копии каталога стражей фронт не держит.
  * Агенты для выбора в строке ступени приходят отдельной ручкой `GET /api/agents`.
  *
- * **Версия документа.** Сервер отдаёт и пишет версию 3: агент живёт на ступени
- * (`steps[].agent`), у тега его больше нет. Старый документ сервер приводит к версии 3
- * на чтении, поэтому нормализации старого формата на клиенте нет.
+ * **Версия документа.** Сервер отдаёт и пишет версию 4: тег — имя метки на GitHub,
+ * ступень хранит имена напрямую (`when`, `unless`, `put`, `drop` — массивы строк).
+ * Старый документ сервер приводит к версии 4 на чтении, поэтому нормализации старого
+ * формата на клиенте нет.
  *
- * Ступень ссылается на **ключи** тегов (`dev`, `review`, …), а не на имена: имена и
- * подписи живут в `tags` документа, и переименование тега не трогает ступени. `priority` —
- * порядок, целое 1..999; шаг между соседними ступенями умолчаний — 60, чтобы новую
- * вставлять между любыми двумя без перенумерации.
+ * `priority` — порядок, целое 1..999; шаг между соседними ступенями умолчаний — 60, чтобы
+ * новую вставлять между любыми двумя без перенумерации.
  *
  * Тексты отказов пишет сервер (`422`), фронт показывает их дословно: список текстов —
  * часть контракта, переписывать их на клиенте нельзя.
  */
 
 import { ApiError, isRecord, readDetail, readJson, send } from './http';
-
-/** Ключ тега: 14 штук, все значения тегов ссылаются на них. */
-export type ProcessLabelKey =
-  | 'dev'
-  | 'frontend'
-  | 'areaBackend'
-  | 'areaFrontend'
-  | 'areaFullstack'
-  | 'phaseFrontend'
-  | 'mockup'
-  | 'mockupsReady'
-  | 'progress'
-  | 'review'
-  | 'test'
-  | 'ok'
-  | 'failed'
-  | 'merged';
-
-/** Ключи меток в порядке показа: тот же порядок, что в документе по умолчанию. */
-export const PROCESS_LABEL_KEYS: ProcessLabelKey[] = [
-  'dev',
-  'frontend',
-  'areaBackend',
-  'areaFrontend',
-  'areaFullstack',
-  'phaseFrontend',
-  'mockup',
-  'mockupsReady',
-  'progress',
-  'review',
-  'test',
-  'ok',
-  'failed',
-  'merged',
-];
 
 /** Вид ступени: `session` — сессия роли, `route` — страж без сессии, `auto` — только метки. */
 export type ProcessStepKind = 'session' | 'route' | 'auto';
@@ -82,13 +46,13 @@ export type ProcessStep = {
   /** Код агента, который берёт ступень; `null` — ступень берёт диспетчер (`dsh`). */
   agent: string | null;
   /** Входящие метки: все должны стоять (не пусто — у ступени без входа нет смысла). */
-  when: ProcessLabelKey[];
+  when: string[];
   /** Исключающие метки: ни одной не должно стоять. */
-  unless: ProcessLabelKey[];
+  unless: string[];
   /** Что ступень ставит. */
-  put: ProcessLabelKey[];
+  put: string[];
   /** Что ступень снимает. */
-  drop: ProcessLabelKey[];
+  drop: string[];
   /** Id стража из `guards` или `null`: стражей пишет код, документ только выбирает. */
   guard: string | null;
   /** Порядок исполнения: целое 1..999. */
@@ -97,19 +61,11 @@ export type ProcessStep = {
   enabled: boolean;
 };
 
-/** Тег проекта: имя метки на GitHub и подпись для глаза. */
-export type ProcessTag = {
-  key: ProcessLabelKey;
-  /** Метка на GitHub (`for-code-review`); переименование не трогает ступени. */
-  name: string;
-  /** Подпись для глаза («На код-ревью»); приходит с сервера, своей копии у фронта нет. */
-  title: string;
-};
-
 /** Документ процесса: то, что лежит в колонке отдела и уходит в `PUT` целиком. */
 export type ProcessDocument = {
   version: number;
-  tags: ProcessTag[];
+  /** Справочник имён меток проекта. Имена ступеней обязаны быть в нём. */
+  tags: string[];
   steps: ProcessStep[];
 };
 
@@ -137,23 +93,18 @@ export type ProcessSaveResponse = {
   document: ProcessDocument;
 };
 
-/** Имя тега на GitHub из документа; пустая строка — тега нет. */
-export function tagNameOf(document: ProcessDocument, key: ProcessLabelKey): string {
-  return document.tags.find((tag) => tag.key === key)?.name ?? '';
-}
-
-/** Подпись тега для глаза из документа; ключ — запасной вариант. */
-export function tagTitleOf(document: ProcessDocument, key: ProcessLabelKey): string {
-  const title = document.tags.find((tag) => tag.key === key)?.title ?? '';
-  return title === '' ? key : title;
-}
-
-/** Тег документа по ключу: нужен экранам, которые рисуют агента рядом с подписью. */
-export function tagOf(document: ProcessDocument, key: ProcessLabelKey): ProcessTag | undefined {
-  return document.tags.find((tag) => tag.key === key);
-}
-
 const DEPARTMENTS_URL = '/api/departments';
+
+/** Ответ с документом не в версии 4: показать причину, а не пустой справочник. */
+export const UNREADABLE_PROCESS =
+  'Сервер вернул документ процесса в неизвестном формате — обновите страницу.';
+
+function readTagNames(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((name): name is string => typeof name === 'string' && name !== '');
+}
 
 function readSteps(value: unknown): ProcessStep[] {
   if (!Array.isArray(value)) {
@@ -165,56 +116,33 @@ function readSteps(value: unknown): ProcessStep[] {
     kind: (step.kind === 'route' || step.kind === 'auto' ? step.kind : 'session') as ProcessStepKind,
     role: step.role === null || step.role === undefined ? null : String(step.role),
     agent: typeof step.agent === 'string' && step.agent !== '' ? step.agent : null,
-    when: readLabelKeys(step.when),
-    unless: readLabelKeys(step.unless),
-    put: readLabelKeys(step.put),
-    drop: readLabelKeys(step.drop),
+    when: readTagNames(step.when),
+    unless: readTagNames(step.unless),
+    put: readTagNames(step.put),
+    drop: readTagNames(step.drop),
     guard: step.guard === null || step.guard === undefined ? null : String(step.guard),
     priority: typeof step.priority === 'number' ? step.priority : 0,
     enabled: step.enabled !== false,
   }));
 }
 
-function readLabelKeys(value: unknown): ProcessLabelKey[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value.filter((key): key is ProcessLabelKey =>
-    PROCESS_LABEL_KEYS.includes(key as ProcessLabelKey),
-  );
-}
-
-/** Теги версии 3; недостающий ключ заполняется пустым тегом, чтобы строки не пропали. */
-function readTags(value: unknown): ProcessTag[] {
-  const byKey = new Map<ProcessLabelKey, Record<string, unknown>>();
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (!isRecord(item)) {
-        continue;
-      }
-      const key = item.key;
-      if (PROCESS_LABEL_KEYS.includes(key as ProcessLabelKey)) {
-        byKey.set(key as ProcessLabelKey, item);
-      }
-    }
-  }
-  return PROCESS_LABEL_KEYS.map((key) => {
-    const tag = byKey.get(key);
-    return {
-      key,
-      name: typeof tag?.name === 'string' ? tag.name : '',
-      title: typeof tag?.title === 'string' && tag.title !== '' ? tag.title : key,
-    };
-  });
-}
-
 function readDocument(value: unknown): ProcessDocument | null {
-  if (!isRecord(value) || !Array.isArray(value.tags) || !Array.isArray(value.steps)) {
+  if (
+    !isRecord(value) ||
+    value.version !== 4 ||
+    !Array.isArray(value.tags) ||
+    !Array.isArray(value.steps)
+  ) {
+    return null;
+  }
+  // Не-строковое имя — не «пустой справочник», а нечитаемый документ: иначе редактор
+  // показал бы пустой список тегов и соврал бы о состоянии отдела.
+  if (!value.tags.every((name): name is string => typeof name === 'string' && name !== '')) {
     return null;
   }
   return {
-    version: 3,
-    tags: readTags(value.tags),
+    version: 4,
+    tags: [...value.tags],
     steps: readSteps(value.steps),
   };
 }
@@ -235,7 +163,7 @@ function readProcessBody(value: unknown): ProcessResponse {
   return {
     document: readDocument(body.document),
     // Без умолчаний экран нечего сбрасывать: пустой документ честнее выдуманного.
-    defaults: defaults ?? { version: 3, tags: [], steps: [] },
+    defaults: defaults ?? { version: 4, tags: [], steps: [] },
     roles: Array.isArray(body.roles) ? body.roles.filter((role): role is string => typeof role === 'string') : [],
     guards: readGuards(body.guards),
   };
@@ -247,7 +175,17 @@ export async function getProcess(departmentId: number): Promise<ProcessResponse>
   if (!response.ok) {
     throw new ApiError(await readDetail(response));
   }
-  return readProcessBody(await readJson(response));
+  const raw = await readJson(response);
+  const body = isRecord(raw) ? raw : {};
+  // Сервер обязан приводить старые документы к v4. Пришёл нечитаемый — говорим об этом,
+  // а не рисуем пустой справочник: пустой экран без объяснения врёт о состоянии отдела.
+  if (body.document !== null && body.document !== undefined && readDocument(body.document) === null) {
+    throw new ApiError(UNREADABLE_PROCESS);
+  }
+  if (body.defaults !== undefined && readDocument(body.defaults) === null) {
+    throw new ApiError(UNREADABLE_PROCESS);
+  }
+  return readProcessBody(raw);
 }
 
 /** `PUT /api/departments/{id}/process` — сохранить документ целиком. */
