@@ -34,6 +34,7 @@ import {
   saveProcess,
   type ProcessDocument,
   type ProcessGuard,
+  type ProcessOutcome,
   type ProcessStep,
   type ProcessStepKind,
   type ProcessStepRole,
@@ -103,20 +104,34 @@ function savedText(saved: SavedState): string {
 function usedTags(document: ProcessDocument): Map<string, string[]> {
   const used = new Map<string, string[]>();
   for (const step of document.steps) {
-    for (const field of ['when', 'unless', 'put', 'drop'] as PickerField[]) {
-      for (const name of step[field]) {
-        if (!used.has(name)) {
-          used.set(name, []);
-        }
-        const titles = used.get(name) ?? [];
-        if (!titles.includes(step.title)) {
-          titles.push(step.title);
-          used.set(name, titles);
-        }
+    const fields = [
+      ...(['when', 'unless', 'put', 'drop'] as PickerField[]).flatMap((field) => step[field]),
+      ...step.outcomes.flatMap((outcome) => [...outcome.put, ...outcome.drop]),
+    ];
+    for (const name of fields) {
+      if (!used.has(name)) {
+        used.set(name, []);
+      }
+      const titles = used.get(name) ?? [];
+      if (!titles.includes(step.title)) {
+        titles.push(step.title);
+        used.set(name, titles);
       }
     }
   }
   return used;
+}
+
+/** Что исход делает с метками одной строкой: `ready-for-test` или `снимает in-progress`. */
+function outcomeSummary(outcome: ProcessOutcome): string {
+  const parts: string[] = [];
+  if (outcome.put.length > 0) {
+    parts.push(outcome.put.join(', '));
+  }
+  if (outcome.drop.length > 0) {
+    parts.push(`снимает ${outcome.drop.join(', ')}`);
+  }
+  return parts.length === 0 ? '—' : parts.join('; ');
 }
 
 function sortSteps(document: ProcessDocument): ProcessDocument {
@@ -144,6 +159,9 @@ function RulePicker({
   open,
   query,
   panelId,
+  title,
+  hint,
+  testId,
   onToggle,
   onQuery,
   onChange,
@@ -156,11 +174,20 @@ function RulePicker({
   open: boolean;
   query: string;
   panelId: string;
+  /** Подпись поля: у исходов она своя, у правила берётся из `RULE_TITLES`. */
+  title?: string;
+  /** Подсказка панели: у исходов «после работы», у правила — «при взятии». */
+  hint?: string;
+  /** Префикс `data-testid`: у правила `process-step-<field>`, у исхода свой. */
+  testId?: string;
   onToggle: () => void;
   onQuery: (value: string) => void;
   onChange: (names: string[]) => void;
   onClose: () => void;
 }): JSX.Element {
+  const label = title ?? RULE_TITLES[field];
+  const panelHint = hint ?? RULE_HINTS[field];
+  const baseId = testId ?? `process-step-${field}`;
   const shown = value.slice(0, MAX_CHIPS);
   const rest = value.length - shown.length;
   const needle = query.trim().toLowerCase();
@@ -169,7 +196,7 @@ function RulePicker({
   // перекрывает видимые чипсы и ломает `label-content-name-mismatch` при двух и более
   // именах. Имя кнопки по-прежнему начинается с видимого текста и дополняется подписью
   // правила, ступенью и полным списком (имена за «+N» иначе не звучат).
-  const spoken = `, ${RULE_TITLES[field]}, ступень «${step.title}», значения: ${
+  const spoken = `, ${label}, ступень «${step.title}», значения: ${
     value.length === 0 ? 'нет' : value.join(', ')
   }`;
   // Панель закрывается на кнопку «Готово», Escape и повторный клик по полю. Фокус
@@ -183,12 +210,12 @@ function RulePicker({
 
   return (
     <div className="rule">
-      <span className="rule__label">{RULE_TITLES[field]}</span>
+      <span className="rule__label">{label}</span>
       <button
         ref={triggerRef}
         className="multi"
         type="button"
-        data-testid={`process-step-${field}`}
+        data-testid={baseId}
         aria-expanded={open}
         aria-controls={panelId}
         onClick={onToggle}
@@ -217,7 +244,7 @@ function RulePicker({
           className="pick"
           id={panelId}
           role="dialog"
-          aria-label={`Теги поля «${RULE_TITLES[field]}»`}
+          aria-label={`Теги поля «${label}»`}
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
               event.stopPropagation();
@@ -239,7 +266,7 @@ function RulePicker({
                 <label className="pick__opt">
                   <input
                     type="checkbox"
-                    data-testid={`process-step-${field}-${name}`}
+                    data-testid={`${baseId}-${name}`}
                     checked={value.includes(name)}
                     onChange={(event) => onChange(toggleTag(value, name, event.target.checked))}
                   />
@@ -250,7 +277,7 @@ function RulePicker({
             {filtered.length === 0 && <li className="pick__hint">Ничего не найдено.</li>}
           </ul>
           <div className="pick__foot">
-            <p className="pick__hint">{RULE_HINTS[field]}</p>
+            <p className="pick__hint">{panelHint}</p>
             <button className="btn" type="button" onClick={close}>
               Готово
             </button>
@@ -279,7 +306,10 @@ export default function DepartmentProcess({
   const [saved, setSaved] = useState<SavedState>({ kind: 'defaults' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [openPicker, setOpenPicker] = useState<{ stepId: string; field: PickerField } | null>(null);
+  /** Открытый пикер: ключ `rule:<stepId>:<field>` или `outcome:<stepId>:<index>:<put|drop>`. */
+  const [openPicker, setOpenPicker] = useState<string | null>(null);
+  /** Ступень, у которой раскрыт блок исходов. */
+  const [openOutcomes, setOpenOutcomes] = useState<string | null>(null);
   const [tagQuery, setTagQuery] = useState('');
   const [newTag, setNewTag] = useState('');
 
@@ -345,10 +375,40 @@ export default function DepartmentProcess({
     setSaved({ kind: 'reset' });
   };
 
-  const togglePicker = (stepId: string, field: PickerField) => {
+  const togglePicker = (key: string) => {
     setTagQuery('');
-    setOpenPicker((current) =>
-      current !== null && current.stepId === stepId && current.field === field ? null : { stepId, field },
+    setOpenPicker((current) => (current === key ? null : key));
+  };
+
+  const toggleOutcomes = (stepId: string) => {
+    setOpenPicker(null);
+    setOpenOutcomes((current) => (current === stepId ? null : stepId));
+  };
+
+  const setOutcomes = (stepIndex: number, outcomes: ProcessOutcome[]) => {
+    if (document === null) {
+      return;
+    }
+    edit(withStep(document, stepIndex, { outcomes }));
+  };
+
+  const updateOutcome = (
+    stepIndex: number,
+    outcomeIndex: number,
+    patch: Partial<ProcessOutcome>,
+  ) => {
+    if (document === null) {
+      return;
+    }
+    const step = document.steps[stepIndex];
+    if (step === undefined) {
+      return;
+    }
+    setOutcomes(
+      stepIndex,
+      step.outcomes.map((outcome, index) =>
+        index === outcomeIndex ? { ...outcome, ...patch } : outcome,
+      ),
     );
   };
 
@@ -458,12 +518,15 @@ export default function DepartmentProcess({
       {document.steps.length > 0 && (
         <ul className="proc-steps">
           {document.steps.map((step, index) => {
-            const open = openPicker !== null && openPicker.stepId === step.id ? openPicker.field : null;
+            const ruleOpen = (field: PickerField) => openPicker === `rule:${step.id}:${field}`;
             const changeLabels = (field: PickerField, names: string[]) => {
               const patch: Partial<ProcessStep> = {};
               patch[field] = names;
               edit(withStep(document, index, patch));
             };
+            const outcomesOpen = openOutcomes === step.id;
+            const outcomeKey = (outcomeIndex: number, field: 'put' | 'drop') =>
+              `outcome:${step.id}:${outcomeIndex}:${field}`;
             const knownAgent =
               step.agent === null || agents.some((agent) => agent.code === step.agent);
             const agent = agents.find((item) => item.code === step.agent);
@@ -623,15 +686,148 @@ export default function DepartmentProcess({
                       step={step}
                       value={step[field]}
                       tags={document.tags}
-                      open={open === field}
-                      query={open === field ? tagQuery : ''}
+                      open={ruleOpen(field)}
+                      query={ruleOpen(field) ? tagQuery : ''}
                       panelId={`process-picker-${step.id}-${field}`}
-                      onToggle={() => togglePicker(step.id, field)}
+                      onToggle={() => togglePicker(`rule:${step.id}:${field}`)}
                       onQuery={setTagQuery}
                       onChange={(names) => changeLabels(field, names)}
                       onClose={() => setOpenPicker(null)}
                     />
                   ))}
+                </div>
+
+                <div className="proc-outcomes">
+                  <button
+                    className="proc-outcomes__summary"
+                    type="button"
+                    data-testid="process-step-outcomes"
+                    aria-expanded={outcomesOpen}
+                    aria-controls={`process-outcomes-${step.id}`}
+                    onClick={() => toggleOutcomes(step.id)}
+                  >
+                    <span className="proc-outcomes__label">Исходы</span>
+                    {step.outcomes.length === 0 ? (
+                      <span
+                        className="proc-outcomes__empty"
+                        aria-label="Исходов нет: после работы метки по роли"
+                      >
+                        — <span aria-hidden="true">по роли</span>
+                      </span>
+                    ) : (
+                      <span className="proc-outcomes__list">
+                        {step.outcomes.map((outcome, outcomeIndex) => (
+                          <span className="proc-outcomes__item" key={outcomeIndex}>
+                            {outcome.title.trim() === '' ? '—' : outcome.title} →{' '}
+                            {outcomeSummary(outcome)}
+                          </span>
+                        ))}
+                      </span>
+                    )}
+                  </button>
+
+                  {outcomesOpen && (
+                    <div
+                      className="proc-outcomes__editor"
+                      id={`process-outcomes-${step.id}`}
+                      data-testid="process-step-outcomes-editor"
+                    >
+                      <p className="proc-outcomes__hint">
+                        Агент выбирает исход по своему вердикту. Что сделать с метками после
+                        работы; пусто — не менять.
+                      </p>
+                      <p className="proc-outcomes__hint">
+                        У ступени без агента исходы только декларация: их применяет диспетчер или
+                        поллер.
+                      </p>
+
+                      {step.outcomes.map((outcome, outcomeIndex) => (
+                        <div className="proc-outcome" key={outcomeIndex}>
+                          <label className="proc-outcome__title">
+                            <span className="proc-outcome__label">
+                              Название исхода {outcomeIndex + 1}
+                            </span>
+                            <input
+                              className="field__input"
+                              type="text"
+                              maxLength={40}
+                              aria-label={`Название исхода ${outcomeIndex + 1} ступени «${step.title}»`}
+                              data-testid={`process-outcome-title-${outcomeIndex}`}
+                              value={outcome.title}
+                              onChange={(event) =>
+                                updateOutcome(index, outcomeIndex, { title: event.target.value })
+                              }
+                            />
+                          </label>
+                          <RulePicker
+                            field="put"
+                            title="Ставит после работы"
+                            hint="Эти метки появятся у тикета, если агент назовёт этот исход."
+                            testId={`process-outcome-put-${outcomeIndex}`}
+                            step={step}
+                            value={outcome.put}
+                            tags={document.tags}
+                            open={openPicker === outcomeKey(outcomeIndex, 'put')}
+                            query={openPicker === outcomeKey(outcomeIndex, 'put') ? tagQuery : ''}
+                            panelId={`process-outcome-picker-${step.id}-${outcomeIndex}-put`}
+                            onToggle={() => togglePicker(outcomeKey(outcomeIndex, 'put'))}
+                            onQuery={setTagQuery}
+                            onChange={(names) =>
+                              updateOutcome(index, outcomeIndex, { put: names })
+                            }
+                            onClose={() => setOpenPicker(null)}
+                          />
+                          <RulePicker
+                            field="drop"
+                            title="Снимает после работы"
+                            hint="Эти метки уйдут у тикета, если агент назовёт этот исход."
+                            testId={`process-outcome-drop-${outcomeIndex}`}
+                            step={step}
+                            value={outcome.drop}
+                            tags={document.tags}
+                            open={openPicker === outcomeKey(outcomeIndex, 'drop')}
+                            query={openPicker === outcomeKey(outcomeIndex, 'drop') ? tagQuery : ''}
+                            panelId={`process-outcome-picker-${step.id}-${outcomeIndex}-drop`}
+                            onToggle={() => togglePicker(outcomeKey(outcomeIndex, 'drop'))}
+                            onQuery={setTagQuery}
+                            onChange={(names) =>
+                              updateOutcome(index, outcomeIndex, { drop: names })
+                            }
+                            onClose={() => setOpenPicker(null)}
+                          />
+                          <button
+                            className="btn btn--danger proc-outcome__remove"
+                            type="button"
+                            data-testid={`process-outcome-remove-${outcomeIndex}`}
+                            aria-label={`Удалить исход ${outcomeIndex + 1} ступени «${step.title}»`}
+                            onClick={() =>
+                              setOutcomes(
+                                index,
+                                step.outcomes.filter((_, at) => at !== outcomeIndex),
+                              )
+                            }
+                          >
+                            Удалить
+                          </button>
+                        </div>
+                      ))}
+
+                      <button
+                        className="btn proc-outcomes__add"
+                        type="button"
+                        data-testid="process-outcome-add"
+                        disabled={step.outcomes.length >= 8}
+                        onClick={() =>
+                          setOutcomes(index, [
+                            ...step.outcomes,
+                            { title: '', put: [], drop: [] },
+                          ])
+                        }
+                      >
+                        Добавить исход
+                      </button>
+                    </div>
+                  )}
                 </div>
               </li>
             );

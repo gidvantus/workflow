@@ -35,6 +35,15 @@ from app.process_defaults import (
     default_process,
 )
 from app.schemas.process import (
+    OUTCOME_LIMIT,
+    OUTCOME_MAX,
+    OUTCOME_NOT_LIST,
+    OUTCOME_SHAPE_INVALID,
+    OUTCOME_TITLE_DUPLICATE,
+    OUTCOME_TITLE_EMPTY,
+    OUTCOME_TITLE_INVALID,
+    OUTCOME_TITLE_MAX_LENGTH,
+    OUTCOME_TITLE_TOO_LONG,
     SHAPE_INVALID,
     STEP_AGENT_UNKNOWN,
     STEP_GUARD_UNKNOWN,
@@ -305,6 +314,14 @@ def _legacy_step(step: dict[str, Any], version: int) -> dict[str, Any]:
     out = dict(step)
     for field in ("when", "unless", "put", "drop"):
         out[field] = [LEGACY_BY_NAME[name] for name in step[field]]
+    out["outcomes"] = [
+        {
+            **outcome,
+            "put": [LEGACY_BY_NAME[name] for name in outcome["put"]],
+            "drop": [LEGACY_BY_NAME[name] for name in outcome["drop"]],
+        }
+        for outcome in step["outcomes"]
+    ]
     if version in (1, 2):
         out.pop("agent", None)
     return out
@@ -452,6 +469,44 @@ def test_defaults_do_not_leak_between_calls() -> None:
     first["tags"].append("чужое-имя")
     assert _first_step(default_process())["put"] == ["in-progress"]
     assert "чужое-имя" not in default_process()["tags"]
+
+
+def test_default_outcomes_on_review_test_merge() -> None:
+    """Исходы по умолчанию — у review, test и merge; у остальных ступеней их нет."""
+    steps = {step["id"]: step for step in default_process()["steps"]}
+    assert steps["review"]["outcomes"] == [
+        {"title": "SHIP", "put": ["ready-for-test"], "drop": []},
+        {"title": "FIX", "put": ["ready-for-dev"], "drop": []},
+        {"title": "BLOCKED", "put": [], "drop": []},
+    ]
+    assert steps["test"]["outcomes"] == [
+        {"title": "GREEN", "put": ["tested"], "drop": []},
+        {"title": "RED", "put": ["test-failed"], "drop": []},
+    ]
+    assert steps["merge"]["outcomes"] == [
+        {"title": "слито", "put": ["merged"], "drop": []},
+        {"title": "не слито", "put": [], "drop": []},
+    ]
+    empty = [step["id"] for step in default_process()["steps"] if step["outcomes"] == []]
+    assert set(empty) == set(steps) - {"review", "test", "merge"}
+
+
+def test_default_outcomes_do_not_leak_between_calls() -> None:
+    """Глубокая копия: правка исходов ответа не меняет образец и соседние исходы."""
+    first = default_process()
+    _step(first, "review")["outcomes"][0]["put"].append("merged")
+    _step(first, "review")["outcomes"].pop()
+    assert _step(default_process(), "review")["outcomes"][0]["put"] == ["ready-for-test"]
+    assert len(_step(default_process(), "review")["outcomes"]) == 3
+
+
+def test_step_without_outcomes_is_canonical_empty() -> None:
+    """Ступень без поля `outcomes` сохраняется с пустым массивом, а не без ключа."""
+    document = default_process()
+    _step(document, "review").pop("outcomes")
+    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    assert _step(saved, "review")["outcomes"] == []
+    assert "outcomes" in _step(saved, "review")
 
 
 # --- GET -------------------------------------------------------------------
@@ -609,6 +664,86 @@ def test_put_process_publishes_registry_revision(client: TestClient, department_
     assert renamed > first
 
 
+def test_put_bumps_revision_when_only_outcomes_change(
+    client: TestClient, department_id: int
+) -> None:
+    """Правка только исходов — это правка документа: ревизия реестра растёт."""
+    first = client.put(_process_url(department_id), json=default_process()).json()["revision"]
+
+    changed = default_process()
+    _step(changed, "review")["outcomes"][0]["put"] = ["ready-for-dev"]
+    response = client.put(_process_url(department_id), json=changed)
+    assert response.status_code == 200, response.text
+    assert response.json()["revision"] > first
+
+
+def test_put_roundtrips_outcomes_in_sent_order(client: TestClient, department_id: int) -> None:
+    """`PUT` → `GET`: исходы в присланном порядке и канонической форме."""
+    document = default_process()
+    _step(document, "review")["outcomes"] = [
+        {"title": "FIX", "put": ["ready-for-dev"], "drop": ["for-code-review"]},
+        {"title": "SHIP", "put": ["ready-for-test"], "drop": []},
+        {"title": "BLOCKED", "put": [], "drop": []},
+    ]
+    response = client.put(_process_url(department_id), json=document)
+    assert response.status_code == 200, response.text
+
+    expected = [
+        {"title": "FIX", "put": ["ready-for-dev"], "drop": ["for-code-review"]},
+        {"title": "SHIP", "put": ["ready-for-test"], "drop": []},
+        {"title": "BLOCKED", "put": [], "drop": []},
+    ]
+    assert _step(response.json()["document"], "review")["outcomes"] == expected
+    saved = client.get(_process_url(department_id)).json()["document"]
+    assert _step(saved, "review")["outcomes"] == expected
+
+
+def test_put_outcomes_reach_registry(api_client: TestClient, department_id: int) -> None:
+    """Исходы едут в документе реестра целиком: это путь до диспетчера и поллера."""
+    document = default_process()
+    _step(document, "review")["outcomes"] = [
+        {"title": "SHIP", "put": ["ready-for-test"], "drop": []},
+    ]
+    assert api_client.put(_process_url(department_id), json=document).status_code == 200
+    row = _registry_department(api_client, department_id)
+    assert _step(row["process"], "review")["outcomes"] == [
+        {"title": "SHIP", "put": ["ready-for-test"], "drop": []},
+    ]
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["<!-- opencode:stop -->", "a\nb", "SHIP\u200b"],
+    ids=["marker", "newline", "zero-width"],
+)
+def test_put_rejects_unsafe_outcome_title(
+    client: TestClient, department_id: int, title: str
+) -> None:
+    """`PUT` с опасным названием — `422` новым текстом, сохранённый документ не меняется."""
+    document = default_process()
+    _step(document, "review")["outcomes"] = [{"title": title, "put": [], "drop": []}]
+    response = client.put(_process_url(department_id), json=document)
+    assert response.status_code == 422
+    assert response.json()["detail"] == OUTCOME_TITLE_INVALID.format(id="review")
+
+
+def test_put_canonicalizes_outcomes(client: TestClient, department_id: int) -> None:
+    """Название обрезается, лишние ключи исхода отброшены, повторы `put` схлопнуты."""
+    document = default_process()
+    _step(document, "review")["outcomes"] = [
+        {
+            "title": "  SHIP  ",
+            "put": ["ready-for-test", "ready-for-test"],
+            "drop": [],
+            "лишний": "мусор",
+        },
+    ]
+    saved = client.put(_process_url(department_id), json=document).json()["document"]
+    assert _step(saved, "review")["outcomes"] == [
+        {"title": "SHIP", "put": ["ready-for-test"], "drop": []},
+    ]
+
+
 def test_put_new_tag_reaches_registry(
     api_client: TestClient,
     department_id: int,
@@ -663,6 +798,7 @@ def test_put_normalizes_document(client: TestClient, department_id: int) -> None
         "unless",
         "put",
         "drop",
+        "outcomes",
         "guard",
         "priority",
         "enabled",
@@ -848,6 +984,160 @@ def test_rejects_route_step_without_route_guard() -> None:
     route = document["steps"][1]
     route["guard"] = "dispatch"
     assert _rejects(document) == STEP_ROUTE_GUARD.format(id="route")
+
+
+def test_rejects_outcomes_not_a_list() -> None:
+    document = default_process()
+    _step(document, "review")["outcomes"] = {"title": "SHIP"}
+    assert _rejects(document) == OUTCOME_NOT_LIST.format(id="review")
+
+
+def test_rejects_outcome_not_an_object() -> None:
+    document = default_process()
+    _step(document, "review")["outcomes"] = ["SHIP"]
+    assert _rejects(document) == OUTCOME_SHAPE_INVALID.format(id="review")
+
+
+@pytest.mark.parametrize("title", ["", "   ", None, 42], ids=["empty", "spaces", "null", "number"])
+def test_rejects_empty_outcome_title(title: Any) -> None:
+    document = default_process()
+    _step(document, "review")["outcomes"] = [{"title": title, "put": [], "drop": []}]
+    assert _rejects(document) == OUTCOME_TITLE_EMPTY.format(id="review")
+
+
+def test_rejects_too_long_outcome_title() -> None:
+    document = default_process()
+    _step(document, "review")["outcomes"] = [
+        {"title": "я" * (OUTCOME_TITLE_MAX_LENGTH + 1), "put": [], "drop": []},
+    ]
+    assert _rejects(document) == OUTCOME_TITLE_TOO_LONG.format(id="review")
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["<!-- opencode:stop -->", "a\nb", "SHIP\u200b"],
+    ids=["marker", "newline", "zero-width"],
+)
+def test_rejects_unsafe_outcome_title(title: str) -> None:
+    """Управляющие, `<>"` и невидимые `Cf` в названии — отказ, а не канал инъекции."""
+    document = default_process()
+    _step(document, "review")["outcomes"] = [{"title": title, "put": [], "drop": []}]
+    assert _rejects(document) == OUTCOME_TITLE_INVALID.format(id="review")
+
+
+@pytest.mark.parametrize("count", [20, 21], ids=["20-emoji", "21-emoji"])
+def test_outcome_title_length_counts_code_points(count: int) -> None:
+    """Длина считается по code points: 21 эмодзи — 21 символ, а не 42 UTF-16 units."""
+    document = default_process()
+    title = "😀" * count
+    _step(document, "review")["outcomes"] = [{"title": title, "put": [], "drop": []}]
+    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    assert _step(saved, "review")["outcomes"] == [{"title": title, "put": [], "drop": []}]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("Straße", "STRASSE"), ("İ", "i\u0307"), ("ﬀ", "ff")],
+    ids=["casefold-ss", "dotted-i", "ligature"],
+)
+def test_rejects_outcome_titles_equal_after_nfkc_casefold(first: str, second: str) -> None:
+    """Ключ уникальности — общий с поллером: NFKC + casefold."""
+    document = default_process()
+    _step(document, "review")["outcomes"] = [
+        {"title": first, "put": [], "drop": []},
+        {"title": second, "put": [], "drop": []},
+    ]
+    assert _rejects(document) == OUTCOME_TITLE_DUPLICATE.format(id="review", title=second)
+
+
+def test_accepts_outcome_title_at_max_length() -> None:
+    document = default_process()
+    title = "я" * OUTCOME_TITLE_MAX_LENGTH
+    _step(document, "review")["outcomes"] = [{"title": title, "put": [], "drop": []}]
+    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    assert _step(saved, "review")["outcomes"] == [{"title": title, "put": [], "drop": []}]
+
+
+def test_rejects_duplicate_outcome_titles_case_insensitive() -> None:
+    document = default_process()
+    _step(document, "review")["outcomes"] = [
+        {"title": "SHIP", "put": [], "drop": []},
+        {"title": "ship", "put": [], "drop": []},
+    ]
+    assert _rejects(document) == OUTCOME_TITLE_DUPLICATE.format(id="review", title="ship")
+
+
+def test_rejects_more_than_eight_outcomes() -> None:
+    document = default_process()
+    _step(document, "review")["outcomes"] = [
+        {"title": f"O{index}", "put": [], "drop": []} for index in range(OUTCOME_MAX + 1)
+    ]
+    assert _rejects(document) == OUTCOME_LIMIT.format(id="review")
+
+
+def test_accepts_eight_outcomes() -> None:
+    document = default_process()
+    outcomes = [{"title": f"O{index}", "put": [], "drop": []} for index in range(OUTCOME_MAX)]
+    _step(document, "review")["outcomes"] = outcomes
+    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    assert _step(saved, "review")["outcomes"] == outcomes
+
+
+def test_rejects_unknown_tag_in_outcome() -> None:
+    document = default_process()
+    _step(document, "review")["outcomes"] = [
+        {"title": "SHIP", "put": ["какая-то"], "drop": []},
+    ]
+    assert _rejects(document) == STEP_TAG_UNKNOWN.format(id="review", tag="какая-то")
+
+
+def test_rejects_non_list_outcome_labels() -> None:
+    document = default_process()
+    _step(document, "review")["outcomes"] = [
+        {"title": "SHIP", "put": "ready-for-test", "drop": []},
+    ]
+    assert _rejects(document) == SHAPE_INVALID
+
+
+@pytest.mark.parametrize("field", ["put", "drop"])
+def test_rejects_null_outcome_labels(field: str) -> None:
+    """`null` вместо массива — не «пусто», а неверная форма (контракт: массивы)."""
+    document = default_process()
+    outcome: dict[str, Any] = {"title": "SHIP", "put": [], "drop": []}
+    outcome[field] = None
+    _step(document, "review")["outcomes"] = [outcome]
+    assert _rejects(document) == SHAPE_INVALID
+
+
+@pytest.mark.parametrize("missing", ["put", "drop"])
+def test_rejects_outcome_without_required_label_field(missing: str) -> None:
+    """У исхода обязательны оба ключа: отсутствующий — не та форма объекта, что в контракте."""
+    document = default_process()
+    outcome = {"title": "SHIP", "put": [], "drop": []}
+    outcome.pop(missing)
+    _step(document, "review")["outcomes"] = [outcome]
+    assert _rejects(document) == OUTCOME_SHAPE_INVALID.format(id="review")
+
+
+def test_accepts_outcome_with_no_labels() -> None:
+    """Пустые `put` и `drop` вместе — исход «ничего не менять»."""
+    document = default_process()
+    _step(document, "review")["outcomes"] = [{"title": "BLOCKED", "put": [], "drop": []}]
+    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    assert _step(saved, "review")["outcomes"] == [{"title": "BLOCKED", "put": [], "drop": []}]
+
+
+def test_outcomes_do_not_change_step_selection() -> None:
+    """Исходы — не условие выбора: `when`/`unless`/`put`/`drop` от них не зависят."""
+    document = default_process()
+    _step(document, "review")["outcomes"] = [
+        {"title": "SHIP", "put": ["ready-for-test"], "drop": ["for-code-review"]},
+    ]
+    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    before = _step(default_process(), "review")
+    after = _step(saved, "review")
+    for field in ("when", "unless", "put", "drop", "guard", "role", "agent"):
+        assert after[field] == before[field]
 
 
 def test_accepts_step_with_any_when_tags() -> None:

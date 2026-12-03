@@ -7,8 +7,9 @@
 //
 // Документ процесса: `{version, tags, steps}`. Тег — **имя метки на GitHub** (`tags` —
 // массив строк, справочник проекта). Ступень: `{id, title, kind, role, agent, when,
-// unless, put, drop, guard, priority, enabled}`, где `when`/`unless`/`put`/`drop` —
-// массивы имён из `tags`. Агент ступени — `step.agent` (`null` — её берёт диспетчер).
+// unless, put, drop, outcomes, guard, priority, enabled}`, где `when`/`unless`/`put`/`drop` —
+// массивы имён из `tags`, а `outcomes` — условные исходы `{title, put, drop}`. Агент
+// ступени — `step.agent` (`null` — её берёт диспетчер).
 //
 // Версия 4 убрала ключи, подписи и карту «ключ → имя». Диспетчер обязан читать и версии
 // 3, 2, 1: v3 (`tags: [{key, name, title}]`, ступени на ключах) и v2 (то же плюс агент на
@@ -162,6 +163,11 @@ function step(priority, id, title, when, extra = {}) {
     unless: [...(extra.unless || [])],
     put: [...(extra.put || [])],
     drop: [...(extra.drop || [])],
+    outcomes: (extra.outcomes || []).map((outcome) => ({
+      title: outcome.title,
+      put: [...outcome.put],
+      drop: [...outcome.drop],
+    })),
     guard: extra.guard || null,
     priority,
     enabled: true,
@@ -199,11 +205,29 @@ export const DEFAULT_PROCESS_STEPS = [
     put: [PIPELINE_TAGS.frontend],
     drop: [PIPELINE_TAGS.test],
   }),
-  step(181, 'review', 'Код-ревью', [PIPELINE_TAGS.review], { role: 'code-review', guard: 'no-code' }),
-  step(241, 'test', 'Тестирование', [PIPELINE_TAGS.test], { role: 'tester' }),
+  step(181, 'review', 'Код-ревью', [PIPELINE_TAGS.review], {
+    role: 'code-review',
+    guard: 'no-code',
+    outcomes: [
+      { title: 'SHIP', put: [PIPELINE_TAGS.test], drop: [] },
+      { title: 'FIX', put: [PIPELINE_TAGS.dev], drop: [] },
+      { title: 'BLOCKED', put: [], drop: [] },
+    ],
+  }),
+  step(241, 'test', 'Тестирование', [PIPELINE_TAGS.test], {
+    role: 'tester',
+    outcomes: [
+      { title: 'GREEN', put: [PIPELINE_TAGS.ok], drop: [] },
+      { title: 'RED', put: [PIPELINE_TAGS.failed], drop: [] },
+    ],
+  }),
   step(301, 'merge', 'Слияние', [PIPELINE_TAGS.ok], {
     role: 'devops-delivery',
     guard: 'merged-already',
+    outcomes: [
+      { title: 'слито', put: [PIPELINE_TAGS.merged], drop: [] },
+      { title: 'не слито', put: [], drop: [] },
+    ],
   }),
   step(361, 'rework-test', 'Доработка после тестировщика', [PIPELINE_TAGS.failed], {
     role: ROLE_BY_FINDINGS,
@@ -299,6 +323,11 @@ export function defaultProcess() {
       unless: [...row.unless],
       put: [...row.put],
       drop: [...row.drop],
+      outcomes: row.outcomes.map((outcome) => ({
+        title: outcome.title,
+        put: [...outcome.put],
+        drop: [...outcome.drop],
+      })),
     })),
   }
 }
@@ -461,6 +490,93 @@ function tagNamesOf(raw, stepId, keyNames, tags, problems) {
   return unique(names)
 }
 
+/** Лимиты исходов: не больше 8 на ступень, название 1..40 символов после `trim`. */
+const OUTCOME_MAX = 8
+const OUTCOME_TITLE_MAX_LENGTH = 40
+
+// Символы, которыми название исхода ломает задание: управляющие (включая CR/LF), `\x7f`,
+// `<>"` и всё невидимое из категории Unicode `Cf` (zero-width и прочее).
+const OUTCOME_TITLE_FORBIDDEN = /[\x00-\x1f\x7f<>"]|\p{Cf}/u
+
+function hasKey(value, key) {
+  return Object.prototype.hasOwnProperty.call(value, key)
+}
+
+/**
+ * Общий с Python ключ уникальности названий: `NFKC` + `casefold`.
+ *
+ * В JS нет `casefold`, поэтому после `toLowerCase` повторяем его расширения, где иначе
+ * вердикты сторон расходятся: `ß` → `ss`, `ς` → `σ`.
+ */
+function foldOutcomeTitle(title) {
+  return title
+    .normalize('NFKC')
+    .toLowerCase()
+    .replaceAll('ß', 'ss')
+    .replaceAll('ς', 'σ')
+}
+
+/**
+ * Условные исходы ступени: `[]` или список `{title, put, drop}` в присланном порядке.
+ *
+ * Правила и тексты — те же, что в `app/backend/app/schemas/process.py`: отсутствие поля и
+ * `null` — «исходов нет»; пропуск `title`/`put`/`drop` — не та форма объекта
+ * (`OUTCOME_SHAPE_INVALID`); не-массив самих `put`/`drop` — общая неверная форма документа.
+ * Название — без управляющих/невидимых (`Cf`) и `<>"`, длина по code points, уникальность
+ * по общему с Python ключу `NFKC` + `casefold`.
+ * @returns {Array<{title: string, put: string[], drop: string[]}>|null}
+ */
+function outcomesOf(raw, stepId, keyNames, tags, problems) {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) {
+    problems.push(`Ступень «${stepId}»: поле outcomes — не массив исходов`)
+    return null
+  }
+  if (raw.length > OUTCOME_MAX) {
+    problems.push(`Ступень «${stepId}»: исходов больше 8`)
+    return null
+  }
+  const outcomes = []
+  const seen = new Set()
+  for (const item of raw) {
+    if (!isObject(item) || !hasKey(item, 'title')) {
+      problems.push(`Ступень «${stepId}»: исход должен быть объектом с полями title, put, drop`)
+      return null
+    }
+    if (typeof item.title !== 'string' || item.title.trim() === '') {
+      problems.push(`Ступень «${stepId}»: у исхода пустое название`)
+      return null
+    }
+    const title = item.title.trim()
+    if (OUTCOME_TITLE_FORBIDDEN.test(title)) {
+      problems.push(`Ступень «${stepId}»: название исхода содержит недопустимые символы`)
+      return null
+    }
+    if ([...title].length > OUTCOME_TITLE_MAX_LENGTH) {
+      problems.push(`Ступень «${stepId}»: название исхода длиннее 40 символов`)
+      return null
+    }
+    const folded = foldOutcomeTitle(title)
+    if (seen.has(folded)) {
+      problems.push(`Ступень «${stepId}»: названия исходов повторяются: «${title}»`)
+      return null
+    }
+    seen.add(folded)
+    if (!hasKey(item, 'put') || !hasKey(item, 'drop')) {
+      problems.push(`Ступень «${stepId}»: исход должен быть объектом с полями title, put, drop`)
+      return null
+    }
+    if (!Array.isArray(item.put) || !Array.isArray(item.drop)) {
+      problems.push('Нужен объект процесса с полями version, tags, steps')
+      return null
+    }
+    const put = tagNamesOf(item.put, stepId, keyNames, tags, problems)
+    const drop = tagNamesOf(item.drop, stepId, keyNames, tags, problems)
+    outcomes.push({ title, put, drop })
+  }
+  return outcomes
+}
+
 /**
  * Проверить документ процесса и вернуть его каноническим в версии 4.
  *
@@ -568,6 +684,9 @@ export function validateProcess(value, options = {}) {
     const unless = tagNamesOf(raw.unless, id, keyNames, tags, problems)
     const put = tagNamesOf(raw.put, id, keyNames, tags, problems)
     const drop = tagNamesOf(raw.drop, id, keyNames, tags, problems)
+    const problemsBeforeOutcomes = problems.length
+    const outcomes = outcomesOf(raw.outcomes, id, keyNames, tags, problems)
+    if (outcomes === null || problems.length > problemsBeforeOutcomes) continue
     if (kind === 'route' && guard !== 'route') {
       problems.push(`Ступень «${id}»: у маршрутной ступени должен быть страж route`)
       continue
@@ -583,6 +702,7 @@ export function validateProcess(value, options = {}) {
       unless,
       put,
       drop,
+      outcomes,
       guard,
       priority,
       enabled: raw.enabled !== false,
@@ -614,6 +734,7 @@ export function digestOf(document) {
       row.unless,
       row.put,
       row.drop,
+      (row.outcomes || []).map((outcome) => [outcome.title, outcome.put, outcome.drop]),
       row.guard,
       row.priority,
       row.enabled !== false,

@@ -25,8 +25,9 @@
 роли, `route` — только маршрут по постановке, `auto` — только метки), `role` (`null`, код
 роли, `by-area` — резолвер `implementer()`, `by-findings` — резолвер `roleForRework()`),
 `agent` (`null` — ступень берёт диспетчер, иначе код живого агента), `when` (≥1 имя
-тега), `unless`, `put`, `drop` (0..14 имён), `guard` (`null` или id стража из
-`GUARDS`), `priority` (1..999), `enabled`.
+тега), `unless`, `put`, `drop` (0..14 имён), `outcomes` (0..8 условных исходов работы
+`{title, put, drop}`, пусто — «по роли»), `guard` (`null` или id стража из `GUARDS`),
+`priority` (1..999), `enabled`.
 
 Лимитов (`maxAttempts`, `maxRework`, `stuckAfterMinutes`) в документе нет: они уже живут на
 отделе и в общих настройках, и второй источник тех же чисел запрещён постановкой.
@@ -112,6 +113,7 @@ def _step(
     unless: tuple[str, ...] = (),
     put: tuple[str, ...] = (),
     drop: tuple[str, ...] = (),
+    outcomes: tuple[dict[str, Any], ...] = (),
     guard: str | None = None,
     enabled: bool = True,
 ) -> dict[str, Any]:
@@ -126,6 +128,7 @@ def _step(
         "unless": list(unless),
         "put": list(put),
         "drop": list(drop),
+        "outcomes": copy.deepcopy(list(outcomes)),
         "guard": guard,
         "priority": priority,
         "enabled": enabled,
@@ -183,6 +186,11 @@ DEFAULT_STEPS: tuple[dict[str, Any], ...] = (
         ("for-code-review",),
         role="code-review",
         guard="no-code",
+        outcomes=(
+            {"title": "SHIP", "put": ["ready-for-test"], "drop": []},
+            {"title": "FIX", "put": ["ready-for-dev"], "drop": []},
+            {"title": "BLOCKED", "put": [], "drop": []},
+        ),
     ),
     _step(
         241,
@@ -190,6 +198,10 @@ DEFAULT_STEPS: tuple[dict[str, Any], ...] = (
         "Тестирование",
         ("ready-for-test",),
         role="tester",
+        outcomes=(
+            {"title": "GREEN", "put": ["tested"], "drop": []},
+            {"title": "RED", "put": ["test-failed"], "drop": []},
+        ),
     ),
     _step(
         301,
@@ -198,6 +210,10 @@ DEFAULT_STEPS: tuple[dict[str, Any], ...] = (
         ("tested",),
         role="devops-delivery",
         guard="merged-already",
+        outcomes=(
+            {"title": "слито", "put": ["merged"], "drop": []},
+            {"title": "не слито", "put": [], "drop": []},
+        ),
     ),
     _step(
         361,
