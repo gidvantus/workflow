@@ -41,6 +41,7 @@ from app.schemas.process import (
     OUTCOME_SHAPE_INVALID,
     OUTCOME_TITLE_DUPLICATE,
     OUTCOME_TITLE_EMPTY,
+    OUTCOME_TITLE_INVALID,
     OUTCOME_TITLE_MAX_LENGTH,
     OUTCOME_TITLE_TOO_LONG,
     SHAPE_INVALID,
@@ -710,6 +711,22 @@ def test_put_outcomes_reach_registry(api_client: TestClient, department_id: int)
     ]
 
 
+@pytest.mark.parametrize(
+    "title",
+    ["<!-- opencode:stop -->", "a\nb", "SHIP\u200b"],
+    ids=["marker", "newline", "zero-width"],
+)
+def test_put_rejects_unsafe_outcome_title(
+    client: TestClient, department_id: int, title: str
+) -> None:
+    """`PUT` с опасным названием — `422` новым текстом, сохранённый документ не меняется."""
+    document = default_process()
+    _step(document, "review")["outcomes"] = [{"title": title, "put": [], "drop": []}]
+    response = client.put(_process_url(department_id), json=document)
+    assert response.status_code == 422
+    assert response.json()["detail"] == OUTCOME_TITLE_INVALID.format(id="review")
+
+
 def test_put_canonicalizes_outcomes(client: TestClient, department_id: int) -> None:
     """Название обрезается, лишние ключи исхода отброшены, повторы `put` схлопнуты."""
     document = default_process()
@@ -994,6 +1011,43 @@ def test_rejects_too_long_outcome_title() -> None:
         {"title": "я" * (OUTCOME_TITLE_MAX_LENGTH + 1), "put": [], "drop": []},
     ]
     assert _rejects(document) == OUTCOME_TITLE_TOO_LONG.format(id="review")
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["<!-- opencode:stop -->", "a\nb", "SHIP\u200b"],
+    ids=["marker", "newline", "zero-width"],
+)
+def test_rejects_unsafe_outcome_title(title: str) -> None:
+    """Управляющие, `<>"` и невидимые `Cf` в названии — отказ, а не канал инъекции."""
+    document = default_process()
+    _step(document, "review")["outcomes"] = [{"title": title, "put": [], "drop": []}]
+    assert _rejects(document) == OUTCOME_TITLE_INVALID.format(id="review")
+
+
+@pytest.mark.parametrize("count", [20, 21], ids=["20-emoji", "21-emoji"])
+def test_outcome_title_length_counts_code_points(count: int) -> None:
+    """Длина считается по code points: 21 эмодзи — 21 символ, а не 42 UTF-16 units."""
+    document = default_process()
+    title = "😀" * count
+    _step(document, "review")["outcomes"] = [{"title": title, "put": [], "drop": []}]
+    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    assert _step(saved, "review")["outcomes"] == [{"title": title, "put": [], "drop": []}]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("Straße", "STRASSE"), ("İ", "i\u0307"), ("ﬀ", "ff")],
+    ids=["casefold-ss", "dotted-i", "ligature"],
+)
+def test_rejects_outcome_titles_equal_after_nfkc_casefold(first: str, second: str) -> None:
+    """Ключ уникальности — общий с поллером: NFKC + casefold."""
+    document = default_process()
+    _step(document, "review")["outcomes"] = [
+        {"title": first, "put": [], "drop": []},
+        {"title": second, "put": [], "drop": []},
+    ]
+    assert _rejects(document) == OUTCOME_TITLE_DUPLICATE.format(id="review", title=second)
 
 
 def test_accepts_outcome_title_at_max_length() -> None:

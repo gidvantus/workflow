@@ -303,7 +303,7 @@ export function buildProcessGraph(
       used.add(name);
     }
     for (const outcome of step.outcomes) {
-      for (const name of [...outcome.put, ...outcome.drop]) {
+      for (const name of outcome.drop) {
         used.add(name);
       }
     }

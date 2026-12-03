@@ -744,6 +744,24 @@ check(
   outcomeProblems([{ title: 'я'.repeat(41), put: [], drop: [] }]),
   ['Ступень «review»: название исхода длиннее 40 символов'],
 )
+for (const [label, title] of [
+  ['маркер', '<!-- opencode:stop -->'],
+  ['перевод строки', 'a\nb'],
+  ['zero-width', 'SH\u200bIP'],
+]) {
+  check(
+    `отказ: опасное название исхода (${label})`,
+    outcomeProblems([{ title, put: [], drop: [] }]),
+    ['Ступень «review»: название исхода содержит недопустимые символы'],
+  )
+}
+for (const count of [20, 21]) {
+  const emojiDocument = proc.defaultProcess()
+  emojiDocument.steps.find((row) => row.id === 'review').outcomes = [
+    { title: '😀'.repeat(count), put: [], drop: [] },
+  ]
+  check(`название из ${count} эмодзи принято`, proc.validateProcess(emojiDocument).problems, [])
+}
 check(
   'отказ: повтор названий без учёта регистра',
   outcomeProblems([
@@ -819,9 +837,11 @@ const pythonOptions = {
   encoding: 'utf8',
   env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
 }
-let pythonDefaults = spawnSync('python', pythonArgs, pythonOptions)
+let pythonBin = 'python'
+let pythonDefaults = spawnSync(pythonBin, pythonArgs, pythonOptions)
 if (pythonDefaults.error && pythonDefaults.error.code === 'ENOENT') {
-  pythonDefaults = spawnSync('py', pythonArgs, pythonOptions)
+  pythonBin = 'py'
+  pythonDefaults = spawnSync(pythonBin, pythonArgs, pythonOptions)
 }
 check('Python-копия умолчаний читается', pythonDefaults.status, 0)
 function sortedDeep(value) {
@@ -840,6 +860,55 @@ check(
   sortedDeep(proc.defaultProcess()),
   sortedDeep(pythonDefaults.status === 0 ? JSON.parse(pythonDefaults.stdout) : null),
 )
+
+console.log('\n=== паритет валидации названий исхода с Python ===')
+// Общие с backend-тестом фикстуры и ожидания. Backend проверяет те же случаи в
+// `test_outcome_title_length_counts_code_points` и
+// `test_rejects_outcome_titles_equal_after_nfkc_casefold`; расхождение любой стороны
+// с этим ожиданием роняет её собственный тест.
+const PARITY = [
+  { name: '21 эмодзи', titles: ['😀'.repeat(21)], expected: 'ok' },
+  { name: '20 эмодзи', titles: ['😀'.repeat(20)], expected: 'ok' },
+  { name: 'Straße/STRASSE', titles: ['Straße', 'STRASSE'], expected: 'duplicate' },
+  { name: 'İ/i + точка', titles: ['İ', 'i\u0307'], expected: 'duplicate' },
+  { name: 'zero-width', titles: ['SH\u200bIP'], expected: 'invalid' },
+  { name: 'лигатура ﬀ/ff', titles: ['ﬀ', 'ff'], expected: 'duplicate' },
+]
+function outcomeDocument(titles) {
+  return {
+    version: 4,
+    tags: ['ready-for-dev'],
+    steps: [
+      {
+        id: 's',
+        title: 'Ступень',
+        kind: 'session',
+        role: null,
+        agent: null,
+        when: ['ready-for-dev'],
+        unless: [],
+        put: [],
+        drop: [],
+        outcomes: titles.map((title) => ({ title, put: [], drop: [] })),
+        guard: null,
+        priority: 1,
+        enabled: true,
+      },
+    ],
+  }
+}
+PARITY.forEach((fixture) => {
+  const problems = proc.validateProcess(outcomeDocument(fixture.titles)).problems
+  const verdict =
+    problems.length === 0
+      ? 'ok'
+      : problems[0].includes('недопустимые символы')
+        ? 'invalid'
+        : problems[0].includes('повторяются')
+          ? 'duplicate'
+          : 'other:' + problems[0]
+  check(`паритет названий: ${fixture.name}`, verdict, fixture.expected)
+})
 
 console.log(failures === 0 ? '\nВСЕ ПРОВЕРКИ ПРОШЛИ' : '\nПРОВАЛО: ' + failures)
 process.exit(failures === 0 ? 0 : 1)

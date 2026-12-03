@@ -45,6 +45,7 @@ GitHub, ступень хранит имена напрямую. `tags` — сп
 резолвера `by-area`/`by-findings`.
 """
 
+import unicodedata
 from collections.abc import Sequence
 from typing import Any
 
@@ -89,7 +90,13 @@ OUTCOME_SHAPE_INVALID = "Ступень «{id}»: исход должен быт
 OUTCOME_TITLE_EMPTY = "Ступень «{id}»: у исхода пустое название"
 OUTCOME_TITLE_TOO_LONG = "Ступень «{id}»: название исхода длиннее 40 символов"
 OUTCOME_TITLE_DUPLICATE = "Ступень «{id}»: названия исходов повторяются: «{title}»"
+OUTCOME_TITLE_INVALID = "Ступень «{id}»: название исхода содержит недопустимые символы"
 OUTCOME_LIMIT = "Ступень «{id}»: исходов больше 8"
+
+# Запрет на символы, которыми название исхода могло бы сломать задание: управляющие
+# (включая CR/LF), `\x7f`, угловые скобки и кавычку (узоры вида `<!-- opencode:… -->`),
+# а также всё невидимое из категории Unicode `Cf` (zero-width и прочее).
+_TITLE_FORBIDDEN_CHARS = frozenset('<>"')
 
 # Страж маршрутной ступени: ступень вида `route` без него ничего не делает, и принять такой
 # документ значило бы молча потерять входную ступень конвейера.
@@ -193,14 +200,27 @@ def _tag_list(step_id: str, value: Any, tags: Sequence[str]) -> list[str]:
     return names
 
 
+def _title_has_forbidden_chars(title: str) -> bool:
+    """В названии нет символов, которые ломают задание или невидны глазу."""
+    for char in title:
+        if char in _TITLE_FORBIDDEN_CHARS:
+            return True
+        if ord(char) < 0x20 or ord(char) == 0x7F:
+            return True
+        if unicodedata.category(char) == "Cf":
+            return True
+    return False
+
+
 def _outcomes(step_id: str, value: Any, tags: Sequence[str]) -> list[dict[str, Any]]:
     """Условные исходы ступени: `[]` или список `{title, put, drop}` в присланном порядке.
 
     Отсутствие поля и `null` — «условных исходов нет». У исхода оба ключа `put` и `drop`
     обязательны и оба обязаны быть массивами: пропуск ключа — не та форма объекта, что в
     контракте (`OUTCOME_SHAPE_INVALID`); `null` или строка вместо списка — неверная форма
-    документа (`SHAPE_INVALID`). Название непустое после `trim`, не длиннее
-    `OUTCOME_TITLE_MAX_LENGTH`, уникально в ступени без учёта регистра. `put` и `drop` — те
+    документа (`SHAPE_INVALID`). Название непустое после `trim`, без управляющих и
+    невидимых символов, без `<>"`, не длиннее `OUTCOME_TITLE_MAX_LENGTH`, уникально в
+    ступени без учёта регистра (`NFKC` + `casefold`). `put` и `drop` — те
     же имена тегов, что у ступени: 0..14, без повторов. Исходов не больше `OUTCOME_MAX`.
     Пустые `put` и `drop` одновременно допустимы — это «ничего не менять».
     """
@@ -221,9 +241,13 @@ def _outcomes(step_id: str, value: Any, tags: Sequence[str]) -> list[dict[str, A
         if not isinstance(raw_title, str) or not raw_title.strip():
             raise _reject(OUTCOME_TITLE_EMPTY.format(id=step_id))
         title = raw_title.strip()
+        if _title_has_forbidden_chars(title):
+            raise _reject(OUTCOME_TITLE_INVALID.format(id=step_id))
         if len(title) > OUTCOME_TITLE_MAX_LENGTH:
             raise _reject(OUTCOME_TITLE_TOO_LONG.format(id=step_id))
-        folded = title.casefold()
+        # Общий с поллером ключ уникальности: NFKC + casefold. NFKC сводит лигатуры и
+        # совместимые формы, casefold — регистр и расширения вроде `ß` → `ss`.
+        folded = unicodedata.normalize("NFKC", title).casefold()
         if folded in seen_titles:
             raise _reject(OUTCOME_TITLE_DUPLICATE.format(id=step_id, title=title))
         seen_titles.add(folded)

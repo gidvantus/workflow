@@ -7,8 +7,9 @@
 //
 // Документ процесса: `{version, tags, steps}`. Тег — **имя метки на GitHub** (`tags` —
 // массив строк, справочник проекта). Ступень: `{id, title, kind, role, agent, when,
-// unless, put, drop, guard, priority, enabled}`, где `when`/`unless`/`put`/`drop` —
-// массивы имён из `tags`. Агент ступени — `step.agent` (`null` — её берёт диспетчер).
+// unless, put, drop, outcomes, guard, priority, enabled}`, где `when`/`unless`/`put`/`drop` —
+// массивы имён из `tags`, а `outcomes` — условные исходы `{title, put, drop}`. Агент
+// ступени — `step.agent` (`null` — её берёт диспетчер).
 //
 // Версия 4 убрала ключи, подписи и карту «ключ → имя». Диспетчер обязан читать и версии
 // 3, 2, 1: v3 (`tags: [{key, name, title}]`, ступени на ключах) и v2 (то же плюс агент на
@@ -493,8 +494,26 @@ function tagNamesOf(raw, stepId, keyNames, tags, problems) {
 const OUTCOME_MAX = 8
 const OUTCOME_TITLE_MAX_LENGTH = 40
 
+// Символы, которыми название исхода ломает задание: управляющие (включая CR/LF), `\x7f`,
+// `<>"` и всё невидимое из категории Unicode `Cf` (zero-width и прочее).
+const OUTCOME_TITLE_FORBIDDEN = /[\x00-\x1f\x7f<>"]|\p{Cf}/u
+
 function hasKey(value, key) {
   return Object.prototype.hasOwnProperty.call(value, key)
+}
+
+/**
+ * Общий с Python ключ уникальности названий: `NFKC` + `casefold`.
+ *
+ * В JS нет `casefold`, поэтому после `toLowerCase` повторяем его расширения, где иначе
+ * вердикты сторон расходятся: `ß` → `ss`, `ς` → `σ`.
+ */
+function foldOutcomeTitle(title) {
+  return title
+    .normalize('NFKC')
+    .toLowerCase()
+    .replaceAll('ß', 'ss')
+    .replaceAll('ς', 'σ')
 }
 
 /**
@@ -503,6 +522,8 @@ function hasKey(value, key) {
  * Правила и тексты — те же, что в `app/backend/app/schemas/process.py`: отсутствие поля и
  * `null` — «исходов нет»; пропуск `title`/`put`/`drop` — не та форма объекта
  * (`OUTCOME_SHAPE_INVALID`); не-массив самих `put`/`drop` — общая неверная форма документа.
+ * Название — без управляющих/невидимых (`Cf`) и `<>"`, длина по code points, уникальность
+ * по общему с Python ключу `NFKC` + `casefold`.
  * @returns {Array<{title: string, put: string[], drop: string[]}>|null}
  */
 function outcomesOf(raw, stepId, keyNames, tags, problems) {
@@ -527,11 +548,15 @@ function outcomesOf(raw, stepId, keyNames, tags, problems) {
       return null
     }
     const title = item.title.trim()
-    if (title.length > OUTCOME_TITLE_MAX_LENGTH) {
+    if (OUTCOME_TITLE_FORBIDDEN.test(title)) {
+      problems.push(`Ступень «${stepId}»: название исхода содержит недопустимые символы`)
+      return null
+    }
+    if ([...title].length > OUTCOME_TITLE_MAX_LENGTH) {
       problems.push(`Ступень «${stepId}»: название исхода длиннее 40 символов`)
       return null
     }
-    const folded = title.toLowerCase()
+    const folded = foldOutcomeTitle(title)
     if (seen.has(folded)) {
       problems.push(`Ступень «${stepId}»: названия исходов повторяются: «${title}»`)
       return null

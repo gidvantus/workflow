@@ -810,6 +810,20 @@ function quote(value) {
   return '"' + value + '"'
 }
 
+/**
+ * Название исхода, безопасное для задания: документы до фикса могли сохранить маркер
+ * `<!-- opencode:… -->`, перевод строки, управляющие символы или кавычку. Гасим всё это
+ * до `quote()`, чтобы агент не воспроизвёл в issue исполняемый маркер.
+ */
+function sanitizeOutcomeTitle(value) {
+  return String(value)
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!--|-->/g, '')
+    .replace(/opencode:/gi, 'opencode :')
+    .replace(/[\r\n\x00-\x1f\x7f]/g, ' ')
+    .replace(/"/g, '\\"')
+}
+
 /** Что сделать с метками по одному исходу: «добавить …», «снять …» или «ничего не менять». */
 function outcomeTransition(outcome, labels) {
   const names = (keys) => {
@@ -917,7 +931,7 @@ export function brief(project, dept, candidate, labels, type) {
   const outcomes = namedOutcomes(step)
   if (outcomes.length > 0) {
     lines.push('- Затем метки: убрать ' + quote(labels.progress) + '; исходы работы: '
-      + outcomes.map((outcome) => quote(outcome.title) + ' → ' + outcomeTransition(outcome, labels)).join('; ')
+      + outcomes.map((outcome) => quote(sanitizeOutcomeTitle(outcome.title)) + ' → ' + outcomeTransition(outcome, labels)).join('; ')
       + '. Исход выбирает агент по своему вердикту; назови исход в комментарии к issue.')
   } else {
     lines.push('- Затем метки: убрать ' + quote(labels.progress) + ', добавить ' + quote(labels.review) + ' (остальные сохранить).')
