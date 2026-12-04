@@ -213,19 +213,34 @@ function JournalRow({
       ? []
       : [entry.agent];
   const sourceAgent = entry.agent_code === undefined ? undefined : agentsByCode.get(entry.agent_code);
-  const firstCode = agentCodes[0];
-  const stripeAgent = firstCode === undefined ? sourceAgent : agentsByCode.get(firstCode);
+  const rowAgentCodes = [
+    ...new Set([
+      ...agentCodes,
+      ...(entry.agent_code === undefined ? [] : [entry.agent_code]),
+    ]),
+  ];
   const period =
     entry.started_at !== undefined && entry.ended_at !== undefined
       ? formatClockRange(entry.started_at, entry.ended_at)
       : null;
   return (
     <li
-      className={`journal-row${
-        stripeAgent === undefined ? '' : ` agent-color--${stripeAgent.color}`
-      }`}
+      className="journal-row"
       data-testid="expense-item"
+      data-agent-codes={rowAgentCodes.join(',')}
     >
+      {rowAgentCodes.length > 0 && (
+        <span className="journal-row__stripes" aria-hidden="true">
+          {rowAgentCodes.map((code) => (
+            <span
+              key={code}
+              className={`journal-row__stripe agent-color--${
+                agentsByCode.get(code)?.color ?? 'slate'
+              }`}
+            />
+          ))}
+        </span>
+      )}
       <div className="journal-row__when">
         <p className="journal-row__date" data-testid="expense-item-date">
           {spentOn}
@@ -333,7 +348,11 @@ type SessionRowProps = {
 function SessionRow({ session, agentsByCode }: SessionRowProps): JSX.Element {
   const agent = session.agent === null ? undefined : agentsByCode.get(session.agent);
   return (
-    <li className="expense-session" data-testid="expense-session">
+    <li
+      className={`expense-session${agent === undefined ? '' : ` agent-color--${agent.color}`}`}
+      data-testid="expense-session"
+      data-agent-color={agent?.color}
+    >
       <p className="expense-session__role" data-testid="expense-session-role">
         <span>{session.role}</span>
         {session.agent !== null && (
