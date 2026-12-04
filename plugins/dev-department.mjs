@@ -4532,6 +4532,9 @@ export default {
         startedAt: options.startedAt,
         endedAt: options.endedAt,
         reason: options.reason,
+        // Смену закрывает и ведёт диспетчер dsh: его код уходит в каждую сессию,
+        // чтобы журнал расхода окрасил строку цветом этого агента.
+        agent: DISPATCHER_AGENT_CODE,
         cards,
       })
       state.usageSync.at = new Date().toISOString()

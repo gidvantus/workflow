@@ -53,6 +53,10 @@ class ProjectExpense(Base):
     # Код агента, записавшего расход автоматикой (#111): снимок слага, без внешнего ключа.
     # `NULL` — ручная запись; живость кода не проверяется, название подставит справочник.
     agent_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    # Исполнитель ручной записи, выбранный человеком. `NULL` — не указан: старые строки
+    # и записи без выбора остаются нейтральными. Код строкой, а не внешним ключом:
+    # мягко удалённый агент исчезает из справочника, но подпись прошлой записи остаётся.
+    agent: Mapped[str | None] = mapped_column(String(50), nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

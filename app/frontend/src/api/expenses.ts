@@ -50,6 +50,10 @@ export type JournalEntry = {
   tokens: JournalTokens;
   /** Снимок суммы на момент записи — строка ровно с шестью знаками. */
   amount: string;
+  /** Исполнитель ручной записи; `undefined` — не указан или старая запись. */
+  agent?: string;
+  /** Агенты сессий смены без повторов; `undefined` — harness их не прислал. */
+  agents?: string[];
   /** Интервал смены; у ручной записи этих полей нет. */
   started_at?: string;
   ended_at?: string;
@@ -68,6 +72,8 @@ export type JournalEntry = {
 export type ExpenseInput = {
   spent_on: string;
   tokens: JournalTokens;
+  /** Код агента, внёсшего запись; `null`/пропуск — строка остаётся нейтральной. */
+  agent?: string | null;
 };
 
 /**
@@ -143,6 +149,18 @@ function readEntry(payload: unknown): JournalEntry | null {
     return null;
   }
   const entry: JournalEntry = { kind, id, spent_on, tokens, amount };
+  if (typeof payload.agent === 'string') {
+    entry.agent = payload.agent;
+  }
+  if (Array.isArray(payload.agents)) {
+    const agents = payload.agents.filter((value): value is string => typeof value === 'string');
+    if (agents.length !== payload.agents.length) {
+      return null;
+    }
+    if (agents.length > 0) {
+      entry.agents = agents;
+    }
+  }
   if (typeof payload.agent_code === 'string' && payload.agent_code !== '') {
     entry.agent_code = payload.agent_code;
   }

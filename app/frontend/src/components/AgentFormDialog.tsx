@@ -14,11 +14,15 @@
 import { useId, useState, type FormEvent } from 'react';
 
 import {
+  AGENT_COLORS,
+  AGENT_COLOR_TITLES,
+  DEFAULT_AGENT_COLOR,
   RUNTIME_OPTIONS,
   RUNTIME_TITLES,
   createAgent,
   updateAgent,
   type Agent,
+  type AgentColor,
   type AgentRuntime,
 } from '../api/agents';
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
@@ -64,11 +68,13 @@ export default function AgentFormDialog({
 }: AgentFormDialogProps): JSX.Element {
   const formId = useId();
   const runtimeLabelId = useId();
+  const colorLabelId = useId();
   const editing = mode === 'edit' && agent !== undefined;
   const [code, setCode] = useState(agent?.code ?? '');
   const [title, setTitle] = useState(agent?.title ?? '');
   const [runtime, setRuntime] = useState<AgentRuntime>(agent?.runtime ?? 'http');
   const [enabled, setEnabled] = useState(agent?.enabled ?? true);
+  const [color, setColor] = useState<AgentColor>(agent?.color ?? DEFAULT_AGENT_COLOR);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
@@ -84,8 +90,8 @@ export default function AgentFormDialog({
     try {
       const saved =
         editing && agent !== undefined
-          ? await updateAgent(agent.id, { title, runtime, enabled })
-          : await createAgent({ code, title, runtime, enabled });
+          ? await updateAgent(agent.id, { title, runtime, enabled, color })
+          : await createAgent({ code, title, runtime, enabled, color });
       onSaved(saved);
     } catch (error) {
       setErrorText(error instanceof ApiError ? error.message : UNREACHABLE_TEXT);
@@ -208,6 +214,42 @@ export default function AgentFormDialog({
             </span>
           </span>
         </label>
+
+        <div className="field">
+          <span className="field__label" id={colorLabelId}>
+            Цвет
+          </span>
+          <div
+            className="agent-colors"
+            role="radiogroup"
+            aria-labelledby={colorLabelId}
+            data-testid="agent-form-color"
+          >
+            {AGENT_COLORS.map((option) => (
+              <label
+                key={option}
+                className={`agent-color-option agent-color--${option}${
+                  option === color ? ' agent-color-option--selected' : ''
+                }`}
+                title={AGENT_COLOR_TITLES[option]}
+              >
+                <input
+                  type="radio"
+                  name={`${formId}-color`}
+                  value={option}
+                  checked={option === color}
+                  aria-label={AGENT_COLOR_TITLES[option]}
+                  data-testid={`agent-form-color-${option}`}
+                  onChange={() => setColor(option)}
+                />
+                <span className="agent-color-option__swatch" aria-hidden="true" />
+              </label>
+            ))}
+          </div>
+          <span className="field__hint">
+            Цвет виден в справочнике, на ступенях процесса и в строках журнала расходов.
+          </span>
+        </div>
       </form>
 
       {errorText !== null && (

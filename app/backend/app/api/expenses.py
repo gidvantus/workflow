@@ -46,6 +46,7 @@ from app.api.usage import (
     rates_snapshot,
 )
 from app.db import get_db
+from app.models.agent import Agent
 from app.models.expense import ProjectExpense
 from app.models.project import Project
 from app.models.usage_session import UsageSession
@@ -105,6 +106,7 @@ NO_TOKENS = "Укажите хотя бы одно количество токе
 NO_PRICES = "Цены проекта не заполнены"
 ROW_NOT_FOUND = "Запись не найдена"
 COST_OVERFLOW = "Сумма строки слишком велика для журнала — проверьте цены проекта"
+AGENT_NOT_FOUND = "Агент не найден"
 
 
 def _reject(detail: str) -> HTTPException:
@@ -219,6 +221,28 @@ def validate_token_counts(tokens: JournalTokensInput | None) -> dict[str, int]:
     }
 
 
+def _agent_code(db: Session, raw: object) -> str | None:
+    """Код живого агента из справочника или `None`, если исполнитель не указан.
+
+    Значение приходит свободным типом (схема записи не навязывает `str`): не строка,
+    пустая строка и незнакомый код — один отказ контракта «Агент не найден». Мягко
+    удалённый агент для новой записи тоже не существует: выбирать его на экране нельзя.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise _reject(AGENT_NOT_FOUND)
+    code = raw.strip()
+    if not code:
+        return None
+    found = db.scalars(
+        select(Agent.code).where(Agent.code == code, Agent.deleted_at.is_(None))
+    ).first()
+    if found is None:
+        raise _reject(AGENT_NOT_FOUND)
+    return code
+
+
 def _prices_are_empty(project: Project) -> bool:
     """Все четыре цены нулевые: писать расход не по чему — это отказ, а не нулевая запись."""
     return all(
@@ -308,8 +332,15 @@ def _manual_entry(expense: ProjectExpense) -> JournalEntry:
             expense.tokens_cache_write,
         ),
         amount=expense.amount,
+        agent=expense.agent,
         agent_code=expense.agent_code,
     )
+
+
+def _shift_agents(shift: UsageShift) -> list[str] | None:
+    """Коды агентов сессий смены без повторов; `None` — harness их не прислал."""
+    codes = sorted({session.agent for session in shift.sessions if session.agent})
+    return codes or None
 
 
 def _shift_entry(shift: UsageShift) -> JournalEntry:
@@ -326,6 +357,7 @@ def _shift_entry(shift: UsageShift) -> JournalEntry:
             shift.tokens_cache_write,
         ),
         amount=shift.cost_usd,
+        agents=_shift_agents(shift),
         started_at=_utc(shift.started_at),
         ended_at=ended_at,
         reason=shift.reason,
@@ -444,7 +476,9 @@ def create_expense(project_id: int, payload: ExpenseCreate, db: DbSession) -> Jo
     после того, как заполнил количества, а не вместо этой проверки.
 
     `agent_code` необязателен: пустое или отсутствующее значение — ручная запись (`NULL`),
-    непустое — слаг агента-автоматики, снимок без проверки живости (#111).
+    непустое — слаг агента-автоматики, снимок без проверки живости (#111). `agent` —
+    необязательный исполнитель ручной записи: код живого агента из справочника, иначе
+    отказ «Агент не найден».
     """
     project = _get_alive_project(db, project_id)
     spent_on = validate_spent_on(payload.spent_on)
@@ -454,11 +488,13 @@ def create_expense(project_id: int, payload: ExpenseCreate, db: DbSession) -> Jo
         raise _reject(NO_TOKENS)
     if _prices_are_empty(project):
         raise _reject(NO_PRICES)
+    agent = _agent_code(db, payload.agent)
 
     expense = ProjectExpense(
         project_id=project.id,
         spent_on=spent_on,
         amount=amount_for(tokens, prices_of(project)),
+        agent=agent,
         agent_code=agent_code,
         **tokens,
     )

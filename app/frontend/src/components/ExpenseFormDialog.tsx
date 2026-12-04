@@ -20,8 +20,10 @@
 
 import { useId, useState, type FormEvent } from 'react';
 
+import type { Agent } from '../api/agents';
 import { createExpense, type JournalTokens } from '../api/expenses';
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
+import AgentBadge from './AgentBadge';
 import Dialog from './Dialog';
 
 /** Четыре количества токенов: порядок как в ответе API и в строке цен. */
@@ -103,6 +105,8 @@ function invalidCounts(text: string, counts: Counts): Set<CountKey> {
 type ExpenseFormDialogProps = {
   /** Проект, в журнал которого пишется запись: путь ручки вложен в него. */
   projectId: number;
+  /** Живые агенты справочника: из них выбирается исполнитель записи. */
+  agents: Agent[];
   onClose: () => void;
   /** Успешное сохранение: окно закрывается, журнал и итог перечитываются с сервера. */
   onSaved: () => void;
@@ -110,18 +114,21 @@ type ExpenseFormDialogProps = {
 
 export default function ExpenseFormDialog({
   projectId,
+  agents,
   onClose,
   onSaved,
 }: ExpenseFormDialogProps): JSX.Element {
   const formId = useId();
   const [spentOn, setSpentOn] = useState(today());
   const [counts, setCounts] = useState<Counts>(EMPTY_COUNTS);
+  const [agent, setAgent] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const invalid = errorText === null ? new Set<CountKey>() : invalidCounts(errorText, counts);
   const dateInvalid = errorText !== null && errorText.toLowerCase().includes('дата');
   const pricesMissing = errorText !== null && errorText.includes(NO_PRICES_TEXT);
+  const selectedAgent = agent === '' ? undefined : agents.find((item) => item.code === agent);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -137,7 +144,7 @@ export default function ExpenseFormDialog({
         cacheRead: countValue(counts.tokens_cache_read),
         cacheWrite: countValue(counts.tokens_cache_write),
       };
-      await createExpense(projectId, { spent_on: spentOn, tokens });
+      await createExpense(projectId, { spent_on: spentOn, tokens, agent: agent || null });
       onSaved();
     } catch (error) {
       setErrorText(error instanceof ApiError ? error.message : UNREACHABLE_TEXT);
@@ -194,6 +201,37 @@ export default function ExpenseFormDialog({
             onChange={(event) => setSpentOn(event.target.value)}
             data-testid="expense-form-date"
           />
+        </div>
+
+        <div className="field">
+          <label className="field__label" htmlFor={`${formId}-agent`}>
+            Агент
+          </label>
+          <select
+            className="field__select"
+            id={`${formId}-agent`}
+            value={agent}
+            data-testid="expense-form-agent"
+            onChange={(event) => setAgent(event.target.value)}
+          >
+            <option value="">— не указан —</option>
+            {agents.map((item) => (
+              <option key={item.code} value={item.code}>
+                {item.title} ({item.code}){item.enabled ? '' : ' — выключен'}
+              </option>
+            ))}
+          </select>
+          <span className="field__hint">
+            Чья это работа: агент красит свою строку в журнале и в отчёте по сменам.
+          </span>
+          {selectedAgent !== undefined && (
+            <AgentBadge
+              code={selectedAgent.code}
+              title={selectedAgent.title}
+              color={selectedAgent.color}
+              testId="expense-form-agent-badge"
+            />
+          )}
         </div>
 
         <fieldset className="dialog__group">

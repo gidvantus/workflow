@@ -49,6 +49,8 @@ export type UsageShift = {
 /** Сессия роли внутри смены: тикет (может быть пустым), ходы, токены и цена. */
 export type UsageSession = {
   role: string;
+  /** Код агента, вёдшего сессию; `null` — harness его не прислал. */
+  agent: string | null;
   session: string;
   /** Источник запуска сессии; `null` — не указан. */
   source: string | null;
@@ -153,6 +155,7 @@ function readSession(payload: unknown): UsageSession | null {
   }
   const { role, session, turns } = payload;
   const source = readNullableText(payload.source);
+  const agent = readNullableText(payload.agent);
   const issueTitle = readNullableText(payload.issue_title);
   const issueNumber = readIssueNumber(payload.issue_number);
   const tokens = readTokens(payload.tokens);
@@ -164,6 +167,7 @@ function readSession(payload: unknown): UsageSession | null {
     tokens === null ||
     !isMoney(cost) ||
     source === undefined ||
+    agent === undefined ||
     issueTitle === undefined ||
     issueNumber === undefined
   ) {
@@ -171,6 +175,7 @@ function readSession(payload: unknown): UsageSession | null {
   }
   return {
     role,
+    agent,
     session,
     source,
     issue_number: issueNumber,

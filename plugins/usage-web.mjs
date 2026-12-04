@@ -102,7 +102,10 @@ export function buildShiftReport(options) {
   const sessions = []
   for (const card of opts.cards || []) {
     for (const row of (card && card.sessions) || []) {
-      sessions.push({
+      const agent = typeof row.agent === 'string' && row.agent.trim() !== ''
+        ? row.agent.trim()
+        : (typeof opts.agent === 'string' && opts.agent.trim() !== '' ? opts.agent.trim() : null)
+      const session = {
         issue_number: Number.isInteger(card.issue) ? card.issue : null,
         issue_title: typeof card.title === 'string' && card.title !== '' ? card.title : null,
         role: row.role || 'роль',
@@ -115,7 +118,11 @@ export function buildShiftReport(options) {
           cacheRead: row.cacheRead || 0,
           cacheWrite: row.cacheWrite || 0,
         },
-      })
+      }
+      // Код агента отличает расход dsh от записи внешнего агента: сервер хранит код,
+      // название и цвет подставит веб по справочнику. Без кода сессия остаётся нейтральной.
+      if (agent !== null) session.agent = agent
+      sessions.push(session)
     }
   }
 

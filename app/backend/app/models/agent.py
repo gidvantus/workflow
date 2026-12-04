@@ -12,6 +12,10 @@
 
 `runtime` — среда исполнения агента (`dsh`, `opencode`, `http`). В этой задаче второй
 рантайм диспетчер не запускает: поле только называется и показывается на экране.
+`color` — ключ палитры интерфейса, а не произвольный `#rrggbb`: цвет выбирается из
+закрытого набора, чтобы подпись агента читалась на светлой теме и не превращалась в
+неразборчивое пятно. Ключ один и тот же в справочнике, на ступенях процесса и в строках
+журнала расходов.
 `last_state`/`last_issue`/`last_seen_at` — последний heartbeat; `NULL` в `last_state`
 значит «агент ещё не сообщал».
 """
@@ -26,6 +30,20 @@ from app.db import Base
 # Среды исполнения агента: `dsh` — сам диспетчер, `opencode` и `http` — гости.
 AGENT_RUNTIMES: tuple[str, ...] = ("dsh", "opencode", "http")
 DEFAULT_AGENT_RUNTIME = "http"
+
+# Палитра агента: ключ, а не цвет. Пары «ключ → оттенки» живут в `index.css`, поэтому
+# здесь только порядок и проверка. `blue` — цвет по умолчанию: он же первый в палитре.
+AGENT_COLORS: tuple[str, ...] = (
+    "blue",
+    "green",
+    "amber",
+    "red",
+    "violet",
+    "teal",
+    "pink",
+    "slate",
+)
+DEFAULT_AGENT_COLOR = AGENT_COLORS[0]
 
 # Состояния heartbeat: `busy` — агент работает над тикетом, `idle` — свободен.
 AGENT_STATES: tuple[str, ...] = ("idle", "busy")
@@ -51,6 +69,12 @@ class Agent(Base):
         server_default=DEFAULT_AGENT_RUNTIME,
     )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    color: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default=DEFAULT_AGENT_COLOR,
+        server_default=DEFAULT_AGENT_COLOR,
+    )
     # Последний heartbeat: `NULL` в `last_state` — агент ещё не выходил на связь.
     last_state: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
     last_issue: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)

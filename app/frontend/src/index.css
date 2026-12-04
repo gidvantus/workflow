@@ -2394,6 +2394,197 @@ body {
   outline-offset: 1px;
 }
 
+/* ---------- Цвет агента: ключи палитры ---------- */
+
+/* Ключ цвета — класс, а не произвольный `#rrggbb` из базы: оттенки подобраны под светлую
+   тему и проверены на контраст, а сервер хранит только имя ключа. Один класс задаёт
+   точку, заливку и подпись, поэтому справочник, ступени и журнал выглядят одинаково. */
+.agent-color--blue {
+  --agent-tone: #2563eb;
+  --agent-wash: #eaf1fe;
+  --agent-line: #b8cdf7;
+  --agent-ink: #1e3a8a;
+}
+
+.agent-color--green {
+  --agent-tone: #15803d;
+  --agent-wash: #e7f6ec;
+  --agent-line: #b5dfc3;
+  --agent-ink: #14532d;
+}
+
+.agent-color--amber {
+  --agent-tone: #b45309;
+  --agent-wash: #fdf1dd;
+  --agent-line: #efd3a2;
+  --agent-ink: #78350f;
+}
+
+.agent-color--red {
+  --agent-tone: #b91c1c;
+  --agent-wash: #fdecec;
+  --agent-line: #f0b9b9;
+  --agent-ink: #7f1d1d;
+}
+
+.agent-color--violet {
+  --agent-tone: #7c3aed;
+  --agent-wash: #f0e9fe;
+  --agent-line: #cab4f7;
+  --agent-ink: #4c1d95;
+}
+
+.agent-color--teal {
+  --agent-tone: #0f766e;
+  --agent-wash: #e3f5f2;
+  --agent-line: #a9d9d1;
+  --agent-ink: #134e4a;
+}
+
+.agent-color--pink {
+  --agent-tone: #be185d;
+  --agent-wash: #fce8f1;
+  --agent-line: #f0b6ce;
+  --agent-ink: #831843;
+}
+
+.agent-color--slate {
+  --agent-tone: #475569;
+  --agent-wash: #eef1f5;
+  --agent-line: #c3ccd8;
+  --agent-ink: #1e293b;
+}
+
+/* Точка агента и его подпись: одна форма на все места, где агент стоит рядом с чужим
+   текстом. Незнакомый код (агента удалили) приходит сюда серым и остаётся читаемым. */
+.agent-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  max-width: 100%;
+  padding: 0.0625rem 0.4375rem 0.0625rem 0.3125rem;
+  overflow: hidden;
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  color: var(--agent-ink);
+  white-space: nowrap;
+  background-color: var(--agent-wash);
+  border: 1px solid var(--agent-line);
+  border-radius: 999px;
+}
+
+.agent-badge--compact {
+  padding: 0 0.375rem 0 0.25rem;
+  font-size: 0.5938rem;
+}
+
+.agent-badge__dot {
+  flex: none;
+  width: 0.4375rem;
+  height: 0.4375rem;
+  background-color: var(--agent-tone);
+  border-radius: 50%;
+}
+
+.agent-badge__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Квадратик цвета в строке справочника: сама подпись остаётся текстом. */
+.agent-swatch {
+  display: inline-block;
+  width: 0.625rem;
+  height: 0.625rem;
+  margin-right: 0.4375rem;
+  vertical-align: baseline;
+  background-color: var(--agent-tone);
+  border-radius: 0.1875rem;
+}
+
+/* Выбор цвета в окне агента: кружки-радио, подпись цвета — для скринридера и подсказки. */
+.agent-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+}
+
+.agent-color-option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  cursor: pointer;
+  border-radius: 50%;
+}
+
+.agent-color-option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.agent-color-option__swatch {
+  width: 1.5rem;
+  height: 1.5rem;
+  background-color: var(--agent-tone);
+  border: 2px solid transparent;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 55%);
+}
+
+.agent-color-option:hover .agent-color-option__swatch {
+  transform: scale(1.08);
+}
+
+.agent-color-option--selected .agent-color-option__swatch {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 2px var(--panel);
+}
+
+.agent-color-option:focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* Левая полоса цвета у строки справочника: цвет виден и без наведения. */
+.row--agent[class*='agent-color--'] {
+  box-shadow: inset 3px 0 0 var(--agent-tone);
+}
+
+/* Строка журнала и блок карты получают ту же полосу: исполнитель виден в списке денег и
+   на полотне процесса, а не только в своей карточке. */
+.journal-row[class*='agent-color--'] {
+  box-shadow: inset 2px 0 0 var(--agent-tone);
+}
+
+.proc-map__step[class*='agent-color--'] {
+  box-shadow: inset 0 3px 0 var(--agent-tone);
+}
+
+/* Подписи агентов в строке журнала: у смены их может быть несколько. */
+.journal-row__agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0.25rem 0 0;
+}
+
+/* Роль сессии и её агент стоят рядом: роль остаётся главной подписью. */
+.expense-session__role {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
 /* Агент ступени — не выпадающий список в дальней колонке, а видимая строка: монограмма,
    имя и код. Нативный `select` лежит поверх прозрачным слоем, поэтому выбор остаётся
    клавиатурным и доступным, а подпись показывает, кто возьмёт ступень. */
@@ -2432,6 +2623,18 @@ body {
   background-color: var(--band);
   border: 1px solid var(--border);
   border-radius: 0.3125rem;
+}
+
+/* Цвет выбранного агента в строке ступени: монограмма и имя, без перекраски всей строки —
+   строка остаётся полем выбора, а цвет читается как подпись исполнителя. */
+.agent[class*='agent-color--'] .agent__mark {
+  color: var(--agent-ink);
+  background-color: var(--agent-wash);
+  border-color: var(--agent-line);
+}
+
+.agent[class*='agent-color--'] .agent__name {
+  color: var(--agent-ink);
 }
 
 .agent__text {

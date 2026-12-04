@@ -530,6 +530,8 @@ export default function DepartmentProcess({
             const knownAgent =
               step.agent === null || agents.some((agent) => agent.code === step.agent);
             const agent = agents.find((item) => item.code === step.agent);
+            const dispatcher = agents.find((item) => item.code === 'dsh');
+            const agentColor = (step.agent === null ? dispatcher?.color : agent?.color) ?? 'slate';
             const agentTitle = step.agent === null ? 'Диспетчер' : (agent?.title ?? step.agent);
             const agentCode = step.agent ?? 'dsh';
             return (
@@ -566,8 +568,11 @@ export default function DepartmentProcess({
                 </span>
 
                 <label
-                  className={`agent${step.agent === null ? ' agent--none' : ''}`}
+                  className={`agent agent-color--${agentColor}${
+                    step.agent === null ? ' agent--none' : ''
+                  }`}
                   aria-label={`Агент ступени «${step.title}»: ${agentTitle} (${agentCode})`}
+                  data-agent-color={agentColor}
                 >
                   <span className="agent__mark" aria-hidden="true">
                     {agentMark(agentTitle)}

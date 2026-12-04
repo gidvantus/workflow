@@ -33,6 +33,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 
+import { listAgents, type Agent } from '../api/agents';
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
 import {
   getProcess,
@@ -56,6 +57,7 @@ import {
   type ProcessGraphLabel,
   type ProcessGraphStepNode,
 } from '../api/processGraph';
+import AgentBadge from './AgentBadge';
 
 /** Склонение по числу: на карточке видно «13 ступеней · 33 связи», а не «33 связей». */
 function plural(count: number, one: string, few: string, many: string): string {
@@ -142,6 +144,7 @@ type MapState =
       fromDefaults: boolean;
       guards: ProcessGuard[];
       roles: string[];
+      agents: Agent[];
     };
 
 /** Подпись источника: откуда взялся документ, по которому построена карта. */
@@ -212,20 +215,26 @@ function LabelRow({
 /** Один узел полотна: вид, название, вход, выход, что снимает, исключения и страж. */
 function StepBlock({
   placed,
+  agent,
   expanded,
   onOpen,
   onToggleExceptions,
 }: {
   placed: PlacedStep;
+  agent: Agent | null;
   expanded: boolean;
   onOpen: () => void;
   onToggleExceptions: () => void;
 }): JSX.Element {
   const { node } = placed;
   const { step } = node;
+  const agentCode = step.agent ?? 'dsh';
+  const agentTitle = agent?.title ?? (step.agent === null ? 'Диспетчер' : step.agent);
   return (
     <article
-      className={`proc-map__step proc-map__step--${step.kind}`}
+      className={`proc-map__step proc-map__step--${step.kind} agent-color--${
+        agent?.color ?? 'slate'
+      }`}
       style={
         {
           '--pm-x': `${placed.x}px`,
@@ -235,6 +244,8 @@ function StepBlock({
       data-testid="process-map-step"
       data-step-id={step.id}
       data-kind={step.kind}
+      data-agent-code={agentCode}
+      data-agent-color={agent?.color ?? 'slate'}
       aria-label={stepDescription(node)}
     >
       <button
@@ -263,6 +274,13 @@ function StepBlock({
       </button>
 
       <div className="proc-map__step-foot">
+        <AgentBadge
+          code={agentCode}
+          title={agentTitle}
+          color={agent?.color ?? null}
+          compact
+          testId="process-map-agent"
+        />
         {node.unlessLabels.length > 0 && (
           <button
             className="proc-map__exceptions"
@@ -465,6 +483,7 @@ function StepPanel({
   unusedCount,
   roles,
   guards,
+  agents,
   error,
   saving,
   onChange,
@@ -477,6 +496,7 @@ function StepPanel({
   unusedCount: number;
   roles: string[];
   guards: ProcessGuard[];
+  agents: Agent[];
   error: string | null;
   saving: boolean;
   onChange: (patch: Partial<ProcessStep>) => void;
@@ -596,6 +616,53 @@ function StepPanel({
           Роль уходит в задание агенту, резолвер выбирает её по работе. У маршрута и авто роли нет — поле
           гаснет.
         </p>
+
+        <div className="proc-map__field">
+          <label className="proc-map__field" htmlFor={`${draft.id}-agent`}>
+            <span className="proc-map__field-label">Агент</span>
+            <select
+              className="field__select"
+              id={`${draft.id}-agent`}
+              value={draft.agent ?? ''}
+              data-testid="process-map-field-agent"
+              onChange={(event) =>
+                onChange({ agent: event.target.value === '' ? null : event.target.value })
+              }
+            >
+              <option value="">Диспетчер (dsh)</option>
+              {agents
+                .filter((item) => item.code !== 'dsh')
+                .map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {item.title} ({item.code}){item.enabled ? '' : ' — выключен'}
+                  </option>
+                ))}
+              {draft.agent !== null && !agents.some((item) => item.code === draft.agent) && (
+                <option value={draft.agent} disabled>
+                  {draft.agent} — не найден
+                </option>
+              )}
+            </select>
+          </label>
+          <p className="proc-map__field-hint">
+            Цвет агента виден на блоке карты и в строке журнала расходов.
+          </p>
+          {(() => {
+            const selected =
+              draft.agent === null
+                ? agents.find((item) => item.code === 'dsh')
+                : agents.find((item) => item.code === draft.agent);
+            return selected === undefined ? null : (
+              <AgentBadge
+                code={selected.code}
+                title={selected.title}
+                color={selected.color}
+                compact
+                testId="process-map-panel-agent"
+              />
+            );
+          })()}
+        </div>
 
         <label className="proc-map__field proc-map__field--row">
           <span className="proc-map__field-label">Включена</span>
@@ -791,7 +858,10 @@ export default function DepartmentProcessMap({
     }
     void (async () => {
       try {
-        const body = await getProcess(departmentId);
+        const [body, agents] = await Promise.all([
+          getProcess(departmentId),
+          listAgents().catch(() => [] as Agent[]),
+        ]);
         if (cancelled) {
           return;
         }
@@ -803,6 +873,7 @@ export default function DepartmentProcessMap({
           fromDefaults: body.document === null,
           guards: body.guards,
           roles: body.roles,
+          agents,
         });
       } catch (error) {
         if (cancelled) {
@@ -1191,6 +1262,13 @@ export default function DepartmentProcessMap({
                       <StepBlock
                         key={placed.node.step.id}
                         placed={placed}
+                        agent={
+                          placed.node.step.agent === null
+                            ? (ready.agents.find((item) => item.code === 'dsh') ?? null)
+                            : (ready.agents.find(
+                                (item) => item.code === placed.node.step.agent,
+                              ) ?? null)
+                        }
                         expanded={expanded === placed.node.step.id}
                         onOpen={() => {
                           setEditing({ id: placed.node.step.id, draft: copyStep(placed.node.step) });
@@ -1221,6 +1299,7 @@ export default function DepartmentProcessMap({
                 unusedCount={previewUnused}
                 roles={ready.roles}
                 guards={ready.guards}
+                agents={ready.agents}
                 error={panelError}
                 saving={saving}
                 onChange={updateDraft}

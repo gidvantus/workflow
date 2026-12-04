@@ -42,10 +42,17 @@ def _create(
     title: str = "OpenCode",
     runtime: str = "opencode",
     enabled: bool = True,
+    color: str = "blue",
 ) -> dict:
     response = client.post(
         "/api/agents",
-        json={"code": code, "title": title, "runtime": runtime, "enabled": enabled},
+        json={
+            "code": code,
+            "title": title,
+            "runtime": runtime,
+            "enabled": enabled,
+            "color": color,
+        },
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -81,6 +88,7 @@ def test_create_returns_agent_with_empty_status(client: TestClient) -> None:
     assert agent["title"] == "OpenCode"
     assert agent["runtime"] == "opencode"
     assert agent["enabled"] is True
+    assert agent["color"] == "blue"
     assert agent["status"] == {"state": None, "issue_number": None, "seen_at": None}
     assert isinstance(agent["id"], int)
 
@@ -91,6 +99,7 @@ def test_create_defaults_runtime_and_enabled(client: TestClient) -> None:
     body = response.json()
     assert body["runtime"] == "http"
     assert body["enabled"] is True
+    assert body["color"] == "blue"
 
 
 def test_list_returns_live_agents_by_id(client: TestClient) -> None:
@@ -112,6 +121,8 @@ def test_list_returns_live_agents_by_id(client: TestClient) -> None:
         ({"code": "ok", "title": "  "}, api.TITLE_REQUIRED),
         ({"code": "ok", "title": "x" * 101}, api.TITLE_TOO_LONG),
         ({"code": "ok", "title": "Среда", "runtime": "docker"}, api.RUNTIME_INVALID),
+        ({"code": "ok", "title": "Цвет", "color": "rainbow"}, api.COLOR_INVALID),
+        ({"code": "ok", "title": "Цвет числом", "color": 1}, api.COLOR_INVALID),
     ],
     ids=[
         "no-code",
@@ -123,6 +134,8 @@ def test_list_returns_live_agents_by_id(client: TestClient) -> None:
         "no-title",
         "title-too-long",
         "runtime",
+        "unknown-color",
+        "color-not-string",
     ],
 )
 def test_create_rejects_invalid_payload(client: TestClient, payload: dict, text: str) -> None:
@@ -148,15 +161,27 @@ def test_deleted_code_stays_taken(client: TestClient) -> None:
     assert response.json()["detail"] == api.CODE_TAKEN
 
 
-def test_patch_updates_title_runtime_and_enabled(client: TestClient) -> None:
+def test_patch_updates_title_runtime_color_and_enabled(client: TestClient) -> None:
     agent = _create(client)
     response = client.patch(
         f"/api/agents/{agent['id']}",
-        json={"title": "OpenCode CI", "runtime": "http", "enabled": False},
+        json={"title": "OpenCode CI", "runtime": "http", "enabled": False, "color": "teal"},
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert (body["title"], body["runtime"], body["enabled"]) == ("OpenCode CI", "http", False)
+    assert (body["title"], body["runtime"], body["enabled"], body["color"]) == (
+        "OpenCode CI",
+        "http",
+        False,
+        "teal",
+    )
+
+
+def test_patch_rejects_unknown_color(client: TestClient) -> None:
+    agent = _create(client)
+    response = client.patch(f"/api/agents/{agent['id']}", json={"color": "rainbow"})
+    assert response.status_code == 422
+    assert response.json()["detail"] == api.COLOR_INVALID
 
 
 def test_patch_rejects_code_and_empty_body(client: TestClient) -> None:
@@ -222,6 +247,7 @@ def test_status_is_visible_in_list_and_registry(
             "title": "OpenCode",
             "runtime": "opencode",
             "enabled": True,
+            "color": "blue",
             "status": {
                 "state": "busy",
                 "issue_number": 81,

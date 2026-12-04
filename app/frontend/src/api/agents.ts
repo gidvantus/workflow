@@ -25,6 +25,47 @@ const AGENTS_URL = '/api/agents';
 /** Среда исполнения агента: второй рантайм диспетчер пока не запускает. */
 export type AgentRuntime = 'dsh' | 'opencode' | 'http';
 
+/** Ключ палитры агента. Оттенки живут в `index.css`, а не в ответе API. */
+export type AgentColor =
+  | 'blue'
+  | 'green'
+  | 'amber'
+  | 'red'
+  | 'violet'
+  | 'teal'
+  | 'pink'
+  | 'slate';
+
+export const AGENT_COLORS: AgentColor[] = [
+  'blue',
+  'green',
+  'amber',
+  'red',
+  'violet',
+  'teal',
+  'pink',
+  'slate',
+];
+
+export const DEFAULT_AGENT_COLOR: AgentColor = 'blue';
+
+/** Подписи цветов для окна агента и подсказок. */
+export const AGENT_COLOR_TITLES: Record<AgentColor, string> = {
+  blue: 'Синий',
+  green: 'Зелёный',
+  amber: 'Янтарный',
+  red: 'Красный',
+  violet: 'Фиолетовый',
+  teal: 'Бирюзовый',
+  pink: 'Розовый',
+  slate: 'Серый',
+};
+
+/** Проверка ключа цвета из ответа сервера. */
+export function readAgentColor(value: unknown): AgentColor | null {
+  return AGENT_COLORS.find((color) => color === value) ?? null;
+}
+
 /** Подписи сред для карточек окна «Новый агент». */
 export const RUNTIME_TITLES: Record<AgentRuntime, string> = {
   dsh: 'dsh — диспетчер',
@@ -60,6 +101,8 @@ export type Agent = {
   runtime: AgentRuntime;
   /** Выключенный агент возвращает свои ступени диспетчеру. */
   enabled: boolean;
+  /** Ключ палитры: один и тот же в справочнике, на ступенях и в журнале. */
+  color: AgentColor;
   status: AgentStatus;
 };
 
@@ -69,6 +112,7 @@ export type AgentCreateInput = {
   title: string;
   runtime: AgentRuntime;
   enabled: boolean;
+  color: AgentColor;
 };
 
 /** Тело `PATCH /api/agents/{id}`: кода здесь нет — он не меняется. */
@@ -76,6 +120,7 @@ export type AgentUpdateInput = {
   title: string;
   runtime: AgentRuntime;
   enabled: boolean;
+  color: AgentColor;
 };
 
 function readRuntime(value: unknown): AgentRuntime | null {
@@ -109,7 +154,15 @@ function readAgent(payload: unknown): Agent | null {
   ) {
     return null;
   }
-  return { id, code, title, runtime, enabled, status: readStatus(payload.status) };
+  return {
+    id,
+    code,
+    title,
+    runtime,
+    enabled,
+    color: readAgentColor(payload.color) ?? DEFAULT_AGENT_COLOR,
+    status: readStatus(payload.status),
+  };
 }
 
 async function readAgentBody(response: Response): Promise<Agent> {

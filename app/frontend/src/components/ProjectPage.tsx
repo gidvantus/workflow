@@ -37,8 +37,8 @@
 
 import { useCallback, useEffect, useId, useState } from 'react';
 
+import { listAgents, type Agent } from '../api/agents';
 import { deleteDepartment, listDepartments, type Department } from '../api/departments';
-import { listAgents } from '../api/agents';
 import {
   deleteExpense,
   listExpenses,
@@ -160,13 +160,13 @@ export default function ProjectPage({
   const [tasks, setTasks] = useState<TasksState>({ status: 'loading' });
   const [departments, setDepartments] = useState<DepartmentsState>({ status: 'loading' });
   const [expenses, setExpenses] = useState<ExpensesState>({ status: 'loading' });
+  /** Справочник агентов для цвета строк журнала и выбора исполнителя записи. */
+  const [agents, setAgents] = useState<Agent[]>([]);
   /** Период журнала: от него зависит `GET`, смена перечитывает журнал (#111). */
   const [expenseFilter, setExpenseFilter] = useState<{ from: string; to: string }>({
     from: '',
     to: '',
   });
-  /** Названия агентов по коду: подпись источника автоматической записи. */
-  const [agentTitles, setAgentTitles] = useState<Record<string, string>>({});
   const [taskFormOpen, setTaskFormOpen] = useState(false);
   const [expenseFormOpen, setExpenseFormOpen] = useState(false);
   const [pricesOpen, setPricesOpen] = useState(false);
@@ -235,18 +235,23 @@ export default function ProjectPage({
     void loadDepartments();
   }, [loadDepartments]);
 
-  // Справочник агентов читается один раз при открытии страницы: он нужен только подписи
-  // источника строки (#111). Ошибка справочника не ломает журнал — названий нет, и
-  // подписи падают на сам код.
+  // Справочник агентов читается один раз на страницу. Его отказ не ломает журнал:
+  // строки без названия останутся с кодом и нейтральным цветом.
   useEffect(() => {
+    let cancelled = false;
     void (async (): Promise<void> => {
       try {
         const loaded = await listAgents();
-        setAgentTitles(Object.fromEntries(loaded.map((agent) => [agent.code, agent.title])));
+        if (!cancelled) {
+          setAgents(loaded);
+        }
       } catch {
-        setAgentTitles({});
+        // Журнал важнее подписи: без агентов он остаётся читаемым.
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Журнал читается так же, при открытии страницы: итог нужен паспорту, а не только
@@ -484,7 +489,7 @@ export default function ProjectPage({
             project={project}
             entries={expenses.status === 'ready' ? expenses.entries : []}
             periodTotal={expenses.status === 'ready' ? expenses.periodTotal : null}
-            agentTitles={agentTitles}
+            agents={agents}
             filterFrom={expenseFilter.from}
             filterTo={expenseFilter.to}
             onFilterChange={setExpenseFilter}
@@ -511,6 +516,7 @@ export default function ProjectPage({
       {expenseFormOpen && (
         <ExpenseFormDialog
           projectId={project.id}
+          agents={agents}
           onClose={() => setExpenseFormOpen(false)}
           onSaved={handleExpenseSaved}
         />

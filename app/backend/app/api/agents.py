@@ -33,8 +33,10 @@ from sqlalchemy.orm import Session
 from app.api.registry import require_registry_token
 from app.db import get_db
 from app.models.agent import (
+    AGENT_COLORS,
     AGENT_RUNTIMES,
     AGENT_STATES,
+    DEFAULT_AGENT_COLOR,
     DEFAULT_AGENT_RUNTIME,
     Agent,
 )
@@ -68,6 +70,7 @@ CODE_IMMUTABLE = "Код агента не меняется"
 TITLE_REQUIRED = "Укажите название агента"
 TITLE_TOO_LONG = "Название агента длиннее 100 символов"
 RUNTIME_INVALID = "Среда агента указывается как dsh, opencode или http"
+COLOR_INVALID = "Цвет агента выбирается из палитры"
 AGENT_NOT_FOUND = "Агент не найден"
 STATE_INVALID = "Состояние агента указывается как idle или busy"
 NO_FIELDS_TO_UPDATE = "Нет полей для изменения"
@@ -119,6 +122,15 @@ def _runtime(raw: Any) -> str:
     return raw
 
 
+def _color(raw: Any) -> str:
+    """Цвет агента: ключ палитры, по умолчанию `blue`."""
+    if raw is None:
+        return DEFAULT_AGENT_COLOR
+    if not isinstance(raw, str) or raw not in AGENT_COLORS:
+        raise _reject(COLOR_INVALID)
+    return raw
+
+
 def _enabled(raw: Any) -> bool:
     """Флажок «включён»: отсутствие и `None` — `True`, не булево — отказ формы."""
     if raw is None:
@@ -166,6 +178,7 @@ def _item(agent: Agent) -> AgentItem:
         title=agent.title,
         runtime=agent.runtime,
         enabled=agent.enabled,
+        color=agent.color,
         status=_status(agent),
     )
 
@@ -191,10 +204,18 @@ def create_agent(payload: AgentCreate, db: DbSession) -> AgentItem:
     title = _title(payload.title)
     runtime = _runtime(payload.runtime)
     enabled = _enabled(payload.enabled)
+    color = _color(payload.color)
     if _code_taken(db, code):
         raise HTTPException(status.HTTP_409_CONFLICT, CODE_TAKEN)
 
-    agent = Agent(code=code, title=title, runtime=runtime, enabled=enabled, updated_at=_now())
+    agent = Agent(
+        code=code,
+        title=title,
+        runtime=runtime,
+        enabled=enabled,
+        color=color,
+        updated_at=_now(),
+    )
     db.add(agent)
     try:
         db.commit()
@@ -222,6 +243,8 @@ def update_agent(agent_id: int, payload: AgentUpdate, db: DbSession) -> AgentIte
         if not isinstance(payload.enabled, bool):
             raise _reject("Нужен объект агента с полями code, title, runtime, enabled")
         agent.enabled = payload.enabled
+    if "color" in fields:
+        agent.color = _color(payload.color)
     agent.updated_at = _now()
     db.commit()
     db.refresh(agent)

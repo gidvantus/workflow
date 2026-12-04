@@ -27,6 +27,8 @@ class AgentItem(BaseModel):
     title: str
     runtime: str
     enabled: bool
+    # Ключ палитры (`blue`, `green`, …), а не `#rrggbb`: оттенки живут в `index.css`.
+    color: str
     status: AgentStatus
 
 
@@ -37,6 +39,7 @@ class AgentCreate(BaseModel):
     title: Any = None
     runtime: Any = None
     enabled: Any = None
+    color: Any = None
 
 
 class AgentUpdate(BaseModel):
@@ -46,6 +49,7 @@ class AgentUpdate(BaseModel):
     title: Any = None
     runtime: Any = None
     enabled: Any = None
+    color: Any = None
 
 
 class AgentStatusUpdate(BaseModel):
