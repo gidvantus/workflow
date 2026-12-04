@@ -47,6 +47,10 @@ class JournalEntry(BaseModel):
     tokens: UsageTokens
     # Сумма строки — снимок на момент записи, строка ровно с шестью знаками.
     amount: str
+    # Исполнитель: у ручной записи — один код агента, у смены — все коды, какие
+    # прислал harness по её сессиям. `None` — исполнитель не указан (старые строки).
+    agent: str | None = None
+    agents: list[str] | None = None
     # У смены: интервал, причина закрытия и число сессий, вошедших в её сумму.
     started_at: datetime | None = None
     ended_at: datetime | None = None
@@ -108,6 +112,8 @@ class ExpenseCreate(BaseModel):
 
     spent_on: str | int | float | None = None
     tokens: JournalTokensInput | None = None
+    # Код агента, внёсшего запись. Необязателен: без него строка остаётся нейтральной.
+    agent: Any = None
 
 
 class _ExpenseTotal(BaseModel):

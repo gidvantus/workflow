@@ -135,10 +135,11 @@ def session_body(
     issue_title: str | None = "Журнал расхода смены",
     source: str | None = "issue-created",
     turns: int = 2,
+    agent: str | None = None,
     tokens: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Одна сессия смены в форме контракта: количества и ходы, без денег."""
-    return {
+    body: dict[str, Any] = {
         "role": role,
         "session": session,
         "issue_number": issue_number,
@@ -147,6 +148,9 @@ def session_body(
         "turns": turns,
         "tokens": DAILY_TOKENS if tokens is None else tokens,
     }
+    if agent is not None:
+        body["agent"] = agent
+    return body
 
 
 def shift_body(
@@ -816,6 +820,7 @@ def test_shift_detail(api: TestClient, project: dict[str, Any]) -> None:
     assert [session["session"] for session in body["sessions"]] == ["sess-1", "sess-2"]
     assert body["sessions"][1] == {
         "role": "code-review",
+        "agent": None,
         "session": "sess-2",
         "source": None,
         "issue_number": None,
@@ -824,6 +829,18 @@ def test_shift_detail(api: TestClient, project: dict[str, Any]) -> None:
         "tokens": {"in": 0, "out": 0, "cacheRead": 0, "cacheWrite": 0},
         "cost_usd": "0.000000",
     }
+
+
+def test_shift_detail_shows_session_agent(api: TestClient, project: dict[str, Any]) -> None:
+    """Код агента из сессии доходит до детализации смены, не сверяясь со справочником."""
+    created = post_shift(
+        api,
+        shift_body(sessions=[session_body(session="sess-agent", agent="opencode")]),
+    ).json()
+
+    detail = api.get(f"/api/usage/shifts/{created['shift_id']}").json()
+
+    assert detail["sessions"][0]["agent"] == "opencode"
 
 
 def test_shift_detail_not_found(api: TestClient) -> None:

@@ -129,6 +129,7 @@ SHIFT_KEY_MAX = 64
 ROLE_MAX = 64
 SESSION_MAX = 100
 SOURCE_MAX = 50
+AGENT_MAX = 50
 ISSUE_TITLE_MAX = 300
 
 # Причины закрытия смены — те же две, что различает harness (`FINISH`).
@@ -158,6 +159,7 @@ class _SessionDraft:
     tokens_out: int
     tokens_cache_read: int
     tokens_cache_write: int
+    agent: str | None = None
 
 
 @dataclass(frozen=True)
@@ -294,6 +296,9 @@ def _session(value: Any) -> _SessionDraft:
         issue_number = None
     issue_title = _text(value.get("issue_title"))
     source = _text(value.get("source"))
+    # Код агента необязателен и не сверяется со справочником: смена не должна терять
+    # расход из-за кода, которого в вебе ещё нет. Незнакомый код фронт покажет нейтрально.
+    agent = _text(value.get("agent"))
 
     return _SessionDraft(
         role=_bounded(role, ROLE_MAX, "role"),
@@ -302,6 +307,7 @@ def _session(value: Any) -> _SessionDraft:
         issue_number=issue_number,
         issue_title=_bounded(issue_title, ISSUE_TITLE_MAX, "issue_title") if issue_title else None,
         turns=turns,
+        agent=_bounded(agent, AGENT_MAX, "agent") if agent else None,
         **counts,
     )
 
@@ -410,6 +416,7 @@ def _session_row(session: UsageSession) -> dict[str, Any]:
     """Сессия для детализации смены."""
     return {
         "role": session.role,
+        "agent": session.agent,
         "session": session.session,
         "source": session.source,
         "issue_number": session.issue_number,
@@ -582,6 +589,7 @@ def store_shift(
                     role=item.role,
                     session=item.session,
                     source=item.source,
+                    agent=item.agent,
                     turns=item.turns,
                     tokens_in=item.tokens_in,
                     tokens_out=item.tokens_out,

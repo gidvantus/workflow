@@ -37,6 +37,7 @@
 
 import { useCallback, useEffect, useId, useState } from 'react';
 
+import { listAgents, type Agent } from '../api/agents';
 import { deleteDepartment, listDepartments, type Department } from '../api/departments';
 import {
   deleteExpense,
@@ -159,6 +160,8 @@ export default function ProjectPage({
   const [tasks, setTasks] = useState<TasksState>({ status: 'loading' });
   const [departments, setDepartments] = useState<DepartmentsState>({ status: 'loading' });
   const [expenses, setExpenses] = useState<ExpensesState>({ status: 'loading' });
+  /** Справочник агентов для цвета строк журнала и выбора исполнителя записи. */
+  const [agents, setAgents] = useState<Agent[]>([]);
   const [taskFormOpen, setTaskFormOpen] = useState(false);
   const [expenseFormOpen, setExpenseFormOpen] = useState(false);
   const [pricesOpen, setPricesOpen] = useState(false);
@@ -227,6 +230,25 @@ export default function ProjectPage({
   useEffect(() => {
     void loadExpenses();
   }, [loadExpenses]);
+
+  // Справочник агентов читается один раз на страницу. Его отказ не ломает журнал:
+  // строки без названия останутся с кодом и нейтральным цветом.
+  useEffect(() => {
+    let cancelled = false;
+    void (async (): Promise<void> => {
+      try {
+        const loaded = await listAgents();
+        if (!cancelled) {
+          setAgents(loaded);
+        }
+      } catch {
+        // Журнал важнее подписи: без агентов он остаётся читаемым.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   /** Сохранение в форме задачи прошло — окно закрыто, список задач перечитан. */
   function handleTaskSaved(): void {
@@ -457,6 +479,7 @@ export default function ProjectPage({
             project={project}
             entries={expenses.status === 'ready' ? expenses.entries : []}
             total={expenses.status === 'ready' ? expenses.total : null}
+            agents={agents}
             loading={expenses.status === 'loading'}
             errorText={expenses.status === 'error' ? expenses.errorText : null}
             onRetry={() => void loadExpenses()}
@@ -479,6 +502,7 @@ export default function ProjectPage({
       {expenseFormOpen && (
         <ExpenseFormDialog
           projectId={project.id}
+          agents={agents}
           onClose={() => setExpenseFormOpen(false)}
           onSaved={handleExpenseSaved}
         />

@@ -103,6 +103,8 @@ class UsageSessionRow(BaseModel):
     """Сессия роли в ответах журнала."""
 
     role: str
+    # Код агента, вёдшего сессию; `None` — harness его не прислал.
+    agent: str | None
     session: str
     source: str | None
     issue_number: int | None

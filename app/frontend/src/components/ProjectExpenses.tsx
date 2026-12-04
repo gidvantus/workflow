@@ -34,11 +34,13 @@
 
 import { useCallback, useRef, useState } from 'react';
 
+import type { Agent } from '../api/agents';
 import type { JournalEntry, JournalTokens } from '../api/expenses';
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
 import type { Project } from '../api/projects';
 import { loadShiftDetail, type UsageSession, type UsageShiftDetail } from '../api/usage';
 import { formatCost, formatPrice, formatSpentOn, formatTokens } from '../format';
+import AgentBadge from './AgentBadge';
 
 /**
  * Отказ «проекта нет»: в этом состоянии карточка не показывает ни цен, ни итога.
@@ -210,6 +212,8 @@ type DetailState =
 
 type JournalRowProps = {
   entry: JournalEntry;
+  /** Живые агенты по коду: из них берутся название и цвет исполнителя строки. */
+  agentsByCode: Map<string, Agent>;
   onOpen: (shiftId: number) => void;
   /** Открыть окно пересчёта строки по текущим ценам проекта. */
   onRecalculate: (entry: JournalEntry) => void;
@@ -226,15 +230,31 @@ type JournalRowProps = {
  * остаётся пустым, чтобы две другие кнопки не сдвигались между половинами. Пустые виды
  * токенов не печатаются: ноль в этой ведомости не факт, а отсутствие факта.
  */
-function JournalRow({ entry, onOpen, onRecalculate, onDelete }: JournalRowProps): JSX.Element {
+function JournalRow({
+  entry,
+  agentsByCode,
+  onOpen,
+  onRecalculate,
+  onDelete,
+}: JournalRowProps): JSX.Element {
   const isShift = entry.kind === 'shift';
   const spentOn = formatSpentOn(entry.spent_on);
+  const agentCodes = isShift
+    ? (entry.agents ?? [])
+    : entry.agent === undefined
+      ? []
+      : [entry.agent];
+  const firstCode = agentCodes[0];
+  const firstAgent = firstCode === undefined ? undefined : agentsByCode.get(firstCode);
   const period =
     entry.started_at !== undefined && entry.ended_at !== undefined
       ? formatClockRange(entry.started_at, entry.ended_at)
       : null;
   return (
-    <li className="journal-row" data-testid="expense-item">
+    <li
+      className={`journal-row${agentCodes.length > 0 ? ` agent-color--${firstAgent?.color ?? 'slate'}` : ''}`}
+      data-testid="expense-item"
+    >
       <div className="journal-row__when">
         <p className="journal-row__date" data-testid="expense-item-date">
           {spentOn}
@@ -248,6 +268,22 @@ function JournalRow({ entry, onOpen, onRecalculate, onDelete }: JournalRowProps)
         {isShift && entry.sessions_count !== undefined && entry.reason !== undefined && (
           <p className="journal-row__source-note">
             {sessionsLabel(entry.sessions_count)} · {reasonLabel(entry.reason)}
+          </p>
+        )}
+        {agentCodes.length > 0 && (
+          <p className="journal-row__agents" data-testid="expense-item-agent">
+            {agentCodes.map((code) => {
+              const agent = agentsByCode.get(code);
+              return (
+                <AgentBadge
+                  key={code}
+                  code={code}
+                  title={agent?.title}
+                  color={agent?.color ?? null}
+                  compact
+                />
+              );
+            })}
           </p>
         )}
       </div>
@@ -307,14 +343,25 @@ function JournalRow({ entry, onOpen, onRecalculate, onDelete }: JournalRowProps)
 
 type SessionRowProps = {
   session: UsageSession;
+  agentsByCode: Map<string, Agent>;
 };
 
-/** Строка сессии: роль, тикет, ходы, токены и цена. Суммы пришли записанными. */
-function SessionRow({ session }: SessionRowProps): JSX.Element {
+/** Строка сессии: роль, агент, тикет, ходы, токены и цена. Суммы пришли записанными. */
+function SessionRow({ session, agentsByCode }: SessionRowProps): JSX.Element {
+  const agent = session.agent === null ? undefined : agentsByCode.get(session.agent);
   return (
     <li className="expense-session" data-testid="expense-session">
       <p className="expense-session__role" data-testid="expense-session-role">
-        {session.role}
+        <span>{session.role}</span>
+        {session.agent !== null && (
+          <AgentBadge
+            code={session.agent}
+            title={agent?.title}
+            color={agent?.color ?? null}
+            compact
+            testId="expense-session-agent"
+          />
+        )}
       </p>
       <p className="expense-session__issue" data-testid="expense-session-issue">
         {issueLabel(session)}
@@ -337,6 +384,8 @@ type ProjectExpensesProps = {
   entries: JournalEntry[];
   /** Итог проекта строкой с шестью знаками; `null` — журнал ещё не прочитан. */
   total: string | null;
+  /** Живые агенты справочника: строки журнала берут из них название и цвет. */
+  agents: Agent[];
   loading: boolean;
   /** Текст отказа дословно из `detail`; `null` — отказа нет. */
   errorText: string | null;
@@ -353,6 +402,7 @@ export default function ProjectExpenses({
   project,
   entries,
   total,
+  agents,
   loading,
   errorText,
   onRetry,
@@ -361,6 +411,7 @@ export default function ProjectExpenses({
   onRecalculate,
   onDelete,
 }: ProjectExpensesProps): JSX.Element {
+  const agentsByCode = new Map(agents.map((agent) => [agent.code, agent]));
   const [detail, setDetail] = useState<DetailState>({ status: 'closed' });
   // Номер последнего запроса детализации: ответ, пришедший после возврата к журналу, на
   // экран не попадает. Без него «← К проекту», нажатое во время загрузки, открывало бы
@@ -439,7 +490,7 @@ export default function ProjectExpenses({
 
         <ul className="table__body">
           {shift.sessions.map((session) => (
-            <SessionRow key={session.session} session={session} />
+            <SessionRow key={session.session} session={session} agentsByCode={agentsByCode} />
           ))}
         </ul>
       </section>
@@ -581,6 +632,7 @@ export default function ProjectExpenses({
             <JournalRow
               key={`${entry.kind}-${entry.id}`}
               entry={entry}
+              agentsByCode={agentsByCode}
               onOpen={openShift}
               onRecalculate={onRecalculate}
               onDelete={onDelete}

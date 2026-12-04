@@ -210,13 +210,19 @@ export default function AgentsPage({
               <ul className="table__body" data-testid="agents-list">
                 {agents.map((agent) => (
                   <li
-                    className={agent.enabled ? 'row row--agent' : 'row row--agent row--off'}
+                    className={`row row--agent agent-color--${agent.color}${
+                      agent.enabled ? '' : ' row--off'
+                    }`}
                     key={agent.id}
                     data-testid="agent-item"
                     data-agent-code={agent.code}
+                    data-agent-color={agent.color}
                   >
                     <div className="row__main">
-                      <p className="row__name">{agent.title}</p>
+                      <p className="row__name">
+                        <span className="agent-swatch" aria-hidden="true" />
+                        {agent.title}
+                      </p>
                       <p className="row__desc row__code">{agent.code}</p>
                     </div>
                     <p className="row__date">{RUNTIME_SHORT[agent.runtime]}</p>

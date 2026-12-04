@@ -552,13 +552,14 @@ def _agent_row(agent: Agent) -> dict[str, Any]:
 
     `seen_at` — строка ISO или `null`: документ уходит в JSON-файл, и `datetime` там
     пришлось бы сериализовать уже в плагине. Форма ровно как в контракте:
-    `{code, title, runtime, enabled, status: {state, issue_number, seen_at}}`.
+    `{code, title, runtime, enabled, color, status: {state, issue_number, seen_at}}`.
     """
     return {
         "code": agent.code,
         "title": agent.title,
         "runtime": agent.runtime,
         "enabled": agent.enabled,
+        "color": agent.color,
         "status": {
             "state": agent.last_state,
             "issue_number": agent.last_issue,

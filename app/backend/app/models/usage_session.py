@@ -66,6 +66,10 @@ class UsageSession(Base):
     issue_number: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     issue_title: Mapped[str | None] = mapped_column(String(300), nullable=True, default=None)
     role: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Код агента, который вёл сессию. `NULL` — harness его не прислал или это старая
+    # запись: роль остаётся, а исполнитель нейтрален. Код строкой, без внешнего ключа,
+    # потому что агента могут удалить, а запись расхода обязана остаться.
+    agent: Mapped[str | None] = mapped_column(String(50), nullable=True, default=None)
     # Id диалога: он же ключ уникальности в паре с проектом.
     session: Mapped[str] = mapped_column(String(100), nullable=False)
     source: Mapped[str | None] = mapped_column(String(50), nullable=True, default=None)

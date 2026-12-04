@@ -113,9 +113,10 @@ def _post(client: TestClient, project_id: int, **overrides: Any) -> dict[str, An
 def _shift_session(
     session: str = "sess-1",
     tokens: dict[str, int] | None = None,
+    agent: str | None = None,
 ) -> dict[str, Any]:
     """Сессия смены в форме контракта: количества и ходы, без денег."""
-    return {
+    body: dict[str, Any] = {
         "role": "dev-backend",
         "session": session,
         "issue_number": 72,
@@ -124,6 +125,15 @@ def _shift_session(
         "turns": 3,
         "tokens": _tokens() if tokens is None else tokens,
     }
+    if agent is not None:
+        body["agent"] = agent
+    return body
+
+
+def _create_agent(client: TestClient, code: str = "opencode", title: str = "OpenCode") -> None:
+    """Завести живого агента: ручная запись принимает только код из справочника."""
+    response = client.post("/api/agents", json={"code": code, "title": title})
+    assert response.status_code == status.HTTP_201_CREATED, response.text
 
 
 def _shift_document(
@@ -236,6 +246,39 @@ def test_post_returns_created_journal_row(client: TestClient) -> None:
         # 1 000 000 × 0,27 / 1 000 000 = 0,27; 2 000 000 × 1,10 / 1 000 000 = 2,20.
         "amount": "2.470000",
     }
+
+
+def test_post_accepts_live_agent_and_keeps_unknown_rows_neutral(client: TestClient) -> None:
+    """Исполнитель ручной записи — код живого агента; без него строка остаётся нейтральной."""
+    project = _create_project(client, **ACCEPTANCE_PRICES)
+    _create_agent(client)
+
+    with_agent = _post(client, project["id"], agent="opencode")
+    without_agent = _post(client, project["id"])
+
+    assert with_agent["agent"] == "opencode"
+    assert "agent" not in without_agent
+
+
+def test_post_rejects_unknown_or_deleted_agent(client: TestClient) -> None:
+    """Незнакомый и мягко удалённый код — один отказ «Агент не найден»."""
+    project = _create_project(client, **ACCEPTANCE_PRICES)
+    unknown = client.post(
+        f"/api/projects/{project['id']}/expenses",
+        json=_expense_body(agent="nobody"),
+    )
+    assert unknown.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert unknown.json()["detail"] == api.AGENT_NOT_FOUND
+
+    _create_agent(client)
+    agent_id = client.get("/api/agents").json()[0]["id"]
+    assert client.delete(f"/api/agents/{agent_id}").status_code == status.HTTP_204_NO_CONTENT
+    deleted = client.post(
+        f"/api/projects/{project['id']}/expenses",
+        json=_expense_body(agent="opencode"),
+    )
+    assert deleted.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert deleted.json()["detail"] == api.AGENT_NOT_FOUND
 
 
 def test_amount_rounds_half_up(client: TestClient) -> None:
@@ -420,6 +463,32 @@ def test_shift_and_manual_record_share_one_journal(machine: TestClient) -> None:
     assert "reason" not in manual_row
     assert "sessions_count" not in manual_row
     assert "started_at" not in manual_row
+
+
+def test_shift_row_lists_agents_of_its_sessions(machine: TestClient) -> None:
+    """Смена показывает все коды агентов сессий без повторов; без кодов поле молчит."""
+    project = _create_project(machine, code="workflow", **ACCEPTANCE_PRICES)
+    _post_shift(machine, project_ref="workflow")
+    with_agents = machine.post(
+        "/api/usage/shifts",
+        headers=AUTH,
+        json=_shift_document(
+            project_ref="workflow",
+            shift_key="2024-05-02",
+            sessions=[
+                _shift_session("sess-1", agent="opencode"),
+                _shift_session("sess-2", agent="verify-ci"),
+                _shift_session("sess-3", agent="opencode"),
+            ],
+        ),
+    )
+    assert with_agents.status_code == status.HTTP_201_CREATED, with_agents.text
+
+    body = machine.get(f"/api/projects/{project['id']}/expenses").json()
+
+    # Свежая смена сверху: у неё два разных кода, у первой смены исполнитель не указан.
+    assert body["items"][0]["agents"] == ["opencode", "verify-ci"]
+    assert "agents" not in body["items"][1]
 
 
 def test_shift_of_project_without_code_is_found_by_numeric_ref(machine: TestClient) -> None:
