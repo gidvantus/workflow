@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// Суточный расход OpenCode: раз в сутки собрать токены всех сессий по каждому
-// проекту и записать их в журнал расходов веба (`POST /api/projects/{id}/expenses`).
+// Внутридневной расход OpenCode: каждые пять минут собрать токены всех сессий по каждому
+// проекту и дописать в журнал расходов веба (`POST /api/projects/{id}/expenses`) только
+// прирост с прошлого тика. Сегодняшние расходы видны в журнале в течение дня, а не после
+// полуночи.
 //
 // Источник токенов — локальный сервер OpenCode:
 //   GET /api/project                 — какие каталоги он считает проектами;
@@ -21,13 +23,19 @@
 // сгенерированные токены, и отдельной цены у них нет. Сумму считает сервер по
 // ценам проекта — своего прайса процесс не знает.
 //
-// Защита от двойной записи:
-//   • состояние `<config>/workflow/opencode/expenses.json` помнит последние
-//     обработанные сутки, поэтому обычный тик раз в 5 минут ничего не делает;
-//   • перед `POST` читается журнал проекта: если за этот день уже есть ручная
-//     запись, проект пропускается — значит, человек уже учёл день сам;
-//   • состояние сдвигается на день только когда по всем проектам получен
-//     окончательный ответ; сеть, `401` и `5xx` оставляют день на следующий тик.
+// Защита от двойной записи и потери (#111):
+//   • состояние `<config>/workflow/opencode/expenses.json` версии 2 помнит последние
+//     закрытые сутки (`lastDay`) и уже отправленный итог по дню и проекту (`posted`);
+//   • каждый тик отправляет только положительную дельту `итог − отправлено`, поэтому
+//     повтор без новых токенов ничего не пишет;
+//   • ручная запись больше не блокирует автоматику: за один день ручная и автоматическая
+//     записи сосуществуют;
+//   • состояние двигается только после успешного `POST`; сеть, `401` и `5xx` оставляют
+//     прирост на следующий тик;
+//   • переход через полночь обрабатывает завершённый день как остаток `итог − отправлено`,
+//     а не как полный итог заново; после закрытия суток их `posted` чистится.
+//
+// Каждая запись несёт `agent_code: "opencode"`: журнал подписывает её названием агента.
 //
 // Запуск:
 //   node opencode/expenses.mjs                  # один тик: дописать прошедшие сутки
@@ -42,7 +50,7 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { resolveSettings } from './sync.mjs'
 
-const STATE_VERSION = 1
+const STATE_VERSION = 2
 const DEFAULT_MAX_DAYS = 7
 const DEFAULT_INTERVAL_SECONDS = 5 * 60
 const MESSAGE_LIMIT = 200
@@ -103,17 +111,25 @@ export function addDays(day, count) {
 }
 
 /**
- * Прошедшие сутки, которые ещё не обработаны: все дни после `lastDay` по вчера.
- * Первый запуск (состояния нет) берёт только вчерашний день: история до установки
- * процесса не должна задним числом удвоить журнал. `maxDays` ограничивает догон
- * после долгого простоя; более старые дни называются в `skipped`.
+ * Дни, которые нужно обработать: `lastDay` — последний обработанный день, и он входит в
+ * план, пока совпадает с сегодняшним или вчерашним. Сегодня перечитывается ради прироста,
+ * вчера — ради остатка после полуночи; более старые дни начинаются со следующего за
+ * `lastDay`. Без состояния берётся только сегодня: история до установки процесса не
+ * должна задним числом удвоить журнал.
+ *
+ * `maxDays` ограничивает догон после долгого простоя; более старые дни называются в
+ * `skipped`.
  */
-export function completedDays(lastDay, now = new Date(), maxDays = DEFAULT_MAX_DAYS) {
-  const yesterday = addDays(dayKey(now), -1)
-  const from = lastDay ? addDays(lastDay, 1) : yesterday
-  if (from > yesterday) return { days: [], skipped: [] }
+export function pendingDays(lastDay, now = new Date(), maxDays = DEFAULT_MAX_DAYS) {
+  const today = dayKey(now)
+  const yesterday = addDays(today, -1)
+  let from
+  if (!lastDay) from = today
+  else if (lastDay === today || lastDay === yesterday) from = lastDay
+  else from = addDays(lastDay, 1)
+  if (from > today) return { days: [], skipped: [] }
   const days = []
-  for (let day = from; day <= yesterday; day = addDays(day, 1)) days.push(day)
+  for (let day = from; day <= today; day = addDays(day, 1)) days.push(day)
   if (days.length > maxDays) {
     return { days: days.slice(-maxDays), skipped: days.slice(0, days.length - maxDays) }
   }
@@ -156,6 +172,28 @@ export function contractTokens(tokens) {
 export function hasTokens(tokens) {
   const payload = contractTokens(tokens)
   return payload.in + payload.out + payload.cacheRead + payload.cacheWrite > 0
+}
+
+// Код агента в теле записи (#111): по нему журнал подписывает источник «OpenCode».
+const AGENT_CODE = 'opencode'
+
+/** Есть ли в contract-форме (`in/out/cacheRead/cacheWrite`) хоть одно ненулевое количество. */
+function hasContractTokens(tokens) {
+  return count(tokens.in) + count(tokens.out) + count(tokens.cacheRead) + count(tokens.cacheWrite) > 0
+}
+
+/**
+ * Прирост между текущим итогом дня и уже отправленным. Отрицательной дельты не бывает:
+ * расхождение вниз — не повод списывать деньги с журнала, а снимок уже отправленного.
+ */
+export function deltaTokens(total, sent) {
+  const prior = sent && typeof sent === 'object' ? sent : {}
+  return {
+    in: Math.max(0, count(total.in) - count(prior.in)),
+    out: Math.max(0, count(total.out) - count(prior.out)),
+    cacheRead: Math.max(0, count(total.cacheRead) - count(prior.cacheRead)),
+    cacheWrite: Math.max(0, count(total.cacheWrite) - count(prior.cacheWrite)),
+  }
 }
 
 /**
@@ -217,22 +255,59 @@ function gitAvailable() {
 
 // ── состояние ───────────────────────────────────────────────────────────────
 
+function emptyPosted() {
+  return {}
+}
+
+/**
+ * Состояние версии 2: последние **закрытые** сутки и уже отправленные итоги по дню и
+ * проекту. Второе нужно внутридневной записи: тик отправляет только прирост, а не весь
+ * итог заново. Старое состояние версии 1 (`lastDay`, без `posted`) читается как версия 2 с
+ * пустым `posted`: повторная запись завершённых суток защищена тем же `lastDay`.
+ */
+function normalizePosted(raw) {
+  const posted = emptyPosted()
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return posted
+  for (const [day, projects] of Object.entries(raw)) {
+    if (!isDay(day) || !projects || typeof projects !== 'object' || Array.isArray(projects)) continue
+    const row = {}
+    for (const [projectId, tokens] of Object.entries(projects)) {
+      if (!tokens || typeof tokens !== 'object') continue
+      row[projectId] = {
+        in: count(tokens.in),
+        out: count(tokens.out),
+        cacheRead: count(tokens.cacheRead),
+        cacheWrite: count(tokens.cacheWrite),
+      }
+    }
+    posted[day] = row
+  }
+  return posted
+}
+
 function readState(file) {
   try {
     const raw = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')))
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { version: STATE_VERSION, lastDay: null }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { version: STATE_VERSION, lastDay: null, posted: emptyPosted() }
+    }
     return {
       version: STATE_VERSION,
       lastDay: typeof raw.lastDay === 'string' && isDay(raw.lastDay) ? raw.lastDay : null,
+      posted: normalizePosted(raw.posted),
     }
   } catch {
-    return { version: STATE_VERSION, lastDay: null }
+    return { version: STATE_VERSION, lastDay: null, posted: emptyPosted() }
   }
 }
 
 function writeState(file, state) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  const document = { version: STATE_VERSION, lastDay: state.lastDay || null }
+  const document = {
+    version: STATE_VERSION,
+    lastDay: state.lastDay || null,
+    posted: state.posted || emptyPosted(),
+  }
   const temporary = file + '.tmp'
   fs.writeFileSync(temporary, JSON.stringify(document, null, 2) + '\n')
   fs.renameSync(temporary, file)
@@ -389,13 +464,6 @@ function defaultDeps(options, paths, settings) {
       }
       return response.body
     },
-    loadJournal: async (projectId) => {
-      const response = await webJson(webUrl(origin, '/api/projects/' + projectId + '/expenses'), token, fetchImpl)
-      if (response.status !== 200 || !response.body) {
-        throw new Error('журнал проекта ' + projectId + ': HTTP ' + response.status)
-      }
-      return response.body
-    },
     postExpense: async (projectId, body) => {
       const response = await fetchImpl(webUrl(origin, '/api/projects/' + projectId + '/expenses'), {
         method: 'POST',
@@ -408,14 +476,6 @@ function defaultDeps(options, paths, settings) {
       return { status: response.status, body: parsed }
     },
   }
-}
-
-function manualDays(journal) {
-  const days = new Set()
-  for (const item of journal && Array.isArray(journal.items) ? journal.items : []) {
-    if (item && item.kind === 'manual' && typeof item.spent_on === 'string') days.add(item.spent_on)
-  }
-  return days
 }
 
 function terminalStatus(status, detail) {
@@ -459,7 +519,7 @@ export async function tick(options = {}) {
     result.error = errorText(error)
     return result
   }
-  for (const key of ['loadWebProjects', 'loadJournal', 'postExpense']) {
+  for (const key of ['loadWebProjects', 'postExpense']) {
     if (options.deps && typeof options.deps[key] === 'function') deps[key] = options.deps[key]
   }
   const repoOf = options.deps && typeof options.deps.repoOf === 'function'
@@ -474,11 +534,11 @@ export async function tick(options = {}) {
     }
     planned = { days: [options.day], skipped: [] }
   } else {
-    planned = completedDays(state.lastDay, now, options.maxDays || DEFAULT_MAX_DAYS)
+    planned = pendingDays(state.lastDay, now, options.maxDays || DEFAULT_MAX_DAYS)
   }
   result.skippedDays = planned.skipped
   if (planned.days.length === 0) {
-    result.note = 'прошедшие сутки уже обработаны'
+    result.note = 'новых суток нет'
     return result
   }
 
@@ -535,7 +595,6 @@ export async function tick(options = {}) {
   const latestEnd = dayStart(addDays(planned.days[planned.days.length - 1], 1))
   const usage = new Map(planned.days.map((day) => [day, new Map()]))
   const unmapped = new Map()
-  let unfinished = null
 
   for (const session of opencode.sessions || []) {
     const updated = session && session.time && typeof session.time.updated === 'number' ? session.time.updated : null
@@ -556,15 +615,6 @@ export async function tick(options = {}) {
         || (session && session.projectID)
       if (place) unmapped.set(place, (unmapped.get(place) || 0) + 1)
       continue
-    }
-
-    // Ход, начатый до конца собираемых суток и ещё не закрытый, может дописать
-    // токены вчерашнего дня. Ждём его: закрытый день токены уже не догонит.
-    const time = session.time || {}
-    const busy = typeof time.busy === 'number' && typeof time.idle === 'number' && time.busy > time.idle
-    if (busy && time.busy < latestEnd) {
-      unfinished = session.id
-      break
     }
 
     let messages
@@ -591,48 +641,33 @@ export async function tick(options = {}) {
     }
   }
 
-  if (unfinished) {
-    result.error = 'сессия ' + unfinished + ' ещё пишет ход собираемых суток — день остался на следующий тик'
-    return result
-  }
-
   result.unmapped = [...unmapped.entries()]
     .map(([directory, sessions]) => ({ directory, sessions }))
     .sort((left, right) => right.sessions - left.sessions)
 
-  // Дни обрабатываются по порядку: состояние сдвигается только на целиком
-  // закрытый день, поэтому сбой вчерашнего не теряет сегодняшний.
+  const today = dayKey(now)
+  // Дни обрабатываются по порядку: `lastDay` сдвигается только на целиком закрытые
+  // сутки, поэтому сбой вчерашнего не теряет сегодняшний.
   for (const day of planned.days) {
     const item = { day, projects: [], pending: 0 }
     const byProject = usage.get(day) || new Map()
+    const already = state.posted[day] || {}
     for (const entry of byProject.values()) {
-      const code = entry.project.code || String(entry.project.id)
-      const tokens = contractTokens(entry.tokens)
-      const record = { code, projectId: entry.project.id, tokens }
+      const key = String(entry.project.id)
+      const code = entry.project.code || key
+      const total = contractTokens(entry.tokens)
+      const delta = deltaTokens(total, already[key])
+      const record = { code, projectId: entry.project.id, tokens: delta, total }
+
+      // Уже отправленный итог — прирост нулевой: строку не заводим, тик молчит.
+      if (!hasContractTokens(delta)) {
+        item.projects.push({ ...record, status: 'unchanged' })
+        continue
+      }
 
       if (noPrices(entry.project)) {
         item.projects.push({ ...record, status: 'skipped', reason: 'цены проекта не заполнены' })
         continue
-      }
-
-      if (options.missingManualCheck !== true) {
-        let journal
-        try {
-          journal = await deps.loadJournal(entry.project.id)
-        } catch (error) {
-          const text = errorText(error)
-          if (/HTTP 404/.test(text)) {
-            item.projects.push({ ...record, status: 'skipped', reason: 'проекта нет в вебе' })
-            continue
-          }
-          item.projects.push({ ...record, status: 'error', reason: text })
-          item.pending += 1
-          continue
-        }
-        if (manualDays(journal).has(day)) {
-          item.projects.push({ ...record, status: 'skipped', reason: 'за день уже есть ручная запись' })
-          continue
-        }
       }
 
       if (options.dryRun) {
@@ -642,7 +677,11 @@ export async function tick(options = {}) {
 
       let response
       try {
-        response = await deps.postExpense(entry.project.id, { spent_on: day, tokens })
+        response = await deps.postExpense(entry.project.id, {
+          spent_on: day,
+          tokens: delta,
+          agent_code: AGENT_CODE,
+        })
       } catch (error) {
         item.projects.push({ ...record, status: 'error', reason: errorText(error) })
         item.pending += 1
@@ -651,6 +690,11 @@ export async function tick(options = {}) {
       const body = response && response.body ? response.body : {}
       const detail = body && body.detail ? body.detail : (body && body.message ? body.message : '')
       if (response.status >= 200 && response.status < 300) {
+        // Фиксируется фактически отправленный итог (накопленный), а не дельта: следующий
+        // тик вычтет его и отправит только новый прирост.
+        state.posted[day] = state.posted[day] || {}
+        state.posted[day][key] = total
+        writeState(paths.state, state)
         item.projects.push({ ...record, status: 'sent', expenseId: body.id || null, amount: body.amount || null })
         continue
       }
@@ -664,12 +708,18 @@ export async function tick(options = {}) {
     }
     result.days.push(item)
     if (item.pending > 0) break
+  }
 
-    if (!options.dryRun && !options.day) {
-      state.lastDay = day
-      writeState(paths.state, state)
-      result.lastDayAfter = state.lastDay
+  // Все дни прошли без сбоя — сегодня либо вчерашний остаток дописан. `lastDay` ставится
+  // на сегодня: сегодняшний день остаётся в плане до полуночи и перечитывается ради
+  // прироста, а `posted` за завершённые сутки больше не нужен и чистится.
+  if (!options.dryRun && !options.day && !result.days.some((item) => item.pending > 0)) {
+    for (const key of Object.keys(state.posted)) {
+      if (key < today) delete state.posted[key]
     }
+    state.lastDay = today
+    writeState(paths.state, state)
+    result.lastDayAfter = state.lastDay
   }
 
   if (result.days.some((item) => item.pending > 0)) result.error = 'часть проектов не записалась — день остался на следующий тик'
@@ -739,7 +789,7 @@ function printHelp() {
   console.log([
     'node opencode/expenses.mjs [ключи]',
     '',
-    'Собирает расход OpenCode за прошедшие сутки и пишет его в журнал проекта по API.',
+    'Собирает расход OpenCode (включая сегодняшний день) и дописывает прирост в журнал',
     '',
     'Вход:',
     '  --config-dir <путь>   каталог конфигурации OpenCode (по умолчанию ~/.config/opencode)',
@@ -753,7 +803,7 @@ function printHelp() {
     'Поведение:',
     '  --day <ГГГГ-ММ-ДД>    обработать один день (даже если он уже в состоянии)',
     '  --max-days <n>        сколько суток догонять после простоя (по умолчанию ' + DEFAULT_MAX_DAYS + ')',
-    '  --dry-run             показать, что записалось бы, ничего не отправляя',
+    '  --dry-run             показать прирост, ничего не отправляя',
     '  --json                машинный вывод: одна строка JSON',
     '  --watch               повторять тик',
     '  --interval <сек>      пауза в --watch (по умолчанию ' + DEFAULT_INTERVAL_SECONDS + ')',

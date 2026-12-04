@@ -665,6 +665,78 @@ body {
   white-space: nowrap;
 }
 
+/* Шапка журнала (#111) — две пачки: название, счётчик, итог за период и действие; под
+   ними строка периода. Период относится к тому же заголовку, поэтому это одна шапка с
+   линией внутри, а не отдельная серая полоса над списком. */
+.journal-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'title tools'
+    'filter filter';
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.875rem 1.125rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.journal-head__title {
+  grid-area: title;
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.journal-head__tools {
+  grid-area: tools;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+/* Строка периода: читается как фраза «с … по …», поля стоят на месте слов. «Сбросить» —
+   тихая кнопка справа: это возврат вида, а не действие. */
+.journal-filter {
+  grid-area: filter;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--line);
+}
+
+.journal-filter__field {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.journal-filter__word {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.journal-filter__input {
+  width: 8.75rem;
+  padding: 0.3125rem 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-filter__reset {
+  margin-left: auto;
+}
+
+/* Код агента, которого нет в справочнике: показывается сам код моноширинным, чтобы
+   снимок не читался как название агента. */
+.source-code {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 0.75rem;
+}
+
 .tok {
   display: inline-flex;
   align-items: baseline;
@@ -1708,31 +1780,70 @@ body {
     justify-content: space-between;
   }
 
-  /* Карточка журнала — исключение: у неё в шапке три элемента (счётчик записей, «Итого» и
-     «Добавить запись»), и в 375 px подпись кнопки переносилась на две строки, а счётчик
-     ломался на два. Как в макете: счётчик и итог идут отдельными строками слева, кнопка
-     занимает строку во всю ширину карточки. Итог к правому краю не прижимается: под ним
-     окажется кнопка, и число потеряется между ними. Правило привязано к своему классу,
-     поэтому шапки остальных карточек не меняются. */
-  .card--journal .card__tools {
+  /* Шапка журнала — исключение: у неё в шапке три элемента (счётчик записей, «Итого за
+     период» и «Добавить запись»), и в 375 px подпись кнопки переносилась на две строки, а
+     счётчик ломался на два. Как в макете: название, затем период, затем счётчик и итог
+     отдельными строками слева, кнопка занимает строку во всю ширину карточки. Итог к
+     правому краю не прижимается: под ним окажется кнопка, и число потеряется между ними.
+     Правило привязано к своему классу, поэтому шапки остальных карточек не меняются. */
+  .journal-head {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'title'
+      'filter'
+      'tools';
+    gap: 0.5rem;
+    padding: 0.75rem 1rem;
+  }
+
+  .journal-head__tools {
     flex-wrap: wrap;
     justify-content: flex-start;
     gap: 0.5rem 0.75rem;
+    width: 100%;
   }
 
-  /* Счётчик журнала длиннее прочих («7 записей · 3 смены и 4 ручные записи») и переносится
-     сам: в одну строку он на телефоне не влезает. */
-  .card--journal .card__meta {
+  /* Счётчик журнала длиннее прочих и переносится сам: в одну строку он на телефоне не
+     влезает. */
+  .journal-head__tools .card__meta {
+    flex-basis: 100%;
     white-space: normal;
   }
 
-  .card--journal .card__tools .btn {
+  .journal-head__tools .btn {
     flex-basis: 100%;
   }
 
-  .card--journal .cost-sum {
+  .journal-head .cost-sum {
     align-items: flex-start;
     margin-right: 0;
+  }
+
+  /* Фильтр в столбик: поля на всю ширину, «Сбросить» — по левому краю под ними. */
+  .journal-filter {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.375rem;
+    padding-top: 0.5rem;
+  }
+
+  .journal-filter__field {
+    width: 100%;
+  }
+
+  .journal-filter__word {
+    flex: none;
+    min-width: 1.25rem;
+  }
+
+  .journal-filter__input {
+    flex: 1;
+    width: auto;
+  }
+
+  .journal-filter__reset {
+    margin-left: 0;
+    justify-self: start;
   }
 
   /* Строка задачи и на телефоне остаётся одной линией: номер и название слева,

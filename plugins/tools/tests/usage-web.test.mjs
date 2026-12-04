@@ -106,6 +106,20 @@ check('денег в теле смены нет', [report.rates, report.totals, 
 check('нулевая сессия остаётся в теле', report.sessions[1].tokens, { in: 0, out: 0, cacheRead: 0, cacheWrite: 0 })
 check('сессия без источника', report.sessions[1].source, null)
 
+// Код агента: по умолчанию его нет, но смена dsh передаёт его в каждую сессию.
+check('без агента ключа нет', 'agent' in report.sessions[0], false)
+const owned = usage.buildShiftReport({
+  project: { id: 'workflow' },
+  shiftKey: '2024-05-03',
+  reason: 'window',
+  agent: 'dsh',
+  cards: [
+    { issue: 1, sessions: [session({}), session({ session: 'def-456', agent: 'opencode' })] },
+  ],
+})
+check('агент смены доезжает до сессии', owned.sessions[0].agent, 'dsh')
+check('агент сессии главнее агента смены', owned.sessions[1].agent, 'opencode')
+
 // Тикет без номера — не повод терять сессию: `issue_number` в контракте nullable.
 const loose = usage.buildShiftReport({
   project: { id: 'workflow' },

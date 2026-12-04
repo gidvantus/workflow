@@ -14,8 +14,8 @@
 Коды хранятся строками, а не внешними ключами: мягко удалённый агент пропадает из
 справочника, но прошлая запись расхода обязана сохранить свою подпись.
 
-Revision ID: 0017_agent_colors
-Revises: 0016_agents
+Revision ID: 0018_agent_colors
+Revises: 0017_expense_agent
 Create Date: 2026-12-04
 
 """
@@ -26,8 +26,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision: str = "0017_agent_colors"
-down_revision: str | None = "0016_agents"
+revision: str = "0018_agent_colors"
+down_revision: str | None = "0017_expense_agent"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

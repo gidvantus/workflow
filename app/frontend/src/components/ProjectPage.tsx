@@ -111,7 +111,7 @@ type DepartmentsState =
  */
 type ExpensesState =
   | { status: 'loading' }
-  | { status: 'ready'; entries: JournalEntry[]; total: string }
+  | { status: 'ready'; entries: JournalEntry[]; total: string; periodTotal: string }
   | { status: 'error'; errorText: string };
 
 /**
@@ -162,6 +162,11 @@ export default function ProjectPage({
   const [expenses, setExpenses] = useState<ExpensesState>({ status: 'loading' });
   /** Справочник агентов для цвета строк журнала и выбора исполнителя записи. */
   const [agents, setAgents] = useState<Agent[]>([]);
+  /** Период журнала: от него зависит `GET`, смена перечитывает журнал (#111). */
+  const [expenseFilter, setExpenseFilter] = useState<{ from: string; to: string }>({
+    from: '',
+    to: '',
+  });
   const [taskFormOpen, setTaskFormOpen] = useState(false);
   const [expenseFormOpen, setExpenseFormOpen] = useState(false);
   const [pricesOpen, setPricesOpen] = useState(false);
@@ -205,15 +210,20 @@ export default function ProjectPage({
   const loadExpenses = useCallback(async (): Promise<void> => {
     setExpenses({ status: 'loading' });
     try {
-      const journal = await listExpenses(project.id);
-      setExpenses({ status: 'ready', entries: journal.items, total: journal.total });
+      const journal = await listExpenses(project.id, expenseFilter);
+      setExpenses({
+        status: 'ready',
+        entries: journal.items,
+        total: journal.total,
+        periodTotal: journal.period_total,
+      });
     } catch (error) {
       setExpenses({
         status: 'error',
         errorText: error instanceof ApiError ? error.message : UNREACHABLE_TEXT,
       });
     }
-  }, [project.id]);
+  }, [project.id, expenseFilter]);
 
   // Оба списка читаются при открытии страницы, а не при первом заходе на вкладку:
   // иначе «Отделы» показывали бы «Загрузка…» после каждого переключения.
@@ -224,12 +234,6 @@ export default function ProjectPage({
   useEffect(() => {
     void loadDepartments();
   }, [loadDepartments]);
-
-  // Журнал читается так же, при открытии страницы: итог нужен паспорту, а не только
-  // самой вкладке, — иначе «Расходы» появлялись бы в паспорте с задержкой на переход.
-  useEffect(() => {
-    void loadExpenses();
-  }, [loadExpenses]);
 
   // Справочник агентов читается один раз на страницу. Его отказ не ломает журнал:
   // строки без названия останутся с кодом и нейтральным цветом.
@@ -249,6 +253,12 @@ export default function ProjectPage({
       cancelled = true;
     };
   }, []);
+
+  // Журнал читается так же, при открытии страницы: итог нужен паспорту, а не только
+  // самой вкладке, — иначе «Расходы» появлялись бы в паспорте с задержкой на переход.
+  useEffect(() => {
+    void loadExpenses();
+  }, [loadExpenses]);
 
   /** Сохранение в форме задачи прошло — окно закрыто, список задач перечитан. */
   function handleTaskSaved(): void {
@@ -478,8 +488,12 @@ export default function ProjectPage({
           <ProjectExpenses
             project={project}
             entries={expenses.status === 'ready' ? expenses.entries : []}
-            total={expenses.status === 'ready' ? expenses.total : null}
+            periodTotal={expenses.status === 'ready' ? expenses.periodTotal : null}
             agents={agents}
+            filterFrom={expenseFilter.from}
+            filterTo={expenseFilter.to}
+            onFilterChange={setExpenseFilter}
+            onFilterReset={() => setExpenseFilter({ from: '', to: '' })}
             loading={expenses.status === 'loading'}
             errorText={expenses.status === 'error' ? expenses.errorText : null}
             onRetry={() => void loadExpenses()}

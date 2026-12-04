@@ -61,6 +61,11 @@ export type JournalEntry = {
   reason?: string;
   /** Сколько сессий ролей вошло в сумму смены. */
   sessions_count?: number;
+  /**
+   * Код агента, записавшего строку автоматикой (#111). У смены и у ручной записи без
+   * кода ключа нет; подпись источника выбирает `ProjectExpenses` по справочнику агентов.
+   */
+  agent_code?: string;
 };
 
 /** Тело ручной записи: день и четыре количества. Суммы в теле нет — её считает сервер. */
@@ -79,8 +84,17 @@ export type ExpenseInput = {
  * строк. Поэтому сумма строк на экране сходится с итогом и с паспортом проекта.
  */
 export type ExpenseJournal = {
+  /** Полная стоимость проекта: в паспорте, фильтром не меняется. */
   total: string;
+  /** Сумма только показанных строк периода (#111): в шапке журнала. */
+  period_total: string;
   items: JournalEntry[];
+};
+
+/** Необязательный период журнала: обе границы `ГГГГ-ММ-ДД` включительно. */
+export type ExpensePeriod = {
+  from?: string;
+  to?: string;
 };
 
 /** Ответ пересчёта строки: сама строка в форме журнала и новый итог проекта. */
@@ -147,6 +161,9 @@ function readEntry(payload: unknown): JournalEntry | null {
       entry.agents = agents;
     }
   }
+  if (typeof payload.agent_code === 'string' && payload.agent_code !== '') {
+    entry.agent_code = payload.agent_code;
+  }
   if (kind === 'shift') {
     // У смены интервал, причина и число сессий есть всегда: без них строку нельзя ни
     // показать, ни раскрыть, поэтому их отсутствие — не контракт, а мусор в ответе.
@@ -176,14 +193,34 @@ async function readEntryBody(response: Response): Promise<JournalEntry> {
   return entry;
 }
 
-/** `GET /api/projects/{id}/expenses` — итог и обе половины журнала, порядок задаёт сервер. */
-export async function listExpenses(projectId: number): Promise<ExpenseJournal> {
-  const response = await send(expensesUrl(projectId), { method: 'GET' });
+/** `GET /api/projects/{id}/expenses` — итог и обе половины журнала, порядок задаёт сервер.
+ *
+ * Период (`from`/`to`) собирается в query только из заданных границ: пустое поле фильтра
+ * не превращается в `from=`. Без периода сервер отдаёт полный журнал.
+ */
+export async function listExpenses(
+  projectId: number,
+  period: ExpensePeriod = {},
+): Promise<ExpenseJournal> {
+  const query = new URLSearchParams();
+  if (period.from !== undefined && period.from !== '') {
+    query.set('from', period.from);
+  }
+  if (period.to !== undefined && period.to !== '') {
+    query.set('to', period.to);
+  }
+  const suffix = query.size > 0 ? `?${query.toString()}` : '';
+  const response = await send(`${expensesUrl(projectId)}${suffix}`, { method: 'GET' });
   if (!response.ok) {
     throw new ApiError(await readDetail(response));
   }
   const payload = await readJson(response);
-  if (!isRecord(payload) || typeof payload.total !== 'string' || !Array.isArray(payload.items)) {
+  if (
+    !isRecord(payload) ||
+    typeof payload.total !== 'string' ||
+    typeof payload.period_total !== 'string' ||
+    !Array.isArray(payload.items)
+  ) {
     throw new ApiError(UNREACHABLE_TEXT);
   }
   const items: JournalEntry[] = [];
@@ -194,7 +231,7 @@ export async function listExpenses(projectId: number): Promise<ExpenseJournal> {
     }
     items.push(entry);
   }
-  return { total: payload.total, items };
+  return { total: payload.total, period_total: payload.period_total, items };
 }
 
 /** `POST /api/projects/{id}/expenses` — `201` и созданная ручная запись. */
