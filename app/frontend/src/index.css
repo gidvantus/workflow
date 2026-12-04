@@ -1959,6 +1959,7 @@ body {
    вертикали у обеих половин. Шапки колонок нет — как у списка задач: подписи «Дата» и
    «Сумма» к строкам ничего не добавляют, а знак `$` сам называет колонку денег. */
 .journal-row {
+  position: relative;
   display: grid;
   grid-template-columns: 6.75rem 9rem minmax(0, 1fr) 7rem 14.75rem;
   grid-template-areas: 'when source tokens amount actions';
@@ -2559,9 +2560,23 @@ body {
   box-shadow: inset 3px 0 0 var(--agent-tone);
 }
 
-/* Строка журнала и блок карты получают ту же полосу: исполнитель виден в списке денег и
-   на полотне процесса, а не только в своей карточке. */
-.journal-row[class*='agent-color--'] {
+/* Строка журнала получает цветную полосу на всю высоту; у смены с несколькими
+   агентами полоса делится на сегменты — по одному на каждого, чтобы цвет не терялся. */
+.journal-row__stripes {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: flex;
+  flex-direction: column;
+  width: 3px;
+}
+
+.journal-row__stripe {
+  flex: 1 1 0;
+  background-color: var(--agent-tone);
+}
+
+/* Строка сессии в детализации смены — тоже отдельный агент, поэтому у неё своя полоса. */
+.expense-session[class*='agent-color--'] {
   box-shadow: inset 2px 0 0 var(--agent-tone);
 }
 
