@@ -488,7 +488,8 @@ def test_shift_row_lists_agents_of_its_sessions(machine: TestClient) -> None:
 
     # Свежая смена сверху: у неё два разных кода, у первой смены исполнитель не указан.
     assert body["items"][0]["agents"] == ["opencode", "verify-ci"]
-    assert "agents" not in body["items"][1]
+    # Старая смена без кода сессии — историческая запись диспетчера, а не «нет цвета».
+    assert body["items"][1]["agents"] == ["dsh"]
 
 
 def test_shift_of_project_without_code_is_found_by_numeric_ref(machine: TestClient) -> None:
