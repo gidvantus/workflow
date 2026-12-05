@@ -46,7 +46,7 @@ from app.api.usage import (
     rates_snapshot,
 )
 from app.db import get_db
-from app.models.agent import Agent
+from app.models.agent import DISPATCHER_AGENT_CODE, Agent
 from app.models.expense import ProjectExpense
 from app.models.project import Project
 from app.models.usage_session import UsageSession
@@ -337,10 +337,15 @@ def _manual_entry(expense: ProjectExpense) -> JournalEntry:
     )
 
 
-def _shift_agents(shift: UsageShift) -> list[str] | None:
-    """Коды агентов сессий смены без повторов; `None` — harness их не прислал."""
+def _shift_agents(shift: UsageShift) -> list[str]:
+    """Коды агентов сессий смены без повторов; старые смены ведёт диспетчер.
+
+    До появления кода агента в сессии смену закрывал только dsh, поэтому пустой
+    список — не «исполнитель неизвестен», а историческая запись диспетчера. Без этого
+    старые строки журнала оставались бы без цвета навсегда.
+    """
     codes = sorted({session.agent for session in shift.sessions if session.agent})
-    return codes or None
+    return codes or [DISPATCHER_AGENT_CODE]
 
 
 def _shift_entry(shift: UsageShift) -> JournalEntry:
