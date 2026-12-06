@@ -458,3 +458,200 @@ test('тик: dry-run показывает дельту, но не пишет и
   assert.deepEqual(result.days[0].projects[0].tokens, { in: 10, out: 2, cacheRead: 0, cacheWrite: 0 })
   assert.equal(fs.existsSync(state), false)
 })
+
+// ── сменный режим: projects.json с окнами ───────────────────────────────────
+
+function shiftSettings(windows, options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-expenses-shifts-'))
+  const file = path.join(dir, 'projects.json')
+  fs.writeFileSync(file, JSON.stringify({
+    version: 2,
+    projects: [{
+      id: 'workflow',
+      title: 'Workflow',
+      departments: [{
+        kind: 'development',
+        title: 'Разработка',
+        enabled: true,
+        windows,
+      }],
+    }],
+  }))
+  return { ...SETTINGS, file, ...options }
+}
+
+function iso(year, month, day, hour = 0, minute = 0) {
+  return new Date(year, month - 1, day, hour, minute).toISOString()
+}
+
+function shiftState(file, since) {
+  fs.writeFileSync(file, JSON.stringify({ version: 3, since, postedShifts: {} }))
+}
+
+test('смены: одна запись на закрытое окно, токены суммируются', async () => {
+  const state = statePath()
+  const settings = shiftSettings([
+    { start: '10:00', stop: '12:00' },
+    { start: '13:00', stop: '16:00' },
+  ])
+  shiftState(state, iso(2026, 12, 1, 9))
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: { updated: at(2026, 12, 1, 15) },
+    messages: [
+      message(at(2026, 12, 1, 10, 30), tokens(10, 2)),
+      message(at(2026, 12, 1, 11, 30), tokens(5, 1)),
+      message(at(2026, 12, 1, 14), tokens(20, 3)),
+    ],
+  }])
+
+  const result = await tick({
+    state,
+    now: new Date(2026, 11, 1, 16, 30),
+    settings,
+    deps,
+  })
+
+  assert.equal(posts.length, 2)
+  assert.deepEqual(posts.map((item) => item.body.tokens), [
+    { in: 15, out: 3, cacheRead: 0, cacheWrite: 0 },
+    { in: 20, out: 3, cacheRead: 0, cacheWrite: 0 },
+  ])
+  assert.deepEqual(posts.map((item) => item.body.spent_on), ['2026-12-01', '2026-12-01'])
+  assert.deepEqual(result.shifts.map((item) => item.shift), [
+    '2026-12-01T10:00',
+    '2026-12-01T13:00',
+  ])
+  assert.equal(result.shifts[0].projects[0].status, 'sent')
+  const saved = readState(state)
+  assert.equal(saved.version, 3)
+  assert.equal(saved.postedShifts['2026-12-01T10:00']['5'], true)
+  assert.equal(saved.postedShifts['2026-12-01T13:00']['5'], true)
+})
+
+test('смены: открытое окно не пишется до закрытия', async () => {
+  const state = statePath()
+  const settings = shiftSettings([{ start: '10:00', stop: '12:00' }])
+  shiftState(state, iso(2026, 12, 1, 9))
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: { updated: at(2026, 12, 1, 11) },
+    messages: [message(at(2026, 12, 1, 10, 30), tokens(10, 2))],
+  }])
+
+  const before = await tick({
+    state,
+    now: new Date(2026, 11, 1, 11),
+    settings,
+    deps,
+  })
+  assert.equal(posts.length, 0)
+  assert.equal(before.note, 'закрытых смен нет')
+
+  const after = await tick({
+    state,
+    now: new Date(2026, 11, 1, 12, 5),
+    settings,
+    deps,
+  })
+  assert.equal(posts.length, 1)
+  assert.equal(after.shifts[0].shift, '2026-12-01T10:00')
+})
+
+test('смены: повторный тик не дублирует уже закрытую смену', async () => {
+  const state = statePath()
+  const settings = shiftSettings([{ start: '10:00', stop: '12:00' }])
+  shiftState(state, iso(2026, 12, 1, 9))
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: { updated: at(2026, 12, 1, 11) },
+    messages: [message(at(2026, 12, 1, 10, 30), tokens(10, 2))],
+  }])
+
+  await tick({ state, now: new Date(2026, 11, 1, 12, 5), settings, deps })
+  const second = await tick({ state, now: new Date(2026, 11, 1, 12, 10), settings, deps })
+
+  assert.equal(posts.length, 1)
+  assert.equal(second.shifts[0].projects[0].status, 'unchanged')
+})
+
+test('смены: ночное окно закрывается следующим днём', async () => {
+  const state = statePath()
+  const settings = shiftSettings([{ start: '13:00', stop: '04:00' }])
+  shiftState(state, iso(2026, 12, 1, 12))
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: { updated: at(2026, 12, 1, 23) },
+    messages: [message(at(2026, 12, 1, 14), tokens(10, 2))],
+  }])
+
+  const result = await tick({
+    state,
+    now: new Date(2026, 11, 2, 4, 30),
+    settings,
+    deps,
+  })
+
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].body.spent_on, '2026-12-02')
+  assert.equal(result.shifts[0].shift, '2026-12-01T13:00')
+})
+
+test('смены: ходы вне окон не превращаются в запись', async () => {
+  const state = statePath()
+  const settings = shiftSettings([
+    { start: '10:00', stop: '12:00' },
+    { start: '13:00', stop: '16:00' },
+  ])
+  shiftState(state, iso(2026, 12, 1, 9))
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: { updated: at(2026, 12, 1, 12, 30) },
+    messages: [message(at(2026, 12, 1, 12, 30), tokens(10, 2))],
+  }])
+
+  const result = await tick({
+    state,
+    now: new Date(2026, 11, 1, 12, 35),
+    settings,
+    deps,
+  })
+
+  assert.equal(posts.length, 0)
+  assert.equal(result.shifts.length, 0)
+  assert.equal(result.outside, 1)
+})
+
+test('смены: состояние v2 не переписывает старые сутки', async () => {
+  const state = statePath()
+  const settings = shiftSettings([{ start: '10:00', stop: '12:00' }])
+  fs.writeFileSync(state, JSON.stringify({
+    version: 2,
+    lastDay: '2026-11-30',
+    posted: { '2026-11-30': { 5: { in: 1, out: 0, cacheRead: 0, cacheWrite: 0 } } },
+  }))
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: { updated: at(2026, 12, 1, 11) },
+    messages: [message(at(2026, 12, 1, 10, 30), tokens(10, 2))],
+  }])
+
+  const result = await tick({
+    state,
+    now: new Date(2026, 11, 1, 12, 5),
+    settings,
+    deps,
+  })
+
+  assert.equal(posts.length, 0)
+  assert.equal(result.shifts.length, 0)
+  const saved = readState(state)
+  assert.equal(saved.version, 3)
+  assert.equal(saved.since, new Date(2026, 11, 1, 12, 5).toISOString())
+})

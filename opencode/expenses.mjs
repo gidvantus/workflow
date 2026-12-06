@@ -1,15 +1,14 @@
 #!/usr/bin/env node
-// Внутридневной расход OpenCode: каждые пять минут собрать токены всех сессий по каждому
-// проекту и дописать в журнал расходов веба (`POST /api/projects/{id}/expenses`) только
-// прирост с прошлого тика. Сегодняшние расходы видны в журнале в течение дня, а не после
-// полуночи.
+// Расход OpenCode по сменам: каждые пять минут собрать токены сессий по проектам и
+// записать в журнал расходов веба (`POST /api/projects/{id}/expenses`) одну строку на
+// проект и **закрытое окно смены** из настроек отдела (`projects.json`).
 //
 // Источник токенов — локальный сервер OpenCode:
 //   GET /api/project                 — какие каталоги он считает проектами;
 //   GET /api/session                 — все сессии с `projectID` и итогами;
 //   GET /api/session/{id}/message    — ходы сессии с `tokens` и временем.
-// Ход относится к тому дню, в котором он создан (локальное время машины): сессия
-// может жить несколько суток, и её итог целиком одним днём считать нельзя.
+// Ход относится к тому окну смены, в которое попал его момент: окно может пересекать
+// полночь, и один тик может закрыть сразу несколько смен.
 //
 // Привязка сессии к проекту веба:
 //   1. `projectID` сессии → каталог проекта OpenCode (`/api/project`);
@@ -18,29 +17,28 @@
 // Так работает и для сессий в worktree: OpenCode держит у них projectID корневого
 // репозитория.
 //
-// Что записывается: одна строка журнала на проект и сутки с четырьмя количествами
+// Что записывается: одна строка журнала на проект и смену с четырьмя количествами
 // (`in`, `out`, `cacheRead`, `cacheWrite`). `reasoning` прибавляется к `out`: это
 // сгенерированные токены, и отдельной цены у них нет. Сумму считает сервер по
 // ценам проекта — своего прайса процесс не знает.
 //
-// Защита от двойной записи и потери (#111):
-//   • состояние `<config>/workflow/opencode/expenses.json` версии 2 помнит последние
-//     закрытые сутки (`lastDay`) и уже отправленный итог по дню и проекту (`posted`);
-//   • каждый тик отправляет только положительную дельту `итог − отправлено`, поэтому
-//     повтор без новых токенов ничего не пишет;
-//   • ручная запись больше не блокирует автоматику: за один день ручная и автоматическая
-//     записи сосуществуют;
+// Защита от двойной записи и потери:
+//   • состояние `<config>/workflow/opencode/expenses.json` версии 3 помнит момент
+//     включения (`since`) и уже записанные смены (`postedShifts`);
+//   • смена пишется один раз, после того как её окно закрылось; повторный тик её не
+//     дублирует;
 //   • состояние двигается только после успешного `POST`; сеть, `401` и `5xx` оставляют
-//     прирост на следующий тик;
-//   • переход через полночь обрабатывает завершённый день как остаток `итог − отправлено`,
-//     а не как полный итог заново; после закрытия суток их `posted` чистится.
+//     смену на следующий тик;
+//   • смены, начавшиеся до включения, не переписываются: старый дневной остаток уже
+//     мог быть отправлен раньше;
+//   • проект без окон в настройках остаётся дневным: одна запись за закрытые сутки.
 //
 // Каждая запись несёт `agent_code: "opencode"`: журнал подписывает её названием агента.
 //
 // Запуск:
-//   node opencode/expenses.mjs                  # один тик: дописать прошедшие сутки
+//   node opencode/expenses.mjs                  # один тик: закрыть прошедшие смены
 //   node opencode/expenses.mjs --dry-run        # показать, что записалось бы
-//   node opencode/expenses.mjs --day 2026-11-30 # один конкретный день
+//   node opencode/expenses.mjs --day 2026-11-30 # смены одного дня
 //   node opencode/expenses.mjs --watch          # повторять каждые 5 минут
 import fs from 'node:fs'
 import os from 'node:os'
@@ -448,6 +446,168 @@ export function opencodeProjectOf(session, projects) {
   return best
 }
 
+// ── смены ───────────────────────────────────────────────────────────────────
+
+const SHIFT_STATE_VERSION = 3
+const DAY_MS = 24 * 60 * 60 * 1000
+const WINDOW_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/
+// Проект без окон в настройках остаётся дневным: одна запись за закрытые сутки.
+const FALLBACK_WINDOW = { start: 0, stop: 0 }
+
+function clockMinutes(value) {
+  if (typeof value !== 'string') return null
+  const match = WINDOW_PATTERN.exec(value.trim())
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null
+}
+
+function clockText(minutes) {
+  const hour = String(Math.floor(minutes / 60)).padStart(2, '0')
+  const minute = String(minutes % 60).padStart(2, '0')
+  return hour + ':' + minute
+}
+
+function parseWindow(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const start = clockMinutes(raw.start)
+  const stop = clockMinutes(raw.stop)
+  if (start === null || stop === null) return null
+  return { start, stop }
+}
+
+function uniqueWindows(windows) {
+  const seen = new Set()
+  const result = []
+  for (const window of windows) {
+    const key = window.start + ':' + window.stop
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(window)
+  }
+  return result
+}
+
+/**
+ * Окна смен из `projects.json`: код проекта → пары «начало/конец» в минутах.
+ *
+ * `null` — файла нет или в нём вообще нет окон: тогда остаётся старый дневной
+ * режим. Проект без своих окон получает суточное окно, чтобы его расход не
+ * потерялся.
+ */
+export function loadShiftWindows(settings) {
+  const file = settings && settings.file
+  if (!file) return null
+  let document
+  try {
+    document = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')))
+  } catch {
+    return null
+  }
+  if (!document || !Array.isArray(document.projects)) return null
+  const byProject = new Map()
+  let any = false
+  for (const project of document.projects) {
+    if (!project || typeof project !== 'object') continue
+    const windows = []
+    for (const department of Array.isArray(project.departments) ? project.departments : []) {
+      if (!department || typeof department !== 'object' || department.enabled === false) continue
+      for (const raw of Array.isArray(department.windows) ? department.windows : []) {
+        const window = parseWindow(raw)
+        if (window !== null) windows.push(window)
+      }
+    }
+    const unique = uniqueWindows(windows)
+    if (unique.length > 0) any = true
+    for (const key of [project.id, project.code, project.title]) {
+      if (key !== undefined && key !== null && String(key) !== '') {
+        byProject.set(String(key), unique)
+      }
+    }
+  }
+  return any ? byProject : null
+}
+
+function windowsForProject(byProject, project) {
+  if (!byProject || !project) return []
+  for (const key of [project.code, project.id, project.name]) {
+    if (key === undefined || key === null) continue
+    const found = byProject.get(String(key))
+    if (found !== undefined) return found
+  }
+  return []
+}
+
+/**
+ * Закрытые окна смен в диапазоне `[fromMs, toMs]`, по возрастанию начала.
+ *
+ * Ночное окно (конец меньше начала) заканчивается на следующий день. Ключ —
+ * локальная дата начала и время начала: он же отличает две смены одних суток.
+ */
+export function shiftOccurrences(windows, fromMs, toMs) {
+  const list = Array.isArray(windows) && windows.length > 0 ? windows : [FALLBACK_WINDOW]
+  const from = new Date(fromMs)
+  let day = dayKey(new Date(from.getFullYear(), from.getMonth(), from.getDate() - 1))
+  const last = dayKey(new Date(toMs))
+  const found = new Map()
+  for (let guard = 0; guard < 400 && day <= last; guard += 1) {
+    const [year, month, date] = day.split('-').map(Number)
+    for (const window of list) {
+      const start = new Date(year, month - 1, date, Math.floor(window.start / 60), window.start % 60)
+      const end = new Date(year, month - 1, date, Math.floor(window.stop / 60), window.stop % 60)
+      if (window.stop <= window.start) end.setDate(end.getDate() + 1)
+      if (start.getTime() < fromMs || end.getTime() > toMs) continue
+      const key = day + 'T' + clockText(window.start)
+      found.set(key, {
+        key,
+        start: start.getTime(),
+        end: end.getTime(),
+        // Как у смены DSH: день закрытия берётся по UTC, а не по локальной зоне.
+        spentOn: end.toISOString().slice(0, 10),
+      })
+    }
+    day = addDays(day, 1)
+  }
+  return [...found.values()].sort((left, right) => left.start - right.start)
+}
+
+/** Окно, в которое попал момент; при пересечении окон побеждает позднее начало. */
+export function shiftOf(timestamp, occurrences) {
+  let found = null
+  for (const occurrence of occurrences) {
+    if (timestamp >= occurrence.start && timestamp < occurrence.end) found = occurrence
+  }
+  return found
+}
+
+function readShiftState(file) {
+  try {
+    const raw = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')))
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { version: SHIFT_STATE_VERSION, since: null, postedShifts: {} }
+    }
+    const since = typeof raw.since === 'string' && Number.isFinite(Date.parse(raw.since))
+      ? raw.since
+      : null
+    const postedShifts = raw.postedShifts && typeof raw.postedShifts === 'object'
+      && !Array.isArray(raw.postedShifts)
+      ? raw.postedShifts
+      : {}
+    return { version: SHIFT_STATE_VERSION, since, postedShifts }
+  } catch {
+    return { version: SHIFT_STATE_VERSION, since: null, postedShifts: {} }
+  }
+}
+
+function writeShiftState(file, state) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const temporary = file + '.tmp'
+  fs.writeFileSync(temporary, JSON.stringify({
+    version: SHIFT_STATE_VERSION,
+    since: state.since || null,
+    postedShifts: state.postedShifts || {},
+  }, null, 2) + '\n')
+  fs.renameSync(temporary, file)
+}
+
 // ── тик ─────────────────────────────────────────────────────────────────────
 
 function defaultDeps(options, paths, settings) {
@@ -506,6 +666,8 @@ export async function tick(options = {}) {
     lastDayBefore: state.lastDay,
     lastDayAfter: state.lastDay,
     days: [],
+    shifts: [],
+    since: null,
     skippedDays: [],
     unmapped: [],
     note: '',
@@ -525,6 +687,11 @@ export async function tick(options = {}) {
   const repoOf = options.deps && typeof options.deps.repoOf === 'function'
     ? options.deps.repoOf
     : repoOfDirectory
+
+  const windowsByProject = loadShiftWindows(settings)
+  if (windowsByProject !== null) {
+    return tickByShifts({ options, now, paths, settings, deps, repoOf, windowsByProject, result })
+  }
 
   let planned
   if (options.day) {
@@ -726,6 +893,265 @@ export async function tick(options = {}) {
   return result
 }
 
+/**
+ * Сменный режим: одна запись на проект и закрытое окно смены из `projects.json`.
+ *
+ * Состояние v3 помнит момент включения (`since`) и уже записанные смены. Смены,
+ * начавшиеся до включения, не трогаются: иначе уже отправленный дневной остаток
+ * записался бы второй раз. Токены вне окон не теряются молча — они считаются в
+ * `outside`, но отдельной строки не получают: это не смена из настроек.
+ */
+async function tickByShifts({ options, now, paths, settings, deps, repoOf, windowsByProject, result }) {
+  const state = readShiftState(paths.state)
+  const maxDays = options.maxDays || DEFAULT_MAX_DAYS
+  const nowMs = now.getTime()
+  if (state.since === null) {
+    state.since = options.dryRun
+      ? new Date(nowMs - maxDays * DAY_MS).toISOString()
+      : now.toISOString()
+    if (!options.dryRun) writeShiftState(paths.state, state)
+  }
+  result.since = state.since
+  result.lastDayAfter = state.since
+
+  const sinceMs = options.day ? dayStart(options.day) : Date.parse(state.since)
+  const fromMs = Math.max(Number.isFinite(sinceMs) ? sinceMs : nowMs, nowMs - maxDays * DAY_MS)
+
+  let webProjects
+  try {
+    webProjects = await deps.loadWebProjects()
+    if (!Array.isArray(webProjects) || webProjects.length === 0) {
+      result.error = 'в вебе нет проектов — смены не закрыты'
+      return result
+    }
+  } catch (error) {
+    result.error = errorText(error)
+    return result
+  }
+
+  const targets = new Map()
+  for (const project of webProjects) {
+    const repo = normalizeRepo(project && project.repo_url)
+    if (!repo || targets.has(repo)) continue
+    targets.set(repo, { project })
+  }
+
+  const occurrencesByProject = new Map()
+  const allOccurrences = []
+  for (const entry of targets.values()) {
+    const windows = windowsForProject(windowsByProject, entry.project)
+    const occurrences = shiftOccurrences(windows, fromMs, nowMs)
+    if (occurrences.length === 0) continue
+    occurrencesByProject.set(String(entry.project.id), occurrences)
+    allOccurrences.push(...occurrences)
+  }
+  if (allOccurrences.length === 0) {
+    result.note = 'закрытых смен нет'
+    return result
+  }
+  allOccurrences.sort((left, right) => left.start - right.start)
+  const earliest = allOccurrences[0].start
+
+  let opencode
+  try {
+    const opencodeDeps = options.deps || {}
+    if (typeof opencodeDeps.loadOpencode === 'function') {
+      opencode = await opencodeDeps.loadOpencode(earliest)
+    } else {
+      const service = opencodeDeps.service || serviceClient(deps.serviceFile)
+      opencode = await loadOpencode(service, earliest, deps.fetchImpl)
+    }
+  } catch (error) {
+    result.error = errorText(error)
+    return result
+  }
+
+  const injectedRepo = options.deps && typeof options.deps.repoOf === 'function'
+  if (!injectedRepo && (opencode.sessions || []).length > 0 && !gitAvailable()) {
+    result.error = 'git не найден — привязать сессии к проектам нельзя, смена не закрыта'
+    return result
+  }
+
+  const projects = Array.isArray(opencode.projects) ? opencode.projects : []
+  const repoCache = new Map()
+  const projectOf = (session) => {
+    const project = opencodeProjectOf(session, projects)
+    const canonical = project ? project.canonical
+      : (session && session.location && session.location.directory) || null
+    if (!canonical) return null
+    const key = project ? project.id : String(canonical)
+    if (!repoCache.has(key)) repoCache.set(key, normalizeRepo(repoOf(canonical)))
+    return { project: project || { id: key, canonical }, repo: repoCache.get(key) }
+  }
+
+  const usage = new Map()
+  const unmapped = new Map()
+  let outside = 0
+
+  for (const session of opencode.sessions || []) {
+    const updated = session && session.time && typeof session.time.updated === 'number'
+      ? session.time.updated
+      : null
+    if (updated !== null && updated < earliest) continue
+    const created = session && session.time && typeof session.time.created === 'number'
+      ? session.time.created
+      : null
+    if (created !== null && created >= nowMs) continue
+    const resolved = projectOf(session)
+    if (!resolved) {
+      const place = (session && session.location && session.location.directory) || (session && session.projectID)
+      if (place) unmapped.set(place, (unmapped.get(place) || 0) + 1)
+      continue
+    }
+    const target = targets.get(resolved.repo)
+    if (!target) {
+      const place = (session && session.location && session.location.directory)
+        || (resolved.project && resolved.project.canonical)
+        || (session && session.projectID)
+      if (place) unmapped.set(place, (unmapped.get(place) || 0) + 1)
+      continue
+    }
+    const occurrences = occurrencesByProject.get(String(target.project.id))
+    if (!occurrences) continue
+
+    let messages
+    try {
+      messages = await opencode.messagesOf(session)
+    } catch (error) {
+      result.error = 'ходы сессии ' + session.id + ': ' + errorText(error)
+      return result
+    }
+    for (const message of Array.isArray(messages) ? messages : []) {
+      const moment = message && message.time && message.time.created
+      if (typeof moment !== 'number' || moment < fromMs || moment >= nowMs) continue
+      const occurrence = shiftOf(moment, occurrences)
+      if (occurrence === null) {
+        outside += 1
+        continue
+      }
+      const key = occurrence.key + '|' + String(target.project.id)
+      const current = usage.get(key)
+      if (current) {
+        addTokens(current.tokens, message.tokens)
+      } else {
+        usage.set(key, {
+          occurrence,
+          target,
+          tokens: addTokens(emptyTokens(), message.tokens),
+        })
+      }
+    }
+  }
+
+  result.unmapped = [...unmapped.entries()]
+    .map(([directory, sessions]) => ({ directory, sessions }))
+    .sort((left, right) => right.sessions - left.sessions)
+  result.outside = outside
+
+  const byShift = new Map()
+  for (const entry of usage.values()) {
+    const current = byShift.get(entry.occurrence.key) || {
+      occurrence: entry.occurrence,
+      projects: [],
+    }
+    current.projects.push(entry)
+    byShift.set(entry.occurrence.key, current)
+  }
+
+  const ordered = [...byShift.values()].sort(
+    (left, right) => left.occurrence.start - right.occurrence.start,
+  )
+  for (const group of ordered) {
+    const item = { shift: group.occurrence.key, day: group.occurrence.spentOn, projects: [], pending: 0 }
+    for (const entry of group.projects) {
+      const projectId = entry.target.project.id
+      const projectKey = String(projectId)
+      const code = entry.target.project.code || projectKey
+      const tokens = contractTokens(entry.tokens)
+      const record = { code, projectId, tokens }
+
+      if (!hasContractTokens(tokens)) {
+        item.projects.push({ ...record, status: 'unchanged' })
+        continue
+      }
+      if (state.postedShifts[group.occurrence.key]?.[projectKey]) {
+        item.projects.push({ ...record, status: 'unchanged' })
+        continue
+      }
+      if (noPrices(entry.target.project)) {
+        item.projects.push({ ...record, status: 'skipped', reason: 'цены проекта не заполнены' })
+        state.postedShifts[group.occurrence.key] = {
+          ...(state.postedShifts[group.occurrence.key] || {}),
+          [projectKey]: true,
+        }
+        if (!options.dryRun) writeShiftState(paths.state, state)
+        continue
+      }
+      if (options.dryRun) {
+        item.projects.push({ ...record, status: 'would-post' })
+        continue
+      }
+
+      let response
+      try {
+        response = await deps.postExpense(projectId, {
+          spent_on: group.occurrence.spentOn,
+          tokens,
+          agent_code: AGENT_CODE,
+        })
+      } catch (error) {
+        item.projects.push({ ...record, status: 'error', reason: errorText(error) })
+        item.pending += 1
+        continue
+      }
+      const body = response && response.body ? response.body : {}
+      const detail = body && body.detail ? body.detail : (body && body.message ? body.message : '')
+      if (response.status >= 200 && response.status < 300) {
+        state.postedShifts[group.occurrence.key] = {
+          ...(state.postedShifts[group.occurrence.key] || {}),
+          [projectKey]: true,
+        }
+        writeShiftState(paths.state, state)
+        item.projects.push({ ...record, status: 'sent', expenseId: body.id || null, amount: body.amount || null })
+        continue
+      }
+      const terminal = terminalStatus(response.status, detail)
+      if (terminal) {
+        state.postedShifts[group.occurrence.key] = {
+          ...(state.postedShifts[group.occurrence.key] || {}),
+          [projectKey]: true,
+        }
+        writeShiftState(paths.state, state)
+        item.projects.push({ ...record, ...terminal })
+      } else {
+        item.projects.push({
+          ...record,
+          status: 'error',
+          reason: 'HTTP ' + response.status + (detail ? ': ' + detail : ''),
+        })
+        item.pending += 1
+      }
+    }
+    result.shifts.push(item)
+  }
+
+  // Старые отметки не нужны: смены за пределами догона уже не пересматриваются.
+  const cutoff = dayKey(new Date(nowMs - maxDays * DAY_MS))
+  let cleaned = false
+  for (const key of Object.keys(state.postedShifts)) {
+    if (key.slice(0, 10) < cutoff) {
+      delete state.postedShifts[key]
+      cleaned = true
+    }
+  }
+  if (cleaned && !options.dryRun) writeShiftState(paths.state, state)
+
+  if (result.shifts.some((item) => item.pending > 0)) {
+    result.error = 'часть смен не записалась — остались на следующий тик'
+  }
+  return result
+}
+
 // ── CLI ─────────────────────────────────────────────────────────────────────
 
 function parseArgs(argv) {
@@ -789,7 +1215,7 @@ function printHelp() {
   console.log([
     'node opencode/expenses.mjs [ключи]',
     '',
-    'Собирает расход OpenCode (включая сегодняшний день) и дописывает прирост в журнал',
+    'Собирает расход OpenCode по сменам из настроек и дописывает в журнал',
     '',
     'Вход:',
     '  --config-dir <путь>   каталог конфигурации OpenCode (по умолчанию ~/.config/opencode)',
@@ -801,7 +1227,7 @@ function printHelp() {
     '  --dsh-profile <имя>   профиль DSH (по умолчанию desktop)',
     '',
     'Поведение:',
-    '  --day <ГГГГ-ММ-ДД>    обработать один день (даже если он уже в состоянии)',
+    '  --day <ГГГГ-ММ-ДД>    обработать смены одного дня (даже если они уже в состоянии)',
     '  --max-days <n>        сколько суток догонять после простоя (по умолчанию ' + DEFAULT_MAX_DAYS + ')',
     '  --dry-run             показать прирост, ничего не отправляя',
     '  --json                машинный вывод: одна строка JSON',
@@ -816,14 +1242,21 @@ function printResult(result, asJson) {
     console.log(JSON.stringify(result))
     return
   }
-  if (result.error && result.days.length === 0) {
+  const items = Array.isArray(result.shifts) && result.shifts.length > 0
+    ? result.shifts
+    : result.days
+  const itemKey = Array.isArray(result.shifts) && result.shifts.length > 0 ? 'shift' : 'day'
+  if (result.error && items.length === 0) {
     console.log('expenses: не выполнено — ' + result.error)
     return
   }
+  const state = result.since || result.lastDayAfter || 'нет'
   console.log('expenses: ' + (result.dryRun ? 'предпросмотр' : 'готово')
-    + ' · состояние ' + (result.lastDayAfter || 'нет') + (result.note ? ' · ' + result.note : ''))
-  for (const item of result.days) {
-    console.log('  ' + item.day + (item.pending > 0 ? ' — осталось на следующий тик' : ''))
+    + ' · состояние ' + state + (result.note ? ' · ' + result.note : ''))
+  for (const item of items) {
+    const title = item[itemKey] || item.day
+    console.log('  ' + title + (item.day && item.day !== title ? ' → ' + item.day : '')
+      + (item.pending > 0 ? ' — осталось на следующий тик' : ''))
     for (const project of item.projects) {
       const tokens = project.tokens
         ? ' in ' + project.tokens.in + ' out ' + project.tokens.out
@@ -834,6 +1267,7 @@ function printResult(result, asJson) {
     }
   }
   if (result.skippedDays.length > 0) console.log('  пропущены (--max-days): ' + result.skippedDays.join(', '))
+  if (result.outside > 0) console.log('  ходов вне смен: ' + result.outside)
   if (result.unmapped.length > 0) {
     for (const item of result.unmapped.slice(0, 5)) {
       console.log('  вне реестра: ' + item.directory + ' (' + item.sessions + ')')
@@ -881,7 +1315,8 @@ async function main() {
   if (options.watch) return runWatch(options)
   const result = await tick(options)
   printResult(result, options.json)
-  return result.error && result.days.length === 0 ? 1 : (result.days.some((day) => day.pending > 0) ? 1 : 0)
+  const items = Array.isArray(result.shifts) && result.shifts.length > 0 ? result.shifts : result.days
+  return result.error && items.length === 0 ? 1 : (items.some((item) => item.pending > 0) ? 1 : 0)
 }
 
 const invoked = process.argv[1] ? path.resolve(process.argv[1]) : ''
