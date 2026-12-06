@@ -554,7 +554,9 @@ export function shiftOccurrences(windows, fromMs, toMs) {
       const start = new Date(year, month - 1, date, Math.floor(window.start / 60), window.start % 60)
       const end = new Date(year, month - 1, date, Math.floor(window.stop / 60), window.stop % 60)
       if (window.stop <= window.start) end.setDate(end.getDate() + 1)
-      if (start.getTime() < fromMs || end.getTime() > toMs) continue
+      // Окно, начавшееся до включения, но ещё не закрытое, берём хвостом: ходы до
+      // `fromMs` отсеются, а остаток смены не потеряется при переходе.
+      if (end.getTime() <= fromMs || end.getTime() > toMs) continue
       const key = day + 'T' + clockText(window.start)
       found.set(key, {
         key,
