@@ -154,13 +154,13 @@ export default function StepWizardDialog({
       .map((code) => ({ value: code, title: code })),
     {
       value: 'by-area',
-      title: 'По половине работы',
+      title: RESOLVER_TITLES['by-area'] ?? 'by-area',
       code: 'by-area',
       note: 'Роль подставит диспетчер по метке area:*.',
     },
     {
       value: 'by-findings',
-      title: 'По замечаниям',
+      title: RESOLVER_TITLES['by-findings'] ?? 'by-findings',
       code: 'by-findings',
       note: 'Исполнитель тот, чей тест провалился.',
     },
@@ -312,6 +312,8 @@ export default function StepWizardDialog({
       title={STEP_HEADINGS[step - 1] ?? 'Новая ступень'}
       onClose={onClose}
       busy={false}
+      closeOnEscape={openPicker === null}
+      onEscape={openPicker === null ? undefined : () => setOpenPicker(null)}
       actions={
         <>
           <span className="dialog__step-note">Шаг {step} из {TOTAL_STEPS}</span>
