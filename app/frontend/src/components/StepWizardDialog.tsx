@@ -28,7 +28,8 @@ import {
 import { KIND_TITLES, RESOLVER_TITLES } from '../api/processGraph';
 import Dialog from './Dialog';
 import { RulePicker, toggleTag } from './DepartmentProcess';
-import { type InsertStepInput, PLACE_OVERFLOW, nextStepId, planStepPlacement } from './processSteps';
+import { OUTCOME_DROP_HINT, OUTCOME_PUT_HINT } from './processRuleTexts';
+import { type InsertStepInput, nextStepId, planStepPlacement } from './processSteps';
 
 /** Заголовки шагов — по одному на пункт шаговой линейки. */
 const STEP_TITLES = ['Кто выполняет', 'Когда срабатывает', 'Что меняет', 'Проверка'] as const;
@@ -42,10 +43,6 @@ const STEP_HEADINGS = [
 ] as const;
 
 const TOTAL_STEPS = STEP_TITLES.length;
-
-/** Подсказка панели исходов: что означает набор имён. */
-const OUTCOME_PUT_HINT = 'Эти метки появятся у тикета, если агент назовёт этот исход.';
-const OUTCOME_DROP_HINT = 'Эти метки уйдут у тикета, если агент назовёт этот исход.';
 
 /**
  * Исполнитель «по отделу»: агент большинства включённых ступеней-сессий документа.
@@ -115,13 +112,14 @@ export default function StepWizardDialog({
   guards: ProcessGuard[];
   agents: Agent[];
   onClose: () => void;
-  /** Вставить ступень; `false` — не влезла (мастер покажет причину и останется открыт). */
-  onAdd: (input: InsertStepInput) => boolean;
+  /** Вставить ступень; мастер закрывает себя сам, когда вставка удалась. */
+  onAdd: (input: InsertStepInput) => void;
 }): JSX.Element {
+  const defaultAgent = defaultAgentCode(document);
   const [step, setStep] = useState(1);
   const [title, setTitle] = useState('');
   const [role, setRole] = useState<ProcessStepRole>(null);
-  const [agent, setAgent] = useState<string | null>(() => defaultAgentCode(document));
+  const [agent, setAgent] = useState<string | null>(defaultAgent);
   const [when, setWhen] = useState<string[]>([]);
   const [unless, setUnless] = useState<string[]>([]);
   const [put, setPut] = useState<string[]>([]);
@@ -129,15 +127,20 @@ export default function StepWizardDialog({
   const [guard, setGuard] = useState<string | null>(null);
   const [outcomes, setOutcomes] = useState<ProcessOutcome[]>([]);
   const [afterId, setAfterId] = useState<string | null>(null);
-  const [errors, setErrors] = useState<{ title?: string; when?: string; overflow?: string }>({});
+  const [errors, setErrors] = useState<{ title?: string; when?: string }>({});
   /** Открытая панель чипсов исхода: ключ `outcome:<index>:<put|drop>`. */
   const [openPicker, setOpenPicker] = useState<string | null>(null);
   const [tagQuery, setTagQuery] = useState('');
 
-  const defaultAgent = defaultAgentCode(document);
   const agentOptions = agents.filter((item) => item.code !== 'dsh');
   const knownAgent = agent === null || agentOptions.some((item) => item.code === agent);
   const kind = role === null ? 'auto' : 'session';
+  /**
+   * У «авто»-ступени исполнителя нет: роль «— нет —» значит «только метки». Агент,
+   * выбранный до этого, в документ не уходит — иначе поллер пропустил бы ступень,
+   * хотя карточка обещает, что её никто не выполняет.
+   */
+  const stepAgent = role === null ? null : agent;
 
   const nextId = nextStepId(document.steps);
   const placement = planStepPlacement(document, afterId);
@@ -175,7 +178,7 @@ export default function StepWizardDialog({
     title: title.trim() === '' ? 'новая ступень' : title.trim(),
     kind,
     role,
-    agent,
+    agent: stepAgent,
     when,
     unless,
     put,
@@ -235,14 +238,13 @@ export default function StepWizardDialog({
       return;
     }
     if (!placement.ok) {
-      setErrors({ overflow: placement.error });
       return;
     }
-    const added = onAdd({
+    onAdd({
       title: title.trim(),
       kind,
       role,
-      agent,
+      agent: stepAgent,
       when,
       unless,
       put,
@@ -251,9 +253,6 @@ export default function StepWizardDialog({
       guard,
       afterId,
     });
-    if (!added) {
-      setErrors({ overflow: PLACE_OVERFLOW });
-    }
   };
 
   /** Строка о месте в порядке — та же, что увидит человек в таблице после вставки. */
@@ -292,7 +291,7 @@ export default function StepWizardDialog({
     }
   }
 
-  const agentTitle = agent === null ? 'Диспетчер' : (agents.find((item) => item.code === agent)?.title ?? agent);
+  const agentTitle = stepAgent === null ? 'Диспетчер' : (agents.find((item) => item.code === stepAgent)?.title ?? stepAgent);
 
   const tagChips = (names: string[], variant?: string): JSX.Element =>
     names.length === 0 ? (
@@ -401,34 +400,42 @@ export default function StepWizardDialog({
             </p>
 
             <div className="dialog__place">
-              <label className="field" htmlFor="wizard-agent">
-                <span className="field__label">Исполнитель ступени</span>
-                <select
-                  id="wizard-agent"
-                  className="field__input"
-                  data-testid="step-wizard-agent"
-                  value={agent ?? ''}
-                  onChange={(event) =>
-                    setAgent(event.target.value === '' ? null : event.target.value)
-                  }
-                >
-                  <option value="">Диспетчер</option>
-                  {agentOptions.map((item) => (
-                    <option key={item.code} value={item.code}>
-                      {item.title} ({item.code}){item.enabled ? '' : ' — выключен'}
-                    </option>
-                  ))}
-                  {!knownAgent && agent !== null && (
-                    <option value={agent} disabled>
-                      {agent} — не найден
-                    </option>
-                  )}
-                </select>
-              </label>
-              <p className="dialog__order">
-                По отделу: <b>{defaultAgent ?? 'Диспетчер'}</b> — у большинства включённых
-                ступеней-сессий
-              </p>
+              {role === null ? (
+                <p className="dialog__order" data-testid="step-wizard-agent-none">
+                  Исполнителя нет — ступень только меняет метки
+                </p>
+              ) : (
+                <>
+                  <label className="field" htmlFor="wizard-agent">
+                    <span className="field__label">Исполнитель ступени</span>
+                    <select
+                      id="wizard-agent"
+                      className="field__input"
+                      data-testid="step-wizard-agent"
+                      value={agent ?? ''}
+                      onChange={(event) =>
+                        setAgent(event.target.value === '' ? null : event.target.value)
+                      }
+                    >
+                      <option value="">Диспетчер</option>
+                      {agentOptions.map((item) => (
+                        <option key={item.code} value={item.code}>
+                          {item.title} ({item.code}){item.enabled ? '' : ' — выключен'}
+                        </option>
+                      ))}
+                      {!knownAgent && agent !== null && (
+                        <option value={agent} disabled>
+                          {agent} — не найден
+                        </option>
+                      )}
+                    </select>
+                  </label>
+                  <p className="dialog__order">
+                    По отделу: <b>{defaultAgent ?? 'Диспетчер'}</b> — у большинства включённых
+                    ступеней-сессий
+                  </p>
+                </>
+              )}
             </div>
 
             <p className="dialog__subhead">Роль на ступени</p>
@@ -739,8 +746,14 @@ export default function StepWizardDialog({
               <div className="review__row">
                 <span className="review__key">Исполнитель</span>
                 <p className="review__val">
-                  <code>{agent ?? 'dsh'}</code> · {agentTitle}
-                  {agent === defaultAgent ? ' · по отделу' : ''}
+                  {role === null ? (
+                    'Исполнителя нет'
+                  ) : (
+                    <>
+                      <code>{stepAgent ?? 'dsh'}</code> · {agentTitle}
+                      {stepAgent === defaultAgent ? ' · по отделу' : ''}
+                    </>
+                  )}
                 </p>
               </div>
               <div className="review__row">

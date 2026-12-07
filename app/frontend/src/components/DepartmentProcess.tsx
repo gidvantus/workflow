@@ -43,6 +43,7 @@ import { KIND_TITLES, RESOLVER_TITLES } from '../api/processGraph';
 import Dialog from './Dialog';
 import StepWizardDialog from './StepWizardDialog';
 import { insertStep, removeStep, type InsertStepInput } from './processSteps';
+import { OUTCOME_DROP_HINT, OUTCOME_PUT_HINT } from './processRuleTexts';
 
 type ProcessState =
   | { status: 'loading' }
@@ -56,10 +57,10 @@ type ProcessState =
   | { status: 'error'; text: string };
 
 /** Четыре поля правила ступени, которые правятся мультиселектом. */
-export type PickerField = 'when' | 'unless' | 'put' | 'drop';
+type PickerField = 'when' | 'unless' | 'put' | 'drop';
 
 /** Подписи полей — дословно из комментария `7347020809`; «взятие» сохранено намеренно. */
-export const RULE_TITLES: Record<PickerField, string> = {
+const RULE_TITLES: Record<PickerField, string> = {
   when: 'Задача будет взята если',
   unless: 'Задача не будет взята если',
   put: 'Ставит при взятие в работу',
@@ -386,17 +387,16 @@ export default function DepartmentProcess({
    * Вставка из мастера: документ собирается в браузере, на сервер уйдёт только по
    * «Сохранить». Отказ (нет порядка) мастер показывает сам, не закрываясь.
    */
-  const handleAddStep = (input: InsertStepInput): boolean => {
+  const handleAddStep = (input: InsertStepInput) => {
     if (document === null) {
-      return false;
+      return;
     }
     const result = insertStep(document, input);
     if (!result.ok) {
-      return false;
+      return;
     }
     edit(result.document);
     setWizardOpen(false);
-    return true;
   };
 
   const removeTarget =
@@ -825,7 +825,7 @@ export default function DepartmentProcess({
                           <RulePicker
                             field="put"
                             title="Ставит после работы"
-                            hint="Эти метки появятся у тикета, если агент назовёт этот исход."
+                            hint={OUTCOME_PUT_HINT}
                             testId={`process-outcome-put-${outcomeIndex}`}
                             step={step}
                             value={outcome.put}
@@ -843,7 +843,7 @@ export default function DepartmentProcess({
                           <RulePicker
                             field="drop"
                             title="Снимает после работы"
-                            hint="Эти метки уйдут у тикета, если агент назовёт этот исход."
+                            hint={OUTCOME_DROP_HINT}
                             testId={`process-outcome-drop-${outcomeIndex}`}
                             step={step}
                             value={outcome.drop}

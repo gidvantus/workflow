@@ -3280,6 +3280,16 @@ body {
     grid-area: extra;
   }
 
+  .proc-step__remove {
+    grid-area: remove;
+    margin-top: 0;
+    justify-self: end;
+  }
+
+  .proc-outcomes {
+    grid-area: outcomes;
+  }
+
   .proc-rules {
     grid-area: rules;
     grid-template-columns: minmax(0, 1fr);
