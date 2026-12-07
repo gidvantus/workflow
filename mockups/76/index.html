@@ -792,6 +792,8 @@ body {
 
 .states { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; }
 .states .card { height: 100%; }
+.states--top { align-items: start; }
+.states--top .card { height: auto; }
 
 .state__body { display: flex; flex-direction: column; gap: 0.5rem; padding: 1rem 1.125rem 1.25rem; }
 .state__title { margin: 0; font-size: 0.8125rem; font-weight: 600; }
@@ -1338,6 +1340,81 @@ body {
 
 .card__body { display: flex; flex-direction: column; gap: 0.625rem; padding: 1rem 1.125rem 1.25rem; }
 .panel__caption { margin: 0; padding: 0.75rem 1.125rem 0.5rem; font-size: 0.75rem; color: var(--muted); }
+
+/* ---------- #76: исходы мастера и удаления ---------- */
+
+/* Кадр исхода — фрагмент вкладки: остальные строки таблицы не менялись, их не рисуем. */
+.shot--proc { max-width: 62rem; }
+
+/* Последовательность порядков. Рамка вокруг нового числа — пометка макета,
+   в продукте числа выглядят одинаково. */
+.seq { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; margin: 0; }
+
+.seq__n {
+  padding: 0.0625rem 0.4375rem;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  color: var(--muted);
+  background-color: var(--band);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.seq__n--new { color: var(--ink); font-weight: 600; background-color: var(--panel); border-color: var(--ink); }
+.seq__sep { font-size: 0.75rem; color: var(--muted-2); }
+
+/* Расчёт порядка: место вставки, соседи, что получится. */
+.orders { margin: 0; border-top: 1px solid var(--line); }
+
+.orders__row {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr) 7rem;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.4375rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.orders__row--head { font-size: 0.6875rem; color: var(--muted); }
+.orders__row:last-child { border-bottom: 0; }
+.orders__key { color: var(--muted); }
+
+.orders__out {
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.code-line {
+  margin: 0;
+  padding: 0.5rem 0.625rem;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  background-color: var(--band);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+/* Вставка при переполнении: кнопка на месте, причина отказа — над ней. */
+.proc-add[disabled] { color: var(--muted-2); cursor: not-allowed; background-color: transparent; }
+.proc-add[disabled] .proc-add__plus { background-color: var(--muted-2); }
+
+.proc-fragment__note { margin: 0; padding: 0.625rem 1.125rem; font-size: 0.75rem; line-height: 1.5; color: var(--muted); }
+
+@container shot (max-width: 600px) {
+  .orders__row { grid-template-columns: minmax(0, 1fr) auto; }
+  .orders__row--head { display: none; }
+  .orders__key { grid-row: 1; grid-column: 1; }
+  .orders__out { grid-row: 1; grid-column: 2; }
+  .orders__seq { grid-row: 2; grid-column: 1 / -1; }
+}
 
 @container shot (max-width: 1150px) {
   .rolecards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2114,6 +2191,447 @@ body {
           Отказ стоит над таблицей и висит до следующего сохранения. Введённое не сбрасывается:
           человек правит ту ступень, которую ругал сервер.
         </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="shot shot--proc">
+  <p class="shot__caption">
+    <strong>Кадр 5 — исход мастера: ступень уже в таблице, но ещё не на сервере</strong>
+    «Добавить ступень» на шаге 4 закрывает мастер и вставляет строку между «Бэкенд» (421) и
+    «Фронтенд» (481): `step-1`, порядок 451, вид «сессия», роль `tester`, исполнитель `opencode`.
+    Условных исходов у новой ступени нет — работает откат «по роли». Полоса говорит
+    «Не сохранено»: документ уйдёт на сервер только по «Сохранить».
+  </p>
+
+  <div class="card proc">
+    <div class="card__head">
+      <div>
+        <h2 class="card__title">Ступени конвейера</h2>
+        <p class="card__meta">Фрагмент: соседи новой ступени. Остальные строки не изменились.</p>
+      </div>
+      <div class="card__tools"><p class="chip">14 ступеней · 8 агентов</p></div>
+    </div>
+
+    <p class="proc__legend">
+      <b>Задача будет взята если</b> стоят все эти теги ·
+      <b>Задача не будет взята если</b> стоит хотя бы один из них ·
+      <b>Ставит при взятие в работу</b> и <b>Снимает при взятие в работу</b> — что меняется у тикета, когда ступень его взяла.
+    </p>
+
+    <ul class="proc-steps">
+      <li class="proc-step" data-testid="process-step-row" data-step-id="dev-backend">
+        <label class="proc-step__enabled checkbox"><input type="checkbox" checked aria-label="Ступень «Бэкенд» включена" data-testid="process-step-enabled"></label>
+        <span class="proc-step__num"><input type="number" value="421" min="1" max="999" aria-label="Порядок ступени «Бэкенд»" data-testid="process-step-priority"></span>
+        <button class="agent" type="button" aria-haspopup="listbox" aria-label="Агент ступени «Бэкенд»: Бэкенд-разработчик (dev-backend)" data-testid="process-step-agent">
+          <span class="agent__mark" aria-hidden="true">Б</span>
+          <span class="agent__text"><span class="agent__name">Бэкенд-разработчик</span><span class="agent__code">dev-backend</span></span>
+        </button>
+        <span class="proc-step__main">
+          <input class="proc-step__title" value="Бэкенд" aria-label="Название ступени dev-backend" data-testid="process-step-title">
+          <span class="proc-step__meta"><code>dev-backend</code><span class="dot">·</span>сессия</span>
+        </span>
+        <span class="proc-step__extra">
+          <label class="proc-mini"><span>страж</span><select aria-label="Страж ступени «Бэкенд»" data-testid="process-step-guard"><option>Выдача</option><option>— нет —</option></select></label>
+          <label class="proc-mini"><span>роль</span><select aria-label="Роль ступени «Бэкенд»" data-testid="process-step-role"><option>dev-backend</option><option>— нет —</option></select></label>
+        </span>
+        <button class="icon-btn proc-step__remove" type="button" aria-label="Удалить ступень «Бэкенд»" data-testid="process-step-remove">×</button>
+        <div class="proc-rules">
+          <div class="rule">
+            <span class="rule__label">Задача будет взята если</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-when" aria-label="Задача будет взята если: ready-for-dev, area:backend">
+              <span class="tag">ready-for-dev</span><span class="tag">area:backend</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Задача не будет взята если</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-unless" aria-label="Задача не будет взята если: in-progress, for-code-review, ready-for-test, tested, test-failed">
+              <span class="tag tag--unless">in-progress</span>
+              <span class="tag tag--unless">for-code-review</span>
+              <span class="tag tag--more" aria-hidden="true">+3</span>
+              <span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Ставит при взятие в работу</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-put" aria-label="Ставит при взятие в работу: in-progress">
+              <span class="tag tag--put">in-progress</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Снимает при взятие в работу</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-drop" aria-label="Снимает при взятие в работу: ready-for-dev">
+              <span class="tag tag--drop">ready-for-dev</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+        </div>
+        <span class="proc-outcomes-line">Исходы <b>— по роли</b></span>
+      </li>
+
+      <li class="proc-step" data-testid="process-step-row" data-step-id="step-1">
+        <label class="proc-step__enabled checkbox"><input type="checkbox" checked aria-label="Ступень «Проверка миграций» включена" data-testid="process-step-enabled"></label>
+        <span class="proc-step__num"><input type="number" value="451" min="1" max="999" aria-label="Порядок ступени «Проверка миграций»" data-testid="process-step-priority"></span>
+        <button class="agent" type="button" aria-haspopup="listbox" aria-label="Агент ступени «Проверка миграций»: OpenCode (opencode)" data-testid="process-step-agent">
+          <span class="agent__mark" aria-hidden="true">O</span>
+          <span class="agent__text"><span class="agent__name">OpenCode</span><span class="agent__code">opencode</span></span>
+        </button>
+        <span class="proc-step__main">
+          <input class="proc-step__title" value="Проверка миграций" aria-label="Название ступени step-1" data-testid="process-step-title">
+          <span class="proc-step__meta"><code>step-1</code><span class="dot">·</span>сессия</span>
+        </span>
+        <span class="proc-step__extra">
+          <label class="proc-mini"><span>страж</span><select aria-label="Страж ступени «Проверка миграций»" data-testid="process-step-guard"><option>Есть что ревьюить</option><option>— нет —</option></select></label>
+          <label class="proc-mini"><span>роль</span><select aria-label="Роль ступени «Проверка миграций»" data-testid="process-step-role"><option>tester</option><option>— нет —</option></select></label>
+        </span>
+        <button class="icon-btn proc-step__remove" type="button" aria-label="Удалить ступень «Проверка миграций»" data-testid="process-step-remove">×</button>
+        <div class="proc-rules">
+          <div class="rule">
+            <span class="rule__label">Задача будет взята если</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-when" aria-label="Задача будет взята если: ready-for-test, area:backend">
+              <span class="tag">ready-for-test</span><span class="tag">area:backend</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Задача не будет взята если</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-unless" aria-label="Задача не будет взята если: in-progress, test-failed">
+              <span class="tag tag--unless">in-progress</span><span class="tag tag--unless">test-failed</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Ставит при взятие в работу</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-put" aria-label="Ставит при взятие в работу: tested">
+              <span class="tag tag--put">tested</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Снимает при взятие в работу</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-drop" aria-label="Снимает при взятие в работу: ready-for-test">
+              <span class="tag tag--drop">ready-for-test</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+        </div>
+        <span class="proc-outcomes-line">Исходы <b>— по роли</b></span>
+      </li>
+
+      <li class="proc-step" data-testid="process-step-row" data-step-id="dev-frontend">
+        <label class="proc-step__enabled checkbox"><input type="checkbox" checked aria-label="Ступень «Фронтенд» включена" data-testid="process-step-enabled"></label>
+        <span class="proc-step__num"><input type="number" value="481" min="1" max="999" aria-label="Порядок ступени «Фронтенд»" data-testid="process-step-priority"></span>
+        <button class="agent" type="button" aria-haspopup="listbox" aria-label="Агент ступени «Фронтенд»: Фронтенд-разработчик (dev-frontend)" data-testid="process-step-agent">
+          <span class="agent__mark" aria-hidden="true">Ф</span>
+          <span class="agent__text"><span class="agent__name">Фронтенд-разработчик</span><span class="agent__code">dev-frontend</span></span>
+        </button>
+        <span class="proc-step__main">
+          <input class="proc-step__title" value="Фронтенд" aria-label="Название ступени dev-frontend" data-testid="process-step-title">
+          <span class="proc-step__meta"><code>dev-frontend</code><span class="dot">·</span>сессия</span>
+        </span>
+        <span class="proc-step__extra">
+          <label class="proc-mini"><span>страж</span><select aria-label="Страж ступени «Фронтенд»" data-testid="process-step-guard"><option>Выдача</option><option>— нет —</option></select></label>
+          <label class="proc-mini"><span>роль</span><select aria-label="Роль ступени «Фронтенд»" data-testid="process-step-role"><option>dev-frontend</option><option>— нет —</option></select></label>
+        </span>
+        <button class="icon-btn proc-step__remove" type="button" aria-label="Удалить ступень «Фронтенд»" data-testid="process-step-remove">×</button>
+        <div class="proc-rules">
+          <div class="rule">
+            <span class="rule__label">Задача будет взята если</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-when" aria-label="Задача будет взята если: ready-for-dev, area:frontend">
+              <span class="tag">ready-for-dev</span><span class="tag">area:frontend</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Задача не будет взята если</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-unless" aria-label="Задача не будет взята если: in-progress, for-code-review, ready-for-test">
+              <span class="tag tag--unless">in-progress</span>
+              <span class="tag tag--unless">for-code-review</span>
+              <span class="tag tag--more" aria-hidden="true">+3</span>
+              <span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Ставит при взятие в работу</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-put" aria-label="Ставит при взятие в работу: in-progress">
+              <span class="tag tag--put">in-progress</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Снимает при взятие в работу</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-drop" aria-label="Снимает при взятие в работу: ready-for-dev">
+              <span class="tag tag--drop">ready-for-dev</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+        </div>
+        <span class="proc-outcomes-line">Исходы <b>— по роли</b></span>
+      </li>
+    </ul>
+
+    <p class="proc-fragment__note">Остальные строки выше и ниже не изменились.</p>
+
+    <button class="proc-add" type="button" data-testid="process-step-add">
+      <span class="proc-add__plus" aria-hidden="true">+</span>
+      Добавить ступень
+      <span class="proc-add__hint">мастер спросит роль, метки и порядок</span>
+    </button>
+
+    <div class="form-foot">
+      <div class="form-actions">
+        <p class="proc-saved proc-saved--dirty" data-testid="process-saved" aria-live="polite">Не сохранено</p>
+        <button class="btn" type="button" data-testid="process-reset">Сбросить к умолчанию</button>
+        <button class="btn btn--dark" type="button" data-testid="process-save">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="states states--top" style="margin-top: 1.25rem">
+    <div class="card">
+      <p class="panel__caption">После «Сохранить» — та же строка, документ на сервере</p>
+      <div class="form-foot">
+        <div class="form-actions">
+          <p class="proc-saved" aria-live="polite">Сохранено: ревизия 42</p>
+          <button class="btn" type="button">Сбросить к умолчанию</button>
+          <button class="btn btn--dark" type="button">Сохранить</button>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <p class="panel__caption">Что ушло в документ — <code>GET /process</code> отдаёт ту же строку</p>
+      <div class="card__body">
+        <p class="code-line">{ "id": "step-1", "priority": 451, "kind": "session", "role": "tester", "agent": "opencode" }</p>
+        <p class="dialog__hint">Мастер правит документ в браузере; новых ручек нет — уходит существующий <code>PUT</code> целиком.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="shot shot--proc">
+  <p class="shot__caption">
+    <strong>Кадр 6 — исход порядка: повторная вставка даёт середину, а не «+60»</strong>
+    «Встанет после» считает порядок по соседям. Вторая и третья вставка «после Бэкенд» делят
+    отрезок: 451 → 436 → 428. После последней «Продолжение» (721) — 781. «— в начало —»
+    перенумеровывает весь список в 61 + 60 · i и получает 30.
+  </p>
+
+  <div class="card">
+    <div class="card__head">
+      <div>
+        <h2 class="card__title">Расчёт порядка при добавлении</h2>
+        <p class="card__meta">Соседи — по возрастанию порядка; новое число обведено в ряду и вынесено в «Порядок». <code>id</code> — наименьший свободный: <code>step-1</code>, <code>step-2</code>, <code>step-3</code>.</p>
+      </div>
+      <div class="card__tools"><p class="chip">61 + 60 · i</p></div>
+    </div>
+    <div class="card__body">
+      <div class="orders">
+        <div class="orders__row orders__row--head">
+          <span>Встанет после</span>
+          <span>Соседи по порядку</span>
+          <span>Порядок</span>
+        </div>
+        <div class="orders__row">
+          <span class="orders__key">Бэкенд (421)</span>
+          <p class="orders__seq seq"><span class="seq__n">421</span><span class="seq__sep">·</span><span class="seq__n seq__n--new">451</span><span class="seq__sep">·</span><span class="seq__n">481</span></p>
+          <span class="orders__out">451</span>
+        </div>
+        <div class="orders__row">
+          <span class="orders__key">ещё раз Бэкенд (421)</span>
+          <p class="orders__seq seq"><span class="seq__n">421</span><span class="seq__sep">·</span><span class="seq__n seq__n--new">436</span><span class="seq__sep">·</span><span class="seq__n">451</span><span class="seq__sep">·</span><span class="seq__n">481</span></p>
+          <span class="orders__out">436</span>
+        </div>
+        <div class="orders__row">
+          <span class="orders__key">третий раз Бэкенд (421)</span>
+          <p class="orders__seq seq"><span class="seq__n">421</span><span class="seq__sep">·</span><span class="seq__n seq__n--new">428</span><span class="seq__sep">·</span><span class="seq__n">436</span><span class="seq__sep">·</span><span class="seq__n">451</span><span class="seq__sep">·</span><span class="seq__n">481</span></p>
+          <span class="orders__out">428</span>
+        </div>
+        <div class="orders__row">
+          <span class="orders__key">Продолжение (721, последняя)</span>
+          <p class="orders__seq seq"><span class="seq__n">721</span><span class="seq__sep">·</span><span class="seq__n seq__n--new">781</span></p>
+          <span class="orders__out">781</span>
+        </div>
+        <div class="orders__row">
+          <span class="orders__key">— в начало —</span>
+          <p class="orders__seq seq"><span class="seq__n">61</span><span class="seq__sep">·</span><span class="seq__n">121</span><span class="seq__sep">·</span><span class="seq__n">181</span><span class="seq__sep">…</span><span class="seq__n">781</span></p>
+          <span class="orders__out">30</span>
+        </div>
+      </div>
+      <p class="dialog__hint">
+        Перенумерация — правка формы: на сервер уходит только по «Сохранить», отмена —
+        перезагрузка страницы. Если новое число выходит за 999, ступень не добавляется.
+      </p>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top: 1.25rem">
+    <p class="panel__caption">Переполнение — вставка не происходит, причина над кнопкой</p>
+    <div class="card__body">
+      <p class="error" role="alert">Ступеней слишком много для этого порядка</p>
+      <p class="dialog__hint">Список уже занимает весь диапазон 1–999; сначала сдвиньте или удалите ступени.</p>
+      <button class="proc-add" type="button" disabled>
+        <span class="proc-add__plus" aria-hidden="true">+</span>
+        Добавить ступень
+      </button>
+    </div>
+  </div>
+</section>
+
+<section class="shot shot--proc">
+  <p class="shot__caption">
+    <strong>Кадр 7 — исход удаления: строки нет, соседи не сдвинулись</strong>
+    «×» на «Бэкенд» (421), подтверждение, и строки нет; порядки 451 и 481 остались прежними.
+    Полоса говорит «Не сохранено», пока не нажали «Сохранить». Удалить можно все ступени:
+    пустой процесс сервер принимает, «Добавить ступень» остаётся на месте таблицы.
+  </p>
+
+  <div class="card proc">
+    <div class="card__head">
+      <div>
+        <h2 class="card__title">Ступени конвейера</h2>
+        <p class="card__meta">Фрагмент: «Бэкенд» (421) убран, остальные строки не менялись.</p>
+      </div>
+      <div class="card__tools"><p class="chip">13 ступеней · 8 агентов</p></div>
+    </div>
+
+    <ul class="proc-steps">
+      <li class="proc-step" data-testid="process-step-row" data-step-id="step-1">
+        <label class="proc-step__enabled checkbox"><input type="checkbox" checked aria-label="Ступень «Проверка миграций» включена" data-testid="process-step-enabled"></label>
+        <span class="proc-step__num"><input type="number" value="451" min="1" max="999" aria-label="Порядок ступени «Проверка миграций»" data-testid="process-step-priority"></span>
+        <button class="agent" type="button" aria-haspopup="listbox" aria-label="Агент ступени «Проверка миграций»: OpenCode (opencode)" data-testid="process-step-agent">
+          <span class="agent__mark" aria-hidden="true">O</span>
+          <span class="agent__text"><span class="agent__name">OpenCode</span><span class="agent__code">opencode</span></span>
+        </button>
+        <span class="proc-step__main">
+          <input class="proc-step__title" value="Проверка миграций" aria-label="Название ступени step-1" data-testid="process-step-title">
+          <span class="proc-step__meta"><code>step-1</code><span class="dot">·</span>сессия</span>
+        </span>
+        <span class="proc-step__extra">
+          <label class="proc-mini"><span>страж</span><select aria-label="Страж ступени «Проверка миграций»" data-testid="process-step-guard"><option>Есть что ревьюить</option><option>— нет —</option></select></label>
+          <label class="proc-mini"><span>роль</span><select aria-label="Роль ступени «Проверка миграций»" data-testid="process-step-role"><option>tester</option><option>— нет —</option></select></label>
+        </span>
+        <button class="icon-btn proc-step__remove" type="button" aria-label="Удалить ступень «Проверка миграций»" data-testid="process-step-remove">×</button>
+        <div class="proc-rules">
+          <div class="rule">
+            <span class="rule__label">Задача будет взята если</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-when" aria-label="Задача будет взята если: ready-for-test, area:backend">
+              <span class="tag">ready-for-test</span><span class="tag">area:backend</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Задача не будет взята если</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-unless" aria-label="Задача не будет взята если: in-progress, test-failed">
+              <span class="tag tag--unless">in-progress</span><span class="tag tag--unless">test-failed</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Ставит при взятие в работу</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-put" aria-label="Ставит при взятие в работу: tested">
+              <span class="tag tag--put">tested</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Снимает при взятие в работу</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-drop" aria-label="Снимает при взятие в работу: ready-for-test">
+              <span class="tag tag--drop">ready-for-test</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+        </div>
+        <span class="proc-outcomes-line">Исходы <b>— по роли</b></span>
+      </li>
+
+      <li class="proc-step" data-testid="process-step-row" data-step-id="dev-frontend">
+        <label class="proc-step__enabled checkbox"><input type="checkbox" checked aria-label="Ступень «Фронтенд» включена" data-testid="process-step-enabled"></label>
+        <span class="proc-step__num"><input type="number" value="481" min="1" max="999" aria-label="Порядок ступени «Фронтенд»" data-testid="process-step-priority"></span>
+        <button class="agent" type="button" aria-haspopup="listbox" aria-label="Агент ступени «Фронтенд»: Фронтенд-разработчик (dev-frontend)" data-testid="process-step-agent">
+          <span class="agent__mark" aria-hidden="true">Ф</span>
+          <span class="agent__text"><span class="agent__name">Фронтенд-разработчик</span><span class="agent__code">dev-frontend</span></span>
+        </button>
+        <span class="proc-step__main">
+          <input class="proc-step__title" value="Фронтенд" aria-label="Название ступени dev-frontend" data-testid="process-step-title">
+          <span class="proc-step__meta"><code>dev-frontend</code><span class="dot">·</span>сессия</span>
+        </span>
+        <span class="proc-step__extra">
+          <label class="proc-mini"><span>страж</span><select aria-label="Страж ступени «Фронтенд»" data-testid="process-step-guard"><option>Выдача</option><option>— нет —</option></select></label>
+          <label class="proc-mini"><span>роль</span><select aria-label="Роль ступени «Фронтенд»" data-testid="process-step-role"><option>dev-frontend</option><option>— нет —</option></select></label>
+        </span>
+        <button class="icon-btn proc-step__remove" type="button" aria-label="Удалить ступень «Фронтенд»" data-testid="process-step-remove">×</button>
+        <div class="proc-rules">
+          <div class="rule">
+            <span class="rule__label">Задача будет взята если</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-when" aria-label="Задача будет взята если: ready-for-dev, area:frontend">
+              <span class="tag">ready-for-dev</span><span class="tag">area:frontend</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Задача не будет взята если</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-unless" aria-label="Задача не будет взята если: in-progress, for-code-review, ready-for-test">
+              <span class="tag tag--unless">in-progress</span>
+              <span class="tag tag--unless">for-code-review</span>
+              <span class="tag tag--more" aria-hidden="true">+3</span>
+              <span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Ставит при взятие в работу</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-put" aria-label="Ставит при взятие в работу: in-progress">
+              <span class="tag tag--put">in-progress</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div class="rule">
+            <span class="rule__label">Снимает при взятие в работу</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-drop" aria-label="Снимает при взятие в работу: ready-for-dev">
+              <span class="tag tag--drop">ready-for-dev</span><span class="multi__plus" aria-hidden="true">+</span>
+            </button>
+          </div>
+        </div>
+        <span class="proc-outcomes-line">Исходы <b>— по роли</b></span>
+      </li>
+    </ul>
+
+    <p class="proc-fragment__note">Остальные строки выше и ниже не изменились; порядки не перенумеровывались.</p>
+
+    <button class="proc-add" type="button" data-testid="process-step-add">
+      <span class="proc-add__plus" aria-hidden="true">+</span>
+      Добавить ступень
+      <span class="proc-add__hint">мастер спросит роль, метки и порядок</span>
+    </button>
+
+    <div class="form-foot">
+      <div class="form-actions">
+        <p class="proc-saved proc-saved--dirty" data-testid="process-saved" aria-live="polite">Не сохранено</p>
+        <button class="btn" type="button" data-testid="process-reset">Сбросить к умолчанию</button>
+        <button class="btn btn--dark" type="button" data-testid="process-save">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="states states--top" style="margin-top: 1.25rem">
+    <div class="card">
+      <p class="panel__caption">После «Сохранить» — ступени «Бэкенд» больше нет</p>
+      <div class="form-foot">
+        <div class="form-actions">
+          <p class="proc-saved" aria-live="polite">Сохранено: ревизия 42</p>
+          <button class="btn" type="button">Сбросить к умолчанию</button>
+          <button class="btn btn--dark" type="button">Сохранить</button>
+        </div>
+      </div>
+      <div class="card__body">
+        <p class="dialog__hint"><code>GET /process</code> отдаёт <code>steps</code> без <code>dev-backend</code>; у остальных порядок прежний.</p>
+      </div>
+    </div>
+    <div class="card">
+      <p class="panel__caption">Удалены все ступени — пустой процесс сохраняется</p>
+      <div class="proc-empty" data-testid="process-empty">
+        <p class="proc-empty__title">Ступеней нет</p>
+        <p class="proc-empty__hint">
+          Диспетчер не возьмёт ни одного тикета, пока в списке пусто. Начните с первой — мастер
+          спросит, кто её выполняет и по каким меткам.
+        </p>
+        <button class="proc-add proc-empty__add" type="button" data-testid="process-step-add">
+          <span class="proc-add__plus" aria-hidden="true">+</span>
+          Добавить ступень
+        </button>
+      </div>
+      <div class="form-foot">
+        <div class="form-actions">
+          <p class="proc-saved" aria-live="polite">Сохранено: ревизия 43</p>
+          <button class="btn" type="button">Сбросить к умолчанию</button>
+          <button class="btn btn--dark" type="button">Сохранить</button>
+        </div>
       </div>
     </div>
   </div>
