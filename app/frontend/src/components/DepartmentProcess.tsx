@@ -40,6 +40,9 @@ import {
   type ProcessStepRole,
 } from '../api/process';
 import { KIND_TITLES, RESOLVER_TITLES } from '../api/processGraph';
+import Dialog from './Dialog';
+import StepWizardDialog from './StepWizardDialog';
+import { insertStep, removeStep, type InsertStepInput } from './processSteps';
 
 type ProcessState =
   | { status: 'loading' }
@@ -53,10 +56,10 @@ type ProcessState =
   | { status: 'error'; text: string };
 
 /** Четыре поля правила ступени, которые правятся мультиселектом. */
-type PickerField = 'when' | 'unless' | 'put' | 'drop';
+export type PickerField = 'when' | 'unless' | 'put' | 'drop';
 
 /** Подписи полей — дословно из комментария `7347020809`; «взятие» сохранено намеренно. */
-const RULE_TITLES: Record<PickerField, string> = {
+export const RULE_TITLES: Record<PickerField, string> = {
   when: 'Задача будет взята если',
   unless: 'Задача не будет взята если',
   put: 'Ставит при взятие в работу',
@@ -146,12 +149,12 @@ function withStep(document: ProcessDocument, index: number, patch: Partial<Proce
 }
 
 /** Метки в наборе: включение добавляет имя, выключение убирает. */
-function toggleTag(names: string[], name: string, on: boolean): string[] {
+export function toggleTag(names: string[], name: string, on: boolean): string[] {
   return on ? [...names, name] : names.filter((current) => current !== name);
 }
 
 /** Мультиселект одного поля правила: чипсы в покое, панель с поиском и галочками. */
-function RulePicker({
+export function RulePicker({
   field,
   step,
   value,
@@ -312,6 +315,10 @@ export default function DepartmentProcess({
   const [openOutcomes, setOpenOutcomes] = useState<string | null>(null);
   const [tagQuery, setTagQuery] = useState('');
   const [newTag, setNewTag] = useState('');
+  /** Открыт мастер новой ступени. */
+  const [wizardOpen, setWizardOpen] = useState(false);
+  /** Ступень, для которой открыто подтверждение удаления. */
+  const [removeTargetId, setRemoveTargetId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setState({ status: 'loading' });
@@ -373,6 +380,36 @@ export default function DepartmentProcess({
     setError(null);
     setDocument(sortSteps(state.defaults));
     setSaved({ kind: 'reset' });
+  };
+
+  /**
+   * Вставка из мастера: документ собирается в браузере, на сервер уйдёт только по
+   * «Сохранить». Отказ (нет порядка) мастер показывает сам, не закрываясь.
+   */
+  const handleAddStep = (input: InsertStepInput): boolean => {
+    if (document === null) {
+      return false;
+    }
+    const result = insertStep(document, input);
+    if (!result.ok) {
+      return false;
+    }
+    edit(result.document);
+    setWizardOpen(false);
+    return true;
+  };
+
+  const removeTarget =
+    removeTargetId === null
+      ? null
+      : (document?.steps.find((step) => step.id === removeTargetId) ?? null);
+
+  const confirmRemoveStep = () => {
+    if (document === null || removeTargetId === null) {
+      return;
+    }
+    edit(removeStep(document, removeTargetId));
+    setRemoveTargetId(null);
   };
 
   const togglePicker = (key: string) => {
@@ -509,9 +546,20 @@ export default function DepartmentProcess({
         <div className="proc-empty" data-testid="process-empty">
           <p className="proc-empty__title">Ступеней нет</p>
           <p className="proc-empty__hint">
-            Диспетчер не возьмёт ни одного тикета, пока в списке пусто. «Сбросить к умолчанию»
-            вернёт 13 ступеней.
+            Диспетчер не возьмёт ни одного тикета, пока в списке пусто. Начните с первой — мастер
+            спросит, кто её выполняет и по каким меткам. «Сбросить к умолчанию» вернёт 13 ступеней.
           </p>
+          <button
+            className="proc-add proc-empty__add"
+            type="button"
+            data-testid="process-step-add"
+            onClick={() => setWizardOpen(true)}
+          >
+            <span className="proc-add__plus" aria-hidden="true">
+              +
+            </span>
+            Добавить ступень
+          </button>
         </div>
       )}
 
@@ -683,6 +731,16 @@ export default function DepartmentProcess({
                   </label>
                 </span>
 
+                <button
+                  className="icon-btn proc-step__remove"
+                  type="button"
+                  aria-label={`Удалить ступень «${step.title}»`}
+                  data-testid="process-step-remove"
+                  onClick={() => setRemoveTargetId(step.id)}
+                >
+                  ×
+                </button>
+
                 <div className="proc-rules">
                   {(['when', 'unless', 'put', 'drop'] as PickerField[]).map((field) => (
                     <RulePicker
@@ -840,6 +898,21 @@ export default function DepartmentProcess({
         </ul>
       )}
 
+      {document.steps.length > 0 && (
+        <button
+          className="proc-add"
+          type="button"
+          data-testid="process-step-add"
+          onClick={() => setWizardOpen(true)}
+        >
+          <span className="proc-add__plus" aria-hidden="true">
+            +
+          </span>
+          Добавить ступень
+          <span className="proc-add__hint">мастер спросит исполнителя, метки и порядок</span>
+        </button>
+      )}
+
       <section className="proc-tags" data-testid="process-tags">
         <div className="proc-tags__head">
           <h3 className="proc-tags__title">Теги проекта</h3>
@@ -918,6 +991,78 @@ export default function DepartmentProcess({
           </button>
         </div>
       </div>
+
+      {wizardOpen && (
+        <StepWizardDialog
+          document={document}
+          roles={roles}
+          guards={guards}
+          agents={agents}
+          onClose={() => setWizardOpen(false)}
+          onAdd={handleAddStep}
+        />
+      )}
+
+      {removeTarget !== null && (
+        <Dialog
+          testId="process-step-remove-dialog"
+          title={`Удалить ступень «${removeTarget.title}»?`}
+          onClose={() => setRemoveTargetId(null)}
+          busy={false}
+          actions={
+            <>
+              <button
+                className="btn"
+                type="button"
+                data-testid="process-step-remove-cancel"
+                onClick={() => setRemoveTargetId(null)}
+              >
+                Отмена
+              </button>
+              <button
+                className="btn btn--danger"
+                type="button"
+                data-testid="process-step-remove-confirm"
+                onClick={confirmRemoveStep}
+              >
+                Удалить ступень
+              </button>
+            </>
+          }
+        >
+          <ul className="dialog__list">
+            <li>
+              {removeTarget.when.length === 0 ? (
+                'Ступень не берёт тикетов: убирать нечего.'
+              ) : (
+                <>
+                  Тикеты с <b>{removeTarget.when.join(', ')}</b> больше никто не возьмёт: у метки
+                  не останется исполнителя.
+                </>
+              )}
+            </li>
+            <li>
+              {removeTarget.guard === null ? (
+                'Ступень без стража: других проверок она не выключает.'
+              ) : (
+                <>
+                  Страж{' '}
+                  <b>
+                    {guards.find((guard) => guard.id === removeTarget.guard)?.title ??
+                      removeTarget.guard}
+                  </b>{' '}
+                  перестанет запускаться: его читает эта ступень.
+                </>
+              )}
+            </li>
+            <li>Начатые сессии не отменяются: уже поднятые доработают.</li>
+          </ul>
+          <p className="dialog__hint">
+            Ступень уберётся из формы, а из процесса — только по «Сохранить». Если она нужна
+            редко, снимите «включена»: строка останется, конвейер её пропустит.
+          </p>
+        </Dialog>
+      )}
     </section>
   );
 }

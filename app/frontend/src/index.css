@@ -2340,7 +2340,7 @@ body {
    ниже — правило в две колонки. */
 .proc-step {
   display: grid;
-  grid-template-columns: 1.5rem 3.25rem 8.5rem minmax(0, 1fr) auto;
+  grid-template-columns: 1.5rem 3.25rem 8.5rem minmax(0, 1fr) auto 1.5rem;
   align-items: start;
   gap: 0.125rem 0.75rem;
   padding: 0.625rem 1.125rem 0.75rem;
@@ -3250,12 +3250,13 @@ body {
 
 @media (max-width: 900px) {
   .proc-step {
-    grid-template-columns: 1.5rem 3.25rem minmax(0, 1fr);
+    grid-template-columns: 1.5rem 3.25rem minmax(0, 1fr) 1.5rem;
     grid-template-areas:
-      'enabled num agent'
-      'main main main'
-      'extra extra extra'
-      'rules rules rules';
+      'enabled num agent remove'
+      'main main main main'
+      'extra extra extra extra'
+      'rules rules rules rules'
+      'outcomes outcomes outcomes outcomes';
     gap: 0.375rem 0.5rem;
   }
 
@@ -4789,5 +4790,566 @@ body {
 
   .api-response__code {
     font-size: 0.75rem;
+  }
+}
+
+/* ---------- #76: добавить и удалить ступень ---------- */
+
+/* Шестая колонка — «×» строки. Правило ступени по-прежнему во всю ширину. */
+.proc-step__remove {
+  margin-top: 0.5rem;
+}
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  color: var(--muted);
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  color: var(--danger);
+  border-color: var(--border);
+  background-color: var(--danger-soft);
+}
+
+.icon-btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+/* «Добавить ступень» встаёт там, где кончается список, и в пустом процессе. */
+.proc-add {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.75rem 1.125rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  color: var(--ink);
+  text-align: left;
+  background-color: transparent;
+  border: 0;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.proc-add:hover {
+  background-color: var(--shell);
+}
+
+.proc-add:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+.proc-add__plus {
+  display: grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  font-size: 0.8125rem;
+  line-height: 1;
+  color: var(--chrome);
+  background-color: var(--dark);
+  border-radius: 0.3125rem;
+}
+
+.proc-add__hint {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.proc-add[disabled] {
+  color: var(--muted-2);
+  cursor: not-allowed;
+  background-color: transparent;
+}
+
+.proc-add[disabled] .proc-add__plus {
+  background-color: var(--muted-2);
+}
+
+.proc-empty__add {
+  width: auto;
+  margin: 0 auto;
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background-color: var(--panel);
+}
+
+/* ---------- мастер новой ступени ---------- */
+
+/* Окно мастера шире обычного диалога: карточки ролей и два списка меток в ряд. */
+.dialog[data-testid='step-wizard'] {
+  width: min(48rem, 100%);
+}
+
+.dialog[data-testid='step-wizard'] .dialog__actions {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  justify-content: space-between;
+}
+
+.dialog__eyebrow {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.stepper {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 0.4375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stepper__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.1875rem 0.5625rem 0.1875rem 0.1875rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.stepper__item > span {
+  display: grid;
+  place-items: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  font-size: 0.6875rem;
+  border-radius: 50%;
+  background-color: var(--band);
+  color: var(--muted);
+}
+
+.stepper__item--done {
+  color: var(--ink);
+}
+
+.stepper__item--done > span {
+  background-color: var(--ink);
+  color: var(--chrome);
+}
+
+.stepper__item--on {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.stepper__item--on > span {
+  background-color: var(--dark);
+  color: var(--chrome);
+}
+
+.dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+.dialog__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3125rem;
+}
+
+.dialog__field .field__input {
+  font-size: 0.8125rem;
+}
+
+.dialog__field-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 0.375rem;
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+
+.dialog__field-meta code {
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+}
+
+.dialog__subhead {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.field__error {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--danger);
+}
+
+.field__input--error {
+  border-color: var(--danger);
+}
+
+.dialog__lead {
+  margin: 0;
+  max-width: 72ch;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.dialog__hint {
+  margin: 0;
+  max-width: 72ch;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.dialog__step-note {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.dialog__foot-end {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+/* Кто выполняет — главный вопрос шага, поэтому карточки крупные и с кодом роли. */
+.rolecards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.rolecard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.625rem 0.75rem;
+  background-color: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  cursor: pointer;
+}
+
+.rolecard:hover {
+  border-color: var(--muted);
+}
+
+.rolecard:focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.rolecard--on {
+  background-color: var(--shell);
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+/* «— нет —» не роль, а отказ от сессии: тише остальных карточек. */
+.rolecard--none {
+  border-style: dashed;
+}
+
+.rolecard__radio {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.rolecard__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.rolecard__title {
+  display: block;
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.rolecard__mark {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--ink);
+}
+
+.rolecard__code {
+  display: block;
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.rolecard__note {
+  display: block;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* Два списка меток в шаге «что меняет»: ставит и снимает. */
+.dialog__pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.875rem;
+}
+
+.pickbox {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5625rem;
+  padding: 0.75rem 0.8125rem;
+  background-color: var(--chrome);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+}
+
+.pickbox__title {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.pickbox__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.375rem 0.75rem;
+}
+
+.pickbox__grid .checkbox {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+
+.pickbox__hint {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.pickbox--error {
+  border-color: var(--danger);
+}
+
+/* Строка «куда встанет»: селект и посчитанный порядок рядом. */
+.dialog__place {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 0.875rem;
+}
+
+.dialog__place .field {
+  width: 20rem;
+}
+
+.dialog__order {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.75rem;
+  padding-bottom: 0.1875rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.dialog__order b {
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* Исходы в мастере: карточка на исход, поля — те же чипсы, что в таблице. */
+.outcomes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.outcome {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 0.8125rem;
+  background-color: var(--chrome);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+}
+
+.outcome__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 0.75rem;
+}
+
+.outcome__head .field {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.outcome__remove {
+  flex: none;
+}
+
+.outcome__rules {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.outcomes__add {
+  justify-content: center;
+  width: 100%;
+}
+
+.outcomes__add[disabled] {
+  color: var(--muted-2);
+  cursor: not-allowed;
+  background-color: transparent;
+}
+
+/* Сводка четвёртого шага: ключ слева, значение справа. */
+.review {
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+
+.review__row {
+  display: grid;
+  grid-template-columns: 9.5rem minmax(0, 1fr);
+  gap: 0.125rem 1rem;
+  padding: 0.4375rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.review__key {
+  color: var(--muted);
+}
+
+.review__val {
+  margin: 0;
+}
+
+.review__val code {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+
+.review__tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+/* Следствие удаления — списком: что именно перестанет работать. */
+.dialog__list {
+  margin: 0;
+  max-width: 72ch;
+  padding-left: 1.125rem;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.dialog__list li + li {
+  margin-top: 0.1875rem;
+}
+
+.dialog__list b {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+@media (max-width: 1150px) {
+  .rolecards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .proc-step__num input {
+    width: 2.75rem;
+  }
+
+  .proc-step__extra {
+    flex-wrap: wrap;
+    row-gap: 0.375rem;
+  }
+
+  .proc-mini {
+    flex: 1 1 9rem;
+  }
+
+  .proc-mini select {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  .dialog__pair,
+  .rolecards,
+  .pickbox__grid,
+  .review__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .outcome__rules .rule {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dialog__place .field {
+    width: 100%;
+  }
+
+  .dialog__foot-end {
+    width: 100%;
+  }
+
+  .dialog__foot-end .btn {
+    flex: 1 1 auto;
+  }
+
+  .proc-add__hint {
+    display: none;
   }
 }
