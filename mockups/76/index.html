@@ -914,6 +914,19 @@ body {
 
 .proc-step__remove { margin-top: 0.5rem; }
 
+/* Три цифры порядка: стрелки числового поля съедали место и последняя цифра обрезалась. */
+.proc-step__num input {
+  width: 2.75rem;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.proc-step__num input::-webkit-inner-spin-button,
+.proc-step__num input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 /* Подпись резолвера «по половине работы» длиннее 8.25rem и в текущей колонке обрезается:
    роль получает чуть больше места, порядок/агент от этого не страдают. */
 .proc-step__extra .proc-mini:last-child select { max-width: 10.5rem; }
@@ -1104,6 +1117,8 @@ body {
 }
 
 .dialog__field-meta code { font-family: var(--mono); font-size: 0.6875rem; }
+
+.dialog__subhead { margin: 0; font-size: 0.75rem; font-weight: 600; line-height: 1.4; }
 
 .field__error { margin: 0; font-size: 0.75rem; line-height: 1.4; color: var(--danger); }
 
@@ -1686,8 +1701,8 @@ body {
 <section class="shot shot--dialog">
   <p class="shot__caption">
     <strong>Кадр 2 — мастер новой ступени: «кто выполняет» и «когда срабатывает»</strong>
-    Четыре шага. Первый — роль карточками: она решает, поднимется ли сессия. «— нет —»
-    оставляет ступени только метки. Второй — входящие, кроме и страж.
+    Четыре шага. Первый — исполнитель и роль: исполнитель берёт ступень, роль говорит, кем он на
+    ней работает. «— нет —» оставляет ступени только метки. Второй — входящие, кроме и страж.
   </p>
 
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="wizard-title-1" data-testid="step-wizard">
@@ -1710,9 +1725,25 @@ body {
       </div>
 
       <p class="dialog__lead">
-        Диспетчер поднимет сессию выбранной роли, когда тикет дойдёт до этой ступени. «— нет —»
-        не запускает никого: ступень только переставит метки, вид станет «авто».
+        Исполнитель берёт ступень, роль — кем он на ней работает. «Диспетчер» — ступень берёт
+        диспетчер отдела. «— нет —» в ролях не запускает никого: ступень только переставит метки,
+        вид станет «авто».
       </p>
+
+      <div class="dialog__place">
+        <label class="field" for="wizard-agent">
+          <span class="field__label">Исполнитель ступени</span>
+          <select id="wizard-agent" class="field__input" data-testid="step-wizard-agent">
+            <option>Диспетчер</option>
+            <option selected>opencode</option>
+          </select>
+        </label>
+        <p class="dialog__order">
+          По отделу: <b>opencode</b> — у большинства включённых ступеней-сессий
+        </p>
+      </div>
+
+      <p class="dialog__subhead">Роль на ступени</p>
 
       <div class="rolecards" role="radiogroup" aria-label="Кто выполняет">
         <label class="rolecard">
@@ -1757,9 +1788,9 @@ body {
       </div>
 
       <p class="dialog__hint">
-        Роли приходят из справочника отдела. Резолверы <code>by-area</code> и
-        <code>by-findings</code> выбирает диспетчер, а не документ: он подставит конкретную роль
-        по меткам тикета.
+        Роли приходят из справочника отдела, агенты — ручкой <code>GET /api/agents</code>.
+        Резолверы <code>by-area</code> и <code>by-findings</code> выбирает диспетчер, а не документ:
+        он подставит конкретную роль по меткам тикета.
       </p>
     </div>
 
@@ -1963,6 +1994,7 @@ body {
         <div class="review__row"><span class="review__key">Название</span><p class="review__val">Проверка миграций</p></div>
         <div class="review__row"><span class="review__key">id</span><p class="review__val"><code>step-1</code></p></div>
         <div class="review__row"><span class="review__key">Кто выполняет</span><p class="review__val">Тестировщик · <code>tester</code></p></div>
+        <div class="review__row"><span class="review__key">Исполнитель</span><p class="review__val"><code>opencode</code> · по отделу</p></div>
         <div class="review__row"><span class="review__key">Вид</span><p class="review__val">сессия</p></div>
         <div class="review__row"><span class="review__key">Входящие</span><p class="review__val review__tags"><span class="tag">ready-for-test</span><span class="tag">area:backend</span></p></div>
         <div class="review__row"><span class="review__key">Кроме</span><p class="review__val review__tags"><span class="tag tag--unless">in-progress</span><span class="tag tag--unless">test-failed</span></p></div>
