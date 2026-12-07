@@ -35,6 +35,16 @@ type DialogProps = {
    * ширину диалога они не влезают. Узкое окно — поведение по умолчанию.
    */
   wide?: boolean;
+  /**
+   * Закрывать ли окно по Escape. Пока внутри окна открыта своя панель (мастер с
+   * панелью чипсов), окно передаёт `false`, и Escape достаётся панели, а не окну.
+   */
+  closeOnEscape?: boolean;
+  /**
+   * Что сделать по Escape вместо закрытия окна. Мастер отдаёт закрытие открытой
+   * панели: так Escape работает и когда фокус ушёл из самой панели.
+   */
+  onEscape?: () => void;
 };
 
 export default function Dialog({
@@ -46,6 +56,8 @@ export default function Dialog({
   children,
   actions,
   wide = false,
+  closeOnEscape = true,
+  onEscape,
 }: DialogProps): JSX.Element {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -56,6 +68,10 @@ export default function Dialog({
   closeRef.current = onClose;
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const closeOnEscapeRef = useRef(closeOnEscape);
+  closeOnEscapeRef.current = closeOnEscape;
+  const escapeRef = useRef(onEscape);
+  escapeRef.current = onEscape;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -75,6 +91,13 @@ export default function Dialog({
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         if (busyRef.current) {
+          return;
+        }
+        // Своя панель внутри окна: Escape не отменяем и не закрываем окно — событие
+        // доходит до панели. Если задан `onEscape`, он закрывает панель и тогда, когда
+        // фокус ушёл из неё.
+        if (!closeOnEscapeRef.current) {
+          escapeRef.current?.();
           return;
         }
         event.preventDefault();
