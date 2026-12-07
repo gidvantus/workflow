@@ -1295,6 +1295,28 @@ body {
   color: var(--ink);
 }
 
+/* Исходы в мастере: карточка на исход, поля — те же чипсы, что в таблице.
+   Заполнять не обязательно, поэтому блок стоит после обязательных правил. */
+.outcomes { display: flex; flex-direction: column; gap: 0.5rem; }
+
+.outcome {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 0.8125rem;
+  background-color: var(--chrome);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+}
+
+.outcome__head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem 0.75rem; }
+.outcome__head .field { flex: 1 1 12rem; min-width: 0; }
+.outcome__remove { flex: none; }
+.outcome__rules { display: flex; flex-direction: column; gap: 0.125rem; }
+
+.outcomes__add { justify-content: center; width: 100%; }
+.outcomes__add[disabled] { color: var(--muted-2); cursor: not-allowed; background-color: transparent; }
+
 /* Сводка четвёртого шага: ключ слева, значение справа. */
 .review {
   margin: 0;
@@ -1447,6 +1469,7 @@ body {
   .form-actions { flex-direction: column; align-items: stretch; }
   .form-actions .btn { width: 100%; }
   .dialog__pair { grid-template-columns: minmax(0, 1fr); }
+  .outcome__rules .rule { grid-template-columns: minmax(0, 1fr); }
   .rolecards { grid-template-columns: minmax(0, 1fr); }
   .pickbox__grid { grid-template-columns: minmax(0, 1fr); }
   .dialog__place .field { width: 100%; }
@@ -1963,9 +1986,10 @@ body {
 
 <section class="shot shot--dialog">
   <p class="shot__caption">
-    <strong>Кадр 3 — мастер: «что меняет» и проверка</strong>
+    <strong>Кадр 3 — мастер: «что меняет», исходы и проверка</strong>
     Порядок считается по месту: «после Бэкенд» (421) между ним и «Фронтенд» (481) даёт 451 —
-    середину, а не «+60 в конец». Последний шаг — сводка перед добавлением.
+    середину, а не «+60 в конец». Исходы — положительный и отрицательный, у каждого свои метки;
+    пусто — ступень меняет метки по роли. Последний шаг — сводка перед добавлением.
   </p>
 
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="wizard-title-3">
@@ -1983,16 +2007,17 @@ body {
     <div class="dialog__body">
       <p class="dialog__lead">
         Метки ступень ставит и снимает, когда взяла тикет. Место в порядке — где строка встанет
-        в таблице: по нему диспетчер и проверяет ступени.
+        в таблице: по нему диспетчер и проверяет ступени. Исходы — что сделать с метками по
+        вердикту: положительный исход и отрицательный, у каждого свои метки.
       </p>
 
       <div class="dialog__pair">
         <div class="pickbox">
           <p class="pickbox__title">Ставит при взятие в работу</p>
           <div class="pickbox__grid">
-            <label class="checkbox"><input type="checkbox"> in-progress</label>
+            <label class="checkbox"><input type="checkbox" checked> in-progress</label>
             <label class="checkbox"><input type="checkbox"> ready-for-frontend</label>
-            <label class="checkbox"><input type="checkbox" checked> tested</label>
+            <label class="checkbox"><input type="checkbox"> tested</label>
             <label class="checkbox"><input type="checkbox"> for-code-review</label>
             <label class="checkbox"><input type="checkbox"> review:passed</label>
             <label class="checkbox"><input type="checkbox"> merged</label>
@@ -2038,6 +2063,69 @@ body {
           Порядок <b>451</b> — между «Бэкенд» (421) и «Фронтенд» (481)
         </p>
       </div>
+
+      <p class="dialog__subhead">Исходы по вердикту</p>
+      <p class="dialog__hint">
+        Исход применяет агент после работы, по своему вердикту: «GREEN» — принято,
+        «RED» — не принято. Заполнять не обязательно: без исходов ступень меняет метки один
+        раз, при взятии. Проверяет исходы сервер — его текст появится над таблицей дословно.
+      </p>
+
+      <div class="outcomes">
+        <div class="outcome">
+          <div class="outcome__head">
+            <label class="field" for="wizard-outcome-1">
+              <span class="field__label">Название исхода 1</span>
+              <input class="field__input" id="wizard-outcome-1" value="GREEN">
+            </label>
+            <button class="btn btn--danger outcome__remove" type="button" aria-label="Удалить исход 1">Удалить</button>
+          </div>
+          <div class="outcome__rules">
+            <div class="rule">
+              <span class="rule__label">Ставит после работы</span>
+              <button class="multi" type="button">
+                <span class="tag tag--put">tested</span><span class="multi__plus" aria-hidden="true">+</span>
+              </button>
+            </div>
+            <div class="rule">
+              <span class="rule__label">Снимает после работы</span>
+              <button class="multi" type="button">
+                <span class="tag tag--drop">in-progress</span><span class="multi__plus" aria-hidden="true">+</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="outcome">
+          <div class="outcome__head">
+            <label class="field" for="wizard-outcome-2">
+              <span class="field__label">Название исхода 2</span>
+              <input class="field__input" id="wizard-outcome-2" value="RED">
+            </label>
+            <button class="btn btn--danger outcome__remove" type="button" aria-label="Удалить исход 2">Удалить</button>
+          </div>
+          <div class="outcome__rules">
+            <div class="rule">
+              <span class="rule__label">Ставит после работы</span>
+              <button class="multi" type="button">
+                <span class="tag tag--put">test-failed</span><span class="multi__plus" aria-hidden="true">+</span>
+              </button>
+            </div>
+            <div class="rule">
+              <span class="rule__label">Снимает после работы</span>
+              <button class="multi" type="button">
+                <span class="tag tag--drop">in-progress</span><span class="multi__plus" aria-hidden="true">+</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <button class="btn outcomes__add" type="button">Добавить исход</button>
+      <p class="dialog__hint">
+        До восьми исходов на ступень. Название — до 40 символов, уникальное в ступени;
+        пустые «ставит» и «снимает» вместе значат «метки не меняются».
+      </p>
     </div>
 
     <div class="dialog__foot">
@@ -2076,8 +2164,9 @@ body {
         <div class="review__row"><span class="review__key">Входящие</span><p class="review__val review__tags"><span class="tag">ready-for-test</span><span class="tag">area:backend</span></p></div>
         <div class="review__row"><span class="review__key">Кроме</span><p class="review__val review__tags"><span class="tag tag--unless">in-progress</span><span class="tag tag--unless">test-failed</span></p></div>
         <div class="review__row"><span class="review__key">Страж</span><p class="review__val">Есть что ревьюить</p></div>
-        <div class="review__row"><span class="review__key">Ставит</span><p class="review__val review__tags"><span class="tag tag--put">tested</span></p></div>
+        <div class="review__row"><span class="review__key">Ставит</span><p class="review__val review__tags"><span class="tag tag--put">in-progress</span></p></div>
         <div class="review__row"><span class="review__key">Снимает</span><p class="review__val review__tags"><span class="tag tag--drop">ready-for-test</span></p></div>
+        <div class="review__row"><span class="review__key">Исходы</span><p class="review__val">GREEN — ставит <code>tested</code>, снимает <code>in-progress</code><br>RED — ставит <code>test-failed</code>, снимает <code>in-progress</code></p></div>
         <div class="review__row"><span class="review__key">Порядок</span><p class="review__val"><code>451</code> — после «Бэкенд» (421)</p></div>
       </div>
 
@@ -2200,9 +2289,9 @@ body {
   <p class="shot__caption">
     <strong>Кадр 5 — исход мастера: ступень уже в таблице, но ещё не на сервере</strong>
     «Добавить ступень» на шаге 4 закрывает мастер и вставляет строку между «Бэкенд» (421) и
-    «Фронтенд» (481): `step-1`, порядок 451, вид «сессия», роль `tester`, исполнитель `opencode`.
-    Условных исходов у новой ступени нет — работает откат «по роли». Полоса говорит
-    «Не сохранено»: документ уйдёт на сервер только по «Сохранить».
+    «Фронтенд» (481): `step-1`, порядок 451, вид «сессия», роль `tester`, исполнитель `opencode`,
+    исходы GREEN и RED со своими метками. Полоса говорит «Не сохранено»: документ уйдёт
+    на сервер только по «Сохранить».
   </p>
 
   <div class="card proc">
@@ -2300,8 +2389,8 @@ body {
           </div>
           <div class="rule">
             <span class="rule__label">Ставит при взятие в работу</span>
-            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-put" aria-label="Ставит при взятие в работу: tested">
-              <span class="tag tag--put">tested</span><span class="multi__plus" aria-hidden="true">+</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-put" aria-label="Ставит при взятие в работу: in-progress">
+              <span class="tag tag--put">in-progress</span><span class="multi__plus" aria-hidden="true">+</span>
             </button>
           </div>
           <div class="rule">
@@ -2311,7 +2400,7 @@ body {
             </button>
           </div>
         </div>
-        <span class="proc-outcomes-line">Исходы <b>— по роли</b></span>
+        <span class="proc-outcomes-line">Исходы <b>GREEN</b> → ставит tested, снимает in-progress · <b>RED</b> → ставит test-failed, снимает in-progress</span>
       </li>
 
       <li class="proc-step" data-testid="process-step-row" data-step-id="dev-frontend">
@@ -2394,7 +2483,7 @@ body {
     <div class="card">
       <p class="panel__caption">Что ушло в документ — <code>GET /process</code> отдаёт ту же строку</p>
       <div class="card__body">
-        <p class="code-line">{ "id": "step-1", "priority": 451, "kind": "session", "role": "tester", "agent": "opencode" }</p>
+        <p class="code-line">{ "id": "step-1", "priority": 451, "kind": "session", "role": "tester", "agent": "opencode", "outcomes": [ { "title": "GREEN", "put": ["tested"], "drop": ["in-progress"] }, { "title": "RED", "put": ["test-failed"], "drop": ["in-progress"] } ] }</p>
         <p class="dialog__hint">Мастер правит документ в браузере; новых ручек нет — уходит существующий <code>PUT</code> целиком.</p>
       </div>
     </div>
@@ -2519,8 +2608,8 @@ body {
           </div>
           <div class="rule">
             <span class="rule__label">Ставит при взятие в работу</span>
-            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-put" aria-label="Ставит при взятие в работу: tested">
-              <span class="tag tag--put">tested</span><span class="multi__plus" aria-hidden="true">+</span>
+            <button class="multi" type="button" aria-expanded="false" aria-haspopup="dialog" data-testid="process-step-put" aria-label="Ставит при взятие в работу: in-progress">
+              <span class="tag tag--put">in-progress</span><span class="multi__plus" aria-hidden="true">+</span>
             </button>
           </div>
           <div class="rule">
@@ -2530,7 +2619,7 @@ body {
             </button>
           </div>
         </div>
-        <span class="proc-outcomes-line">Исходы <b>— по роли</b></span>
+        <span class="proc-outcomes-line">Исходы <b>GREEN</b> → ставит tested, снимает in-progress · <b>RED</b> → ставит test-failed, снимает in-progress</span>
       </li>
 
       <li class="proc-step" data-testid="process-step-row" data-step-id="dev-frontend">
