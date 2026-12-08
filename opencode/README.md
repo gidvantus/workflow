@@ -22,6 +22,8 @@
 - `expenses.test.mjs` — проверки календаря, разложения токенов и записи в журнал;
 - `plugins/attach-image/` — инструмент `attach_image` для OpenCode (перенос из DSH);
 - `attach-image.test.mjs` — проверки загрузки картинки без сети;
+- `plugins/telegram-bridge/` — удалённые разрешения и вопросы агентов в Telegram;
+- `telegram-bridge.test.mjs` — проверки моста без сети;
 - `deploy.mjs` — раскладка кода в рабочую копию OpenCode и глобальные плагины;
 - `install.mjs` — регистрация автоматизаций `Pipeline: registry`, `Pipeline: skills`,
   `Pipeline: poller` и `Pipeline: expenses`;
@@ -141,6 +143,8 @@ OpenCode) просто не прикрепляются.
 | `<config>/workflow/opencode/poller.json` | состояние поллера: паузы по задачам, рядом с кодом |
 | `<config>/workflow/opencode/expenses.json` | последние записанные сутки расхода |
 | `<config>/plugins/attach-image/` | инструмент `attach_image`, его находит сам OpenCode |
+| `<config>/plugins/telegram-bridge/` | разрешения и вопросы агентов в Telegram |
+| `<config>/telegram-bridge.json` | ожидающие ответа разрешения и формы |
 
 Рабочую копию руками не правят: правка в ней теряется при следующем deploy.
 Состояние поллера (`poller.json`) лежит рядом с ним; другой путь задаётся
@@ -254,6 +258,36 @@ DSH). Адрес сервера OpenCode — `~/.local/state/opencode/service.js
 `index.js`. Раскладка — `node opencode/deploy.mjs`; проверка без сети —
 `node opencode/attach-image.test.mjs`.
 
+## Разрешения и вопросы в Telegram
+
+`<config>/plugins/telegram-bridge/` слушает события OpenCode и присылает в чат
+проекта то, что раньше ждало человека в GUI:
+
+- `permission.asked` — агент просит разрешение (`shell`, `edit`, …): в Telegram
+  уходит действие и ресурсы, кнопки «Разрешить», «Всегда» и «Отклонить»;
+- `form.created` — агент задаёт вопрос формой (`question`): кнопки вариантов,
+  мультивыбор и текстовый ответ на сообщение.
+
+Ответ возвращается в OpenCode: разрешение — `permission.reply`, форма —
+`POST /api/session/{id}/form/{id}/reply`. Отвечать можно из любого места, где
+открыт Telegram; GUI OpenCode для этого не нужен.
+
+Адрес бота и чат берутся из `<config>/projects.json` у отдела `development`:
+
+```json
+"telegram": { "token": "…", "chatId": 294292338 }
+```
+
+Состояние ожидающих ответов — `<config>/telegram-bridge.json` (токенов там нет).
+Бот один на токен: Telegram отдаёт `getUpdates` только одному потребителю,
+поэтому одновременно работающий DSH-мост на том же боте надо выключить, иначе
+придёт `409 Conflict`. Пока конфликт есть, мост продолжает присылать
+уведомления, но без кнопок и с пометкой «реши в OpenCode»: нажатие всё равно не
+дойдёт до OpenCode. Как только DSH-мост выключен, кнопки возвращаются сами.
+
+Файлы: `index.js` — события и опрос Telegram, `telegram-core.mjs` — проекты,
+тексты и кнопки. Проверка без сети — `node opencode/telegram-bridge.test.mjs`.
+
 ## Скиллы ролей из веба
 
 `sync-skills.mjs` забирает `GET /api/presets` и документы ролей, собирает
@@ -325,6 +359,7 @@ node opencode/skills.test.mjs
 node opencode/poller.test.mjs
 node opencode/expenses.test.mjs
 node opencode/attach-image.test.mjs
+node opencode/telegram-bridge.test.mjs
 ```
 
 `sync.test.mjs` поднимает поддельный HTTP-сервер на loopback и проверяет удачный
@@ -334,5 +369,7 @@ node opencode/attach-image.test.mjs
 своего, защиту правок руками и отказ API без порчи каталога.
 `poller.test.mjs` проверяет выбор задачи по меткам и стадиям,
 `expenses.test.mjs` — календарь суток, разложение ходов по дням, привязку
-сессии к проекту и запись в журнал без сети, а `attach-image.test.mjs` — путь,
-токен, выбор проекта и загрузку картинки на поддельном GitHub.
+сессии к проекту и запись в журнал без сети, `attach-image.test.mjs` — путь,
+токен, выбор проекта и загрузку картинки на поддельном GitHub, а
+`telegram-bridge.test.mjs` — ботов, проект по рабочей области, тексты, кнопки и
+разбор ответа формы.
