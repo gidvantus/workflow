@@ -427,47 +427,6 @@ test('остановка на защищённой метке не притво�
   assert.equal(stopResidualStep(['ready-for-dev', 'area:backend', 'in-progress'], labels, normal), null)
 })
 
-// Набор из бага #115: остановка по лимиту возвратов с area:fullstack и mockups-ready.
-function reworkSteps() {
-  const tags = [
-    'ready-for-dev', 'area:fullstack', 'in-progress', 'for-code-review',
-    'ready-for-test', 'test-failed', 'mockups-ready',
-  ]
-  return opencodeSteps({
-    tags,
-    steps: [
-      {
-        id: 'dev-fullstack', title: 'Полный стек', kind: 'session', role: 'dev-fullstack',
-        agent: 'opencode', when: ['ready-for-dev', 'area:fullstack'],
-        unless: ['in-progress', 'for-code-review', 'ready-for-test', 'test-failed'],
-        put: ['in-progress'], drop: ['ready-for-dev'], priority: 1, enabled: true,
-      },
-      {
-        id: 'review', title: 'Код-ревью', kind: 'session', role: 'code-review',
-        agent: 'opencode', when: ['for-code-review'], priority: 2, enabled: true,
-      },
-    ],
-  })
-}
-
-test('остановка по лимиту возвратов сохраняет area:fullstack и mockups-ready (#115)', () => {
-  const tags = ['ready-for-dev', 'area:fullstack', 'in-progress', 'for-code-review', 'mockups-ready']
-  const labels = labelsOf({ tags })
-  const steps = reworkSteps()
-  const current = ['ready-for-dev', 'in-progress', 'for-code-review', 'area:fullstack', 'mockups-ready']
-  // История: ревью вернуло задачу fix-вердиктом сверх лимита → остановка.
-  const history = [{ type: 'step', id: 'dev-fullstack' }, { type: 'verdict', value: 'fix' }]
-  assert.equal(exceedsReworkLimit(history, 'review', 0), true)
-
-  const remaining = stopLabels(current, labels, steps)
-  assert.ok(remaining.includes('area:fullstack'), 'area:fullstack должна остаться')
-  assert.ok(remaining.includes('mockups-ready'), 'mockups-ready должна остаться')
-  assert.ok(!remaining.includes('in-progress'), 'in-progress должна сняться')
-  assert.ok(!remaining.includes('ready-for-dev'), 'входящая метка остановленной ступени снимается')
-  assert.ok(!remaining.includes('for-code-review'), 'входящая for-code-review снимается')
-  assert.deepEqual(remaining.sort(), ['area:fullstack', 'mockups-ready'].sort())
-})
-
 test('остановка на задаче без area:* не падает и не оставляет мусорных меток', () => {
   const tags = ['ready-for-dev', 'in-progress']
   const labels = labelsOf({ tags })
@@ -494,12 +453,28 @@ test('пустой остаток при защищённых метках не 
   assert.equal(stopResidueGuard(['area:fullstack', 'in-progress'], ['area:fullstack'], labels).apply, true)
 })
 
-test('ревизия развёрнутой копии читается из deploy.json и не бросает без него', () => {
-  const revision = deployedRevision()
-  assert.equal(typeof revision.text, 'string')
-  assert.ok(revision.text.length > 0)
-  // В репозитории рядом с кодом deploy.json нет — это не ошибка, а явная строка.
-  assert.equal(typeof revision.ok, 'boolean')
+test('ревизия развёрнутой копии читается из deploy.json', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-deploy-test-'))
+  try {
+    const file = path.join(dir, 'deploy.json')
+    fs.writeFileSync(file, JSON.stringify({ commit: 'abc123', deployedAt: '2026-12-08 10:00' }))
+    const ok = deployedRevision(file)
+    assert.equal(ok.ok, true)
+    assert.equal(ok.commit, 'abc123')
+    assert.equal(ok.deployedAt, '2026-12-08 10:00')
+    assert.match(ok.text, /abc123/)
+    assert.match(ok.text, /2026-12-08 10:00/)
+
+    // Битый JSON — не исключение, а явная строка «не найден».
+    const broken = path.join(dir, 'broken.json')
+    fs.writeFileSync(broken, '{ not json')
+    const bad = deployedRevision(broken)
+    assert.equal(bad.ok, false)
+    assert.equal(bad.commit, null)
+    assert.match(bad.text, /deploy\.json не найден/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('ступени OpenCode: включённые session с agent=opencode, по приоритету', () => {

@@ -112,8 +112,7 @@ function errorText(error) {
  * без раскопок по mtime и git — это ровно та причина, что дала три остановки
  * после #109 (фикс был в репозитории, но не в запущенной копии).
  */
-export function deployedRevision() {
-  const file = path.join(SELF_DIR, '..', 'deploy.json')
+export function deployedRevision(file = path.join(SELF_DIR, '..', 'deploy.json')) {
   let raw
   try {
     raw = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')))
@@ -656,6 +655,8 @@ export function stopResidualStep(currentLabels, labels, steps) {
  * (`area:*`, `needs-mockup`, `mockups-ready`), а после снятия не осталось ни одной,
  * это ошибка расчёта, а не норма. Возвращаем `apply: false` и предупреждение,
  * чтобы пустой набор `[]` не ушёл в GitHub и не превратил занятую задачу в «свободную».
+ * Сейчас `stopLabels` защищённые метки не трогает, поэтому на штатных входах ветка
+ * недостижима: это страховка на случай, если расчёт остатка когда-нибудь сломают.
  */
 export function stopResidueGuard(currentLabels, remaining, labels = DEFAULT_LABELS) {
   const before = Array.isArray(currentLabels) ? currentLabels : []
@@ -736,10 +737,17 @@ async function stopIssue(repo, issue, token, text, currentLabels, labels, steps)
   const remaining = stopLabels(currentLabels, labels, steps)
   const guard = stopResidueGuard(currentLabels, remaining, labels)
   if (!guard.apply) {
-    // Пустой остаток при защищённых метках — ошибка расчёта. Не пишем `[]` в GitHub
-    // и не пишем комментарий-стоп: задачу оставляем занятой, ошибку зовём в лог.
+    // Пустой остаток при защищённых метках — ошибка расчёта. Пустой набор `[]` в GitHub
+    // не пишем (иначе занятая задача станет «свободной»), но человека всё равно зовём
+    // комментарием-стопом: иначе про простой задачи видно только в логе.
     console.warn('poller: #' + issue.number + ' ' + guard.warning)
-    return { applied: false, warning: guard.warning, remaining }
+    const comment = await githubJson('https://api.github.com/repos/' + repo + '/issues/' + issue.number + '/comments', token, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ body: text + '\n\n_метки не изменены: расчёт остатка дал пустой набор, нужна ручная проверка_' }),
+    })
+    if (!comment.ok) throw new Error('комментарий: HTTP ' + comment.status)
+    return { applied: false, warning: guard.warning, remaining, commented: true }
   }
   const labelsResult = await githubJson('https://api.github.com/repos/' + repo + '/issues/' + issue.number + '/labels', token, {
     method: 'PUT',
@@ -1173,6 +1181,9 @@ export async function tick(options) {
         if (!options.dryRun) {
           const stop = await stopIssue(dept.repo, issue, token, stopText(project, dept, issue, type, labels, step, number, limits.maxRework), issueLabels(issue), labels, steps)
           if (stop && stop.applied === false) {
+            // Отказ предохранителя не должен повторяться каждый тик: человек уже
+            // позван комментарием-стопом, поэтому ставим паузу как после запуска.
+            state.last[key] = { at: now, type }
             item.status = 'error'
             item.note = stop.warning
             summary.errors += 1
