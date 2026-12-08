@@ -24,6 +24,8 @@ import {
   isDevelopmentStep,
   stopLabels,
   stopResidualStep,
+  stopResidueGuard,
+  deployedRevision,
   developmentDepartments,
 } from './poller.mjs'
 
@@ -423,6 +425,56 @@ test('остановка на защищённой метке не притво�
     }],
   })
   assert.equal(stopResidualStep(['ready-for-dev', 'area:backend', 'in-progress'], labels, normal), null)
+})
+
+test('остановка на задаче без area:* не падает и не оставляет мусорных меток', () => {
+  const tags = ['ready-for-dev', 'in-progress']
+  const labels = labelsOf({ tags })
+  const steps = opencodeSteps({
+    tags,
+    steps: [{
+      id: 'dev', title: 'Разработка', kind: 'session', role: 'dev-backend', agent: 'opencode',
+      when: ['ready-for-dev'], put: ['in-progress'], drop: ['ready-for-dev'], priority: 1, enabled: true,
+    }],
+  })
+  assert.doesNotThrow(() => stopLabels(['ready-for-dev', 'in-progress'], labels, steps))
+  assert.deepEqual(stopLabels(['ready-for-dev', 'in-progress'], labels, steps), [])
+  assert.equal(stopResidualStep(['ready-for-dev', 'in-progress'], labels, steps), null)
+  // Защита пустого остатка не срабатывает: защищённых меток до остановки не было.
+  assert.equal(stopResidueGuard(['ready-for-dev', 'in-progress'], [], labels).apply, true)
+})
+
+test('пустой остаток при защищённых метках не применяется — предупреждение', () => {
+  const labels = labelsOf(null)
+  const guard = stopResidueGuard(['area:fullstack', 'mockups-ready', 'in-progress'], [], labels)
+  assert.equal(guard.apply, false)
+  assert.match(guard.warning, /area:fullstack/)
+  // Остаток не пуст — применяется штатно.
+  assert.equal(stopResidueGuard(['area:fullstack', 'in-progress'], ['area:fullstack'], labels).apply, true)
+})
+
+test('ревизия развёрнутой копии читается из deploy.json', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-deploy-test-'))
+  try {
+    const file = path.join(dir, 'deploy.json')
+    fs.writeFileSync(file, JSON.stringify({ commit: 'abc123', deployedAt: '2026-12-08 10:00' }))
+    const ok = deployedRevision(file)
+    assert.equal(ok.ok, true)
+    assert.equal(ok.commit, 'abc123')
+    assert.equal(ok.deployedAt, '2026-12-08 10:00')
+    assert.match(ok.text, /abc123/)
+    assert.match(ok.text, /2026-12-08 10:00/)
+
+    // Битый JSON — не исключение, а явная строка «не найден».
+    const broken = path.join(dir, 'broken.json')
+    fs.writeFileSync(broken, '{ not json')
+    const bad = deployedRevision(broken)
+    assert.equal(bad.ok, false)
+    assert.equal(bad.commit, null)
+    assert.match(bad.text, /deploy\.json не найден/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('ступени OpenCode: включённые session с agent=opencode, по приоритету', () => {
