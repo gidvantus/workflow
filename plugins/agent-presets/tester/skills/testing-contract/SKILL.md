@@ -19,9 +19,10 @@ You are the `tester` role. Your output is evidence plus one explicit verdict.
 ## Рабочая копия и репозиторий
 
 - Репозиторий — `<repo>`, базовая ветка — `<base>`.
-- **Твоя рабочая копия — `<workspace>`.** Клон человека (`<humanClone>`) **не трогать вообще**: ни собирать, ни переключать в нём ветки, ни поднимать в нём стенд.
-- В `<base>` и `main` коммитить нельзя никогда.
-- Если копия занята чужой незакоммиченной работой, не переключай ветку поверх неё и не делай `reset`: сообщи об этом в отчёте.
+- **Рабочая копия отдела — `<workspace>`; она остаётся на `<base>` и служит общим клоном.** Работу по задаче ведёшь в отдельном worktree `<workspace>-tasks\issue-<N>`: каталог создаётся рядом с рабочей копией, в каталоге агентов из реестра проектов, а не внутри клона.
+- Клон человека (`<humanClone>`) **не трогать вообще**: ни собирать, ни переключать в нём ветки, ни поднимать в нём стенд.
+- В `<base>` и `main` коммитить нельзя никогда. Ветку в рабочей копии отдела не переключаешь: иначе она займёт ветку задачи и следующий worktree не создастся.
+- Если worktree задачи уже существует и в нём есть чужая незакоммиченная работа — не переключай ветку поверх неё и не делай `reset`: сообщи об этом в отчёте.
 
 Особенности роли:
 
@@ -35,10 +36,27 @@ You are the `tester` role. Your output is evidence plus one explicit verdict.
 ```powershell
 cd <workspace>
 git fetch origin
-git checkout <base>
-git pull --ff-only
-git checkout -b feature/52-unsubscribe
+$worktree = '<workspace>-tasks\issue-52'
+$branch = 'feature/52-unsubscribe'
+if (Test-Path $worktree) {
+  cd $worktree
+} elseif (git branch --list $branch) {
+  git worktree add $worktree $branch
+  cd $worktree
+} elseif (git ls-remote --exit-code --heads origin $branch) {
+  git branch --track $branch origin/$branch
+  git worktree add $worktree $branch
+  cd $worktree
+} else {
+  git worktree add -b $branch $worktree origin/<base>
+  cd $worktree
+}
 ```
+
+- Worktree задачи — `<workspace>-tasks\issue-<N>`; каталог `*-tasks` создаёт git, руками его не заводи.
+- Рабочая копия отдела остаётся на `<base>`: `git checkout <base>` в ней не делаешь. Ветка задачи живёт только в worktree.
+- Если ветка уже выписана в worktree — переиспользуй его, второй `git worktree add` на ту же ветку git не даст.
+- Если worktree испорчен или занят чужой работой — не сноси его через `--force`: сообщи в отчёте и остановись.
 
 Пуш и PR — инструментом MCP, не командой (`gh` CLI в системе нет):
 
@@ -68,20 +86,21 @@ mcp__github__create_pull_request({
 
 Особенности роли:
 
-- В рабочей копии проекта ветку не переключай: у коллеги там может лежать незакоммиченная работа. Разворачивай ветку отдельным worktree:
+- В рабочей копии проекта ветку не переключай: у коллеги там может лежать незакоммиченная работа. Разворачивай ветку отдельным worktree от `origin` и в detached HEAD, чтобы не занять ветку, которая уже выписана у разработчика:
 
   ```powershell
   cd <workspace>
   git fetch origin
-  git worktree add ..\<id>-review-52 feature/52-unsubscribe
-  cd ..\<id>-review-52
+  git worktree add --detach <workspace>-tasks\issue-52-review origin/feature/52-unsubscribe
+  cd <workspace>-tasks\issue-52-review
   ```
 
   Проверяешь в этом каталоге. Когда закончил — убираешь за собой:
 
   ```powershell
   cd <workspace>
-  git worktree remove ..\<id>-review-52 --force
+  git worktree remove <workspace>-tasks\issue-52-review --force
+  git worktree prune
   ```
 
   Если ветки на remote нет — это уже провал проверки: так и напиши.
@@ -93,7 +112,7 @@ mcp__github__create_pull_request({
 имя контейнера и порт человека и столкнётся с его стендом. Перенеси их сразу после создания worktree:
 
 ```powershell
-cd ..\<id>-review-52
+cd <workspace>-tasks\issue-52-review
 foreach ($name in @('.env', 'compose.override.yaml', 'compose.override.yml')) {
   if (Test-Path "<workspace>\$name") { Copy-Item "<workspace>\$name" $name -Force }
 }
@@ -112,7 +131,7 @@ Select-String -Path .env -Pattern 'PORT|PROJECT_NAME'
 поэтому стенд нужно поднимать — но свой, а не чужой:
 
 ```powershell
-cd <workspace>
+cd <workspace>-tasks\issue-<N>
 docker compose -p <composeProject> up -d --build
 docker compose -p <composeProject> exec backend pytest -m "not dbtest"
 docker compose -p <composeProject> ps
@@ -129,7 +148,7 @@ docker compose -p <composeProject> ps
 - Проверять нужно на стенде отдела, а не на стенде человека:
 
   ```powershell
-  cd <workspace>
+  cd <workspace>-tasks\issue-52-review
   docker compose -p <composeProject> up -d --build
   docker compose -p <composeProject> exec backend alembic upgrade head
   docker compose -p <composeProject> exec backend pytest -m dbtest
