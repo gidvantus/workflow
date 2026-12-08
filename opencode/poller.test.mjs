@@ -24,6 +24,8 @@ import {
   isDevelopmentStep,
   stopLabels,
   stopResidualStep,
+  stopResidueGuard,
+  deployedRevision,
   developmentDepartments,
 } from './poller.mjs'
 
@@ -423,6 +425,81 @@ test('остановка на защищённой метке не притво�
     }],
   })
   assert.equal(stopResidualStep(['ready-for-dev', 'area:backend', 'in-progress'], labels, normal), null)
+})
+
+// Набор из бага #115: остановка по лимиту возвратов с area:fullstack и mockups-ready.
+function reworkSteps() {
+  const tags = [
+    'ready-for-dev', 'area:fullstack', 'in-progress', 'for-code-review',
+    'ready-for-test', 'test-failed', 'mockups-ready',
+  ]
+  return opencodeSteps({
+    tags,
+    steps: [
+      {
+        id: 'dev-fullstack', title: 'Полный стек', kind: 'session', role: 'dev-fullstack',
+        agent: 'opencode', when: ['ready-for-dev', 'area:fullstack'],
+        unless: ['in-progress', 'for-code-review', 'ready-for-test', 'test-failed'],
+        put: ['in-progress'], drop: ['ready-for-dev'], priority: 1, enabled: true,
+      },
+      {
+        id: 'review', title: 'Код-ревью', kind: 'session', role: 'code-review',
+        agent: 'opencode', when: ['for-code-review'], priority: 2, enabled: true,
+      },
+    ],
+  })
+}
+
+test('остановка по лимиту возвратов сохраняет area:fullstack и mockups-ready (#115)', () => {
+  const tags = ['ready-for-dev', 'area:fullstack', 'in-progress', 'for-code-review', 'mockups-ready']
+  const labels = labelsOf({ tags })
+  const steps = reworkSteps()
+  const current = ['ready-for-dev', 'in-progress', 'for-code-review', 'area:fullstack', 'mockups-ready']
+  // История: ревью вернуло задачу fix-вердиктом сверх лимита → остановка.
+  const history = [{ type: 'step', id: 'dev-fullstack' }, { type: 'verdict', value: 'fix' }]
+  assert.equal(exceedsReworkLimit(history, 'review', 0), true)
+
+  const remaining = stopLabels(current, labels, steps)
+  assert.ok(remaining.includes('area:fullstack'), 'area:fullstack должна остаться')
+  assert.ok(remaining.includes('mockups-ready'), 'mockups-ready должна остаться')
+  assert.ok(!remaining.includes('in-progress'), 'in-progress должна сняться')
+  assert.ok(!remaining.includes('ready-for-dev'), 'входящая метка остановленной ступени снимается')
+  assert.ok(!remaining.includes('for-code-review'), 'входящая for-code-review снимается')
+  assert.deepEqual(remaining.sort(), ['area:fullstack', 'mockups-ready'].sort())
+})
+
+test('остановка на задаче без area:* не падает и не оставляет мусорных меток', () => {
+  const tags = ['ready-for-dev', 'in-progress']
+  const labels = labelsOf({ tags })
+  const steps = opencodeSteps({
+    tags,
+    steps: [{
+      id: 'dev', title: 'Разработка', kind: 'session', role: 'dev-backend', agent: 'opencode',
+      when: ['ready-for-dev'], put: ['in-progress'], drop: ['ready-for-dev'], priority: 1, enabled: true,
+    }],
+  })
+  assert.doesNotThrow(() => stopLabels(['ready-for-dev', 'in-progress'], labels, steps))
+  assert.deepEqual(stopLabels(['ready-for-dev', 'in-progress'], labels, steps), [])
+  assert.equal(stopResidualStep(['ready-for-dev', 'in-progress'], labels, steps), null)
+  // Защита пустого остатка не срабатывает: защищённых меток до остановки не было.
+  assert.equal(stopResidueGuard(['ready-for-dev', 'in-progress'], [], labels).apply, true)
+})
+
+test('пустой остаток при защищённых метках не применяется — предупреждение', () => {
+  const labels = labelsOf(null)
+  const guard = stopResidueGuard(['area:fullstack', 'mockups-ready', 'in-progress'], [], labels)
+  assert.equal(guard.apply, false)
+  assert.match(guard.warning, /area:fullstack/)
+  // Остаток не пуст — применяется штатно.
+  assert.equal(stopResidueGuard(['area:fullstack', 'in-progress'], ['area:fullstack'], labels).apply, true)
+})
+
+test('ревизия развёрнутой копии читается из deploy.json и не бросает без него', () => {
+  const revision = deployedRevision()
+  assert.equal(typeof revision.text, 'string')
+  assert.ok(revision.text.length > 0)
+  // В репозитории рядом с кодом deploy.json нет — это не ошибка, а явная строка.
+  assert.equal(typeof revision.ok, 'boolean')
 })
 
 test('ступени OpenCode: включённые session с agent=opencode, по приоритету', () => {

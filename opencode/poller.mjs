@@ -105,6 +105,28 @@ function errorText(error) {
   return error && error.message ? error.message : String(error)
 }
 
+/**
+ * Ревизия развёрнутой рабочей копии: `deploy.mjs` кладёт рядом с кодом
+ * `<config>/workflow/deploy.json` с коммитом источника и временем раскладки.
+ * Читаем её в лог старта, чтобы «старый поллер работает» было видно сразу,
+ * без раскопок по mtime и git — это ровно та причина, что дала три остановки
+ * после #109 (фикс был в репозитории, но не в запущенной копии).
+ */
+export function deployedRevision() {
+  const file = path.join(SELF_DIR, '..', 'deploy.json')
+  let raw
+  try {
+    raw = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')))
+  } catch {
+    return { ok: false, file, commit: null, deployedAt: null, text: 'ревизия поллера: deploy.json не найден (' + file + ')' }
+  }
+  const commit = typeof raw.commit === 'string' && raw.commit ? raw.commit : null
+  const deployedAt = typeof raw.deployedAt === 'string' && raw.deployedAt ? raw.deployedAt : null
+  const text = 'ревизия поллера: ' + (commit || 'без коммита')
+    + ' (развёрнут ' + (deployedAt || 'время неизвестно') + ')'
+  return { ok: true, file, commit, deployedAt, text }
+}
+
 function stripBom(text) {
   const value = String(text)
   return value.charCodeAt(0) === 0xFEFF ? value.slice(1) : value
@@ -629,6 +651,26 @@ export function stopResidualStep(currentLabels, labels, steps) {
   return (Array.isArray(steps) ? steps : []).find((step) => stepFits(step, remaining, labels)) || null
 }
 
+/**
+ * Защита от пустого остатка: если до остановки на issue стояли защищённые метки
+ * (`area:*`, `needs-mockup`, `mockups-ready`), а после снятия не осталось ни одной,
+ * это ошибка расчёта, а не норма. Возвращаем `apply: false` и предупреждение,
+ * чтобы пустой набор `[]` не ушёл в GitHub и не превратил занятую задачу в «свободную».
+ */
+export function stopResidueGuard(currentLabels, remaining, labels = DEFAULT_LABELS) {
+  const before = Array.isArray(currentLabels) ? currentLabels : []
+  const resulted = Array.isArray(remaining) ? remaining : []
+  const protectedBefore = before.filter((name) => protectedLabel(name, labels))
+  if (resulted.length === 0 && protectedBefore.length > 0) {
+    return {
+      apply: false,
+      warning: 'остановка дала пустой остаток, а до неё были защищённые метки: '
+        + protectedBefore.join(', ') + ' — пустой набор не применяю',
+    }
+  }
+  return { apply: true, warning: null }
+}
+
 // ── GitHub ──────────────────────────────────────────────────────────────────
 
 function githubToken() {
@@ -692,6 +734,13 @@ async function issueComments(repo, issue, token) {
 async function stopIssue(repo, issue, token, text, currentLabels, labels, steps) {
   if (!token) throw new Error('нет токена GitHub: снять метки и написать комментарий нельзя')
   const remaining = stopLabels(currentLabels, labels, steps)
+  const guard = stopResidueGuard(currentLabels, remaining, labels)
+  if (!guard.apply) {
+    // Пустой остаток при защищённых метках — ошибка расчёта. Не пишем `[]` в GitHub
+    // и не пишем комментарий-стоп: задачу оставляем занятой, ошибку зовём в лог.
+    console.warn('poller: #' + issue.number + ' ' + guard.warning)
+    return { applied: false, warning: guard.warning, remaining }
+  }
   const labelsResult = await githubJson('https://api.github.com/repos/' + repo + '/issues/' + issue.number + '/labels', token, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
@@ -704,6 +753,7 @@ async function stopIssue(repo, issue, token, text, currentLabels, labels, steps)
     body: JSON.stringify({ body: text }),
   })
   if (!comment.ok) throw new Error('комментарий: HTTP ' + comment.status)
+  return { applied: true, warning: null, remaining }
 }
 
 // ── OpenCode ────────────────────────────────────────────────────────────────
@@ -1121,7 +1171,13 @@ export async function tick(options) {
           continue
         }
         if (!options.dryRun) {
-          await stopIssue(dept.repo, issue, token, stopText(project, dept, issue, type, labels, step, number, limits.maxRework), issueLabels(issue), labels, steps)
+          const stop = await stopIssue(dept.repo, issue, token, stopText(project, dept, issue, type, labels, step, number, limits.maxRework), issueLabels(issue), labels, steps)
+          if (stop && stop.applied === false) {
+            item.status = 'error'
+            item.note = stop.warning
+            summary.errors += 1
+            continue
+          }
         }
         state.last[key] = { at: now, type, stopped: true }
         item.status = options.dryRun ? 'would-stop' : 'stopped'
@@ -1167,7 +1223,7 @@ function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds))
 }
 
-async function runWatch(options) {
+async function runWatch(options, revision) {
   let stopping = false
   const stop = () => { stopping = true }
   process.on('SIGINT', stop)
@@ -1176,6 +1232,7 @@ async function runWatch(options) {
   const interval = options.interval * 1000
   while (!stopping) {
     const summary = await tick(options)
+    summary.revision = revision && revision.ok ? revision.commit : null
     printSummary(summary, options.json)
     if (stopping) break
     const until = Date.now() + interval
@@ -1200,8 +1257,14 @@ async function main() {
     return 0
   }
 
-  if (options.watch) return runWatch(options)
+  // Ревизию развёрнутой копии печатаем в старте: при `--json` она уходит в
+  // сводку (`revision`), а не отдельной строкой, чтобы не ломать разбор вывода.
+  const revision = deployedRevision()
+  if (!options.json) console.log(revision.text)
+
+  if (options.watch) return runWatch(options, revision)
   const summary = await tick(options)
+  summary.revision = revision.ok ? revision.commit : null
   printSummary(summary, options.json)
   return summary.errors === 0 ? 0 : 1
 }
