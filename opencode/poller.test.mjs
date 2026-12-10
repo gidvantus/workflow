@@ -26,7 +26,10 @@ import {
   stopResidualStep,
   stopResidueGuard,
   deployedRevision,
-  developmentDepartments,
+  pollerDepartments,
+  readState,
+  writeState,
+  tick,
 } from './poller.mjs'
 
 const LABELS = labelsOf(null)
@@ -203,6 +206,17 @@ test('бриф: вердикт ревьюера и тестировщика — 
   assert.match(tester, /в issue #7/)
   assert.match(tester, /opencode:verdict:red/)
   assert.match(tester, /только из комментариев issue/)
+})
+
+test('бриф: строка отдела с названием и видом', () => {
+  const dept = { kind: 'custom-qa', title: 'QA', repo: 'o/r', workspace: 'C:/w', base: 'main', areas: {} }
+  const candidate = {
+    agent: 'dev-backend',
+    step: { id: 'dev', when: ['ready-for-dev'], drop: ['ready-for-dev'] },
+    issue: issue(9, ['ready-for-dev', 'area:backend']),
+  }
+  const text = brief({ id: 'p' }, dept, candidate, LABELS, 'dev')
+  assert.match(text, /^Отдел: QA \(custom-qa\)$/m)
 })
 
 test('бриф: ступень без outcomes — прежний переход по роли', () => {
@@ -652,20 +666,246 @@ test('описание агента с диска: скиллы только и�
   assert.match(missing.error, /нет описания агента/)
 })
 
-test('реестр: только включённые отделы development с repo', () => {  const registry = {
+test('реестр: отделы с repo и workspace, disabled и без repo не рассматриваются', () => {
+  const registry = {
     projects: [
       {
         id: 'a',
         departments: [
-          { kind: 'development', repo: 'o/a', enabled: true },
-          { kind: 'development', repo: 'o/a2', enabled: false },
-          { kind: 'marketing', repo: 'o/m' },
-          { kind: 'development', enabled: true },
+          { kind: 'development', repo: 'o/a', workspace: 'C:/w/a' },
+          { kind: 'development', repo: 'o/a2', workspace: 'C:/w/a2', enabled: false },
+          { kind: 'marketing', repo: 'o/m', workspace: 'C:/w/m' },
+          { kind: 'development', enabled: true, workspace: 'C:/w/a3' },
         ],
       },
     ],
   }
-  const pairs = developmentDepartments(registry)
-  assert.equal(pairs.length, 1)
+  const pairs = pollerDepartments(registry)
+  assert.equal(pairs.length, 2)
   assert.equal(pairs[0].dept.repo, 'o/a')
+  assert.equal(pairs[0].note, '')
+  // Custom-вид — обычный отдел: берётся по своим repo/workspace.
+  assert.equal(pairs[1].dept.kind, 'marketing')
+  assert.equal(pairs[1].note, '')
+})
+
+test('реестр: нет workspace — отдел назван в сводке причиной пропуска', () => {
+  const registry = {
+    projects: [{ id: 'a', departments: [{ kind: 'custom-qa', title: 'QA', repo: 'o/qa' }] }],
+  }
+  const pairs = pollerDepartments(registry)
+  assert.equal(pairs.length, 1)
+  assert.equal(pairs[0].note, 'не задан workspace')
+  // Прежний ключ `directory` — допустимый fallback.
+  const legacy = pollerDepartments({
+    projects: [{ id: 'a', departments: [{ kind: 'custom-qa', repo: 'o/qa', directory: 'C:/w/qa' }] }],
+  })
+  assert.equal(legacy[0].note, '')
+})
+
+test('реестр: повтор вида отдела в проекте — второй skipped', () => {
+  const registry = {
+    projects: [{
+      id: 'a',
+      departments: [
+        { kind: 'development', repo: 'o/a', workspace: 'C:/w/a' },
+        { kind: 'development', repo: 'o/b', workspace: 'C:/w/b' },
+      ],
+    }],
+  }
+  const pairs = pollerDepartments(registry)
+  assert.equal(pairs.length, 2)
+  assert.equal(pairs[0].note, '')
+  assert.equal(pairs[1].note, 'вид отдела повторяется')
+})
+
+test('реестр: занятый репозиторий обслуживает первый в документе', () => {
+  const registry = {
+    projects: [{
+      id: 'a',
+      title: 'Проект A',
+      departments: [
+        { kind: 'development', title: 'Разработка', repo: 'o/a', workspace: 'C:/w/a' },
+        { kind: 'custom-qa', title: 'QA', repo: 'O/A', workspace: 'C:/w/qa' },
+      ],
+    }],
+  }
+  const pairs = pollerDepartments(registry)
+  assert.equal(pairs.length, 2)
+  assert.equal(pairs[0].note, '')
+  assert.equal(pairs[1].note, 'репозиторий уже обслуживает отдел «Разработка» проекта «a»')
+})
+
+test('реестр: занятый рабочий каталог — второй skipped с причиной', () => {
+  const registry = {
+    projects: [{
+      id: 'a',
+      departments: [
+        { kind: 'development', title: 'Разработка', repo: 'o/a', workspace: 'D:/W/Shared' },
+        { kind: 'custom-qa', title: 'QA', repo: 'o/b', workspace: 'd:\\w\\shared\\' },
+      ],
+    }],
+  }
+  const pairs = pollerDepartments(registry)
+  assert.equal(pairs[0].note, '')
+  assert.equal(pairs[1].note, 'рабочий каталог уже обслуживает отдел «Разработка» проекта «a»')
+})
+
+test('реестр: два отдела с разными repo и workspace — оба обслуживаются', () => {
+  const registry = {
+    projects: [{
+      id: 'a',
+      departments: [
+        { kind: 'development', repo: 'o/a', workspace: 'C:/w/a' },
+        { kind: 'custom-qa', repo: 'o/b', workspace: 'C:/w/b' },
+      ],
+    }],
+  }
+  const pairs = pollerDepartments(registry)
+  assert.deepEqual(pairs.map((pair) => pair.dept.kind), ['development', 'custom-qa'])
+  assert.deepEqual(pairs.map((pair) => pair.note), ['', ''])
+})
+
+test('состояние: версия 1 мигрирует ключи в вид development, пишется версия 2', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-state-test-'))
+  try {
+    const file = path.join(dir, 'poller.json')
+    const at = Date.now()
+    fs.writeFileSync(file, JSON.stringify({ version: 1, last: { 'p:7': { at }, 'p:8': { at, stopped: true } } }))
+
+    const state = readState(file, null)
+    assert.equal(state.version, 2)
+    assert.deepEqual(Object.keys(state.last).sort(), ['p:development:7', 'p:development:8'])
+    assert.equal(state.last['p:development:8'].stopped, true)
+
+    writeState(file, state)
+    const written = JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.equal(written.version, 2)
+    assert.deepEqual(Object.keys(written.last).sort(), ['p:development:7', 'p:development:8'])
+
+    // Версия 2 повторно не мигрируется: ключ с видом остаётся как есть.
+    const again = readState(file, null)
+    assert.deepEqual(Object.keys(again.last).sort(), ['p:development:7', 'p:development:8'])
+    fs.writeFileSync(file, JSON.stringify({ version: 2, last: { 'p:custom-qa:9': { at } } }))
+    assert.deepEqual(Object.keys(readState(file, null).last), ['p:custom-qa:9'])
+    // Файл без ключа `version` — старый, ключи мигрируют.
+    fs.writeFileSync(file, JSON.stringify({ last: { 'p:5': { at } } }))
+    assert.deepEqual(Object.keys(readState(file, null).last), ['p:development:5'])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function fakeWorkspace(root, name) {
+  const dir = path.join(root, name)
+  fs.mkdirSync(path.join(dir, '.git'), { recursive: true })
+  return dir
+}
+
+function opencodeProcess() {
+  return {
+    tags: ['ready-for-dev', 'area:backend', 'in-progress'],
+    steps: [{
+      id: 'dev-backend', title: 'Бэкенд', kind: 'session', role: 'dev-backend', agent: 'opencode',
+      when: ['ready-for-dev', 'area:backend'], unless: ['in-progress'],
+      put: ['in-progress'], drop: ['ready-for-dev'], priority: 1, enabled: true,
+    }],
+  }
+}
+
+test('тик: два отдела одного проекта — два элемента сводки с разными department', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-test-'))
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const target = String(url)
+    const body = target.includes('/comments') ? [] : [issue(1, ['ready-for-dev', 'area:backend'])]
+    return { ok: true, status: 200, text: async () => JSON.stringify(body) }
+  }
+  try {
+    const configDir = path.join(root, 'config')
+    fs.mkdirSync(path.join(configDir, 'agents'), { recursive: true })
+    fs.writeFileSync(path.join(configDir, 'agents', 'dev-backend.md'), '---\ndescription: "Бэкенд"\n---\n# Бэкенд\n')
+    const registry = path.join(root, 'projects.json')
+    fs.writeFileSync(registry, JSON.stringify({
+      projects: [{
+        id: 'p',
+        title: 'Проект',
+        departments: [
+          { kind: 'development', title: 'Разработка', repo: 'o/a', workspace: fakeWorkspace(root, 'a'), process: opencodeProcess() },
+          { kind: 'custom-qa', title: 'QA', repo: 'o/b', workspace: fakeWorkspace(root, 'b'), process: opencodeProcess() },
+        ],
+      }],
+    }))
+
+    const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir, dryRun: true, force: true })
+    assert.equal(summary.errors, 0)
+    assert.deepEqual(summary.projects.map((item) => item.department), ['development', 'custom-qa'])
+    assert.deepEqual(summary.projects.map((item) => item.departmentTitle), ['Разработка', 'QA'])
+    assert.deepEqual(summary.projects.map((item) => item.status), ['would-dispatch', 'would-dispatch'])
+    assert.deepEqual(summary.projects.map((item) => item.issue), [1, 1])
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('тик: общий репозиторий — первый работает, второй skipped с причиной', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-dup-'))
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const target = String(url)
+    const body = target.includes('/comments') ? [] : [issue(1, ['ready-for-dev', 'area:backend'])]
+    return { ok: true, status: 200, text: async () => JSON.stringify(body) }
+  }
+  try {
+    const configDir = path.join(root, 'config')
+    fs.mkdirSync(path.join(configDir, 'agents'), { recursive: true })
+    fs.writeFileSync(path.join(configDir, 'agents', 'dev-backend.md'), '---\ndescription: "Бэкенд"\n---\n# Бэкенд\n')
+    const registry = path.join(root, 'projects.json')
+    fs.writeFileSync(registry, JSON.stringify({
+      projects: [{
+        id: 'p',
+        departments: [
+          { kind: 'development', title: 'Разработка', repo: 'o/a', workspace: fakeWorkspace(root, 'a'), process: opencodeProcess() },
+          { kind: 'custom-qa', title: 'QA', repo: 'o/a', workspace: fakeWorkspace(root, 'b'), process: opencodeProcess() },
+        ],
+      }],
+    }))
+
+    const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir, dryRun: true, force: true })
+    assert.equal(summary.errors, 0)
+    assert.equal(summary.projects.length, 2)
+    assert.equal(summary.projects[0].status, 'would-dispatch')
+    assert.equal(summary.projects[1].status, 'skipped')
+    assert.match(summary.projects[1].note, /репозиторий уже обслуживает отдел «Разработка» проекта «p»/)
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('тик: каталога нет или он без .git — skipped с путём, не ошибка', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-dir-'))
+  try {
+    const plain = path.join(root, 'plain')
+    fs.mkdirSync(plain, { recursive: true })
+    const registry = path.join(root, 'projects.json')
+    fs.writeFileSync(registry, JSON.stringify({
+      projects: [{
+        id: 'p',
+        departments: [
+          { kind: 'development', repo: 'o/a', workspace: plain, process: opencodeProcess() },
+          { kind: 'custom-qa', repo: 'o/b', workspace: path.join(root, 'missing'), process: opencodeProcess() },
+        ],
+      }],
+    }))
+    const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir: root, dryRun: true, force: true })
+    assert.equal(summary.errors, 0)
+    assert.equal(summary.projects[0].status, 'skipped')
+    assert.match(summary.projects[0].note, /без \.git: .*plain/)
+    assert.equal(summary.projects[1].status, 'skipped')
+    assert.match(summary.projects[1].note, /рабочий каталог не найден/)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

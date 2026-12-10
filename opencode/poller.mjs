@@ -12,8 +12,8 @@
 //   состояние — метки issue, а `repo` отдела — ссылка на репозиторий.
 //
 // Что делает за тик:
-//   1. берёт каждый проект, у которого отдел `kind: development` включён и
-//      содержит `repo`;
+//   1. берёт каждый отдел реестра, который включён, содержит `repo` и `workspace`
+//      и не делит репозиторий/каталог с отделом, стоящим раньше в документе;
 //   2. берёт ступени процесса отдела (`process.steps`), закреплённые за
 //      OpenCode (`agent: "opencode"`, `enabled: true`). Если таких ступеней нет —
 //      репозиторий не опрашивается: поллер работает только там, где его выбрали;
@@ -44,7 +44,7 @@ const DEFAULT_STALE_HOURS = 3
 const DEFAULT_COOLDOWN_MIN = 30
 const DEFAULT_MAX_REWORK = 1
 const DEFAULT_INTERVAL_SECONDS = 5 * 60
-const STATE_VERSION = 1
+const STATE_VERSION = 2
 const SELF_DIR = path.dirname(fileURLToPath(import.meta.url))
 
 const AGENTS = { backend: 'dev-backend', frontend: 'dev-frontend', fullstack: 'dev-fullstack' }
@@ -199,7 +199,7 @@ function printHelp() {
   console.log([
     'node opencode/poller.mjs [ключи]',
     '',
-    'Один тик поллера: обходит репозитории отделов development из projects.json.',
+    'Один тик поллера: обходит репозитории отделов из projects.json.',
     '',
     'Вход:',
     '  --config-dir <путь>   каталог конфигурации OpenCode (по умолчанию ~/.config/opencode)',
@@ -233,15 +233,80 @@ export function loadRegistry(file) {
   return raw
 }
 
-/** Пары «проект + его отдел development», которые вообще имеют право работать. */
-export function developmentDepartments(registry) {
+/** Рабочий каталог отдела: `workspace`, старый ключ — `directory`. */
+function workspaceOf(dept) {
+  if (!dept || typeof dept !== 'object') return ''
+  const value = dept.workspace || dept.directory
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/** Сравнение репозиториев: без регистра, слэши к одному виду. */
+function normalizeRepo(repo) {
+  return String(repo).trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/** Сравнение рабочих каталогов: слэши к одному виду, без хвостовых, без регистра. */
+function normalizeWorkspace(workspace) {
+  return String(workspace).trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+function departmentLabel(dept) {
+  return (dept && (dept.title || dept.kind)) || ''
+}
+
+/** Строка отдела для задания и текста остановки: `Отдел: <title> (<kind>)`. */
+function departmentLine(dept) {
+  const kind = dept && typeof dept.kind === 'string' && dept.kind !== '' ? dept.kind : '—'
+  return 'Отдел: ' + (departmentLabel(dept) || kind) + ' (' + kind + ')'
+}
+
+/**
+ * Отделы, которые поллер рассматривает: включённые и с непустым `repo`.
+ *
+ * Не рассматриваются вовсе: `enabled === false` и отдел без репозитория —
+ * это не их работа, и в сводке они не шумят. Остальные попадают в список
+ * с причиной в `note`, когда в работу не пойдут: нет `workspace`, вид отдела
+ * повторяется в проекте (вид — часть ключа состояния), репозиторий или рабочий
+ * каталог уже занят отделом, стоящим раньше в документе. Первым выигрывает тот,
+ * кто раньше в документе: порядок проектов и отделов реестра стабилен.
+ */
+export function pollerDepartments(registry) {
   const result = []
-  for (const project of registry.projects || []) {
-    for (const dept of project.departments || []) {
-      if (dept.kind !== 'development') continue
+  const kinds = new Set()
+  const repos = new Map()
+  const workspaces = new Map()
+  for (const project of (registry && registry.projects) || []) {
+    for (const dept of (project && project.departments) || []) {
+      if (!dept || typeof dept !== 'object') continue
       if (dept.enabled === false) continue
-      if (typeof dept.repo !== 'string' || dept.repo.trim() === '') continue
-      result.push({ project, dept })
+      const repo = typeof dept.repo === 'string' ? dept.repo.trim() : ''
+      if (repo === '') continue
+
+      const entry = { project, dept, note: '' }
+      result.push(entry)
+
+      const workspace = workspaceOf(dept)
+      if (workspace === '') { entry.note = 'не задан workspace'; continue }
+      const kindKey = String(project.id) + '\u0000' + String(dept.kind)
+      if (kinds.has(kindKey)) { entry.note = 'вид отдела повторяется'; continue }
+      kinds.add(kindKey)
+
+      const repoKey = normalizeRepo(repo)
+      if (repos.has(repoKey)) {
+        const owner = repos.get(repoKey)
+        entry.note = 'репозиторий уже обслуживает отдел «' + departmentLabel(owner.dept)
+          + '» проекта «' + owner.project.id + '»'
+        continue
+      }
+      const workspaceKey = normalizeWorkspace(workspace)
+      if (workspaces.has(workspaceKey)) {
+        const owner = workspaces.get(workspaceKey)
+        entry.note = 'рабочий каталог уже обслуживает отдел «' + departmentLabel(owner.dept)
+          + '» проекта «' + owner.project.id + '»'
+        continue
+      }
+      repos.set(repoKey, entry)
+      workspaces.set(workspaceKey, entry)
     }
   }
   return result
@@ -811,11 +876,19 @@ function modelOf() {
   return result
 }
 
+function dispatcherTitle(project, dept) {
+  const base = 'GitHub: ' + (project.title || project.id)
+  // У development заголовок ровно прежний: иначе после выкатки появился бы
+  // второй родительский диалог у уже работающих проектов.
+  if (!dept || dept.kind === 'development') return base + ' — диспетчер'
+  return base + ' — ' + departmentLabel(dept) + ' — диспетчер'
+}
+
 async function ensureDispatcher(service, project, dept) {
-  const workspace = dept.workspace || dept.directory
+  const workspace = workspaceOf(dept)
   if (!workspace) throw new Error('у отдела нет workspace')
   if (!fs.existsSync(workspace)) throw new Error('каталог проекта не найден: ' + workspace)
-  const title = 'GitHub: ' + (project.title || project.id) + ' — диспетчер'
+  const title = dispatcherTitle(project, dept)
   const sessions = unwrap(await apiCall(service, 'GET', '/api/session'))
   const found = Array.isArray(sessions)
     ? sessions.find((session) => session.title === title && sameDirectory(session, workspace))
@@ -833,7 +906,8 @@ async function ensureDispatcher(service, project, dept) {
 
 async function dispatch(service, project, dept, candidate, text, profile) {
   const parent = await ensureDispatcher(service, project, dept)
-  const title = 'GitHub #' + candidate.issue.number + ' — ' + String(candidate.issue.title || '').slice(0, 80)
+  const title = 'GitHub #' + candidate.issue.number + ' — ' + departmentLabel(dept)
+    + ' — ' + String(candidate.issue.title || '').slice(0, 80)
 
   // Агент должен быть уже загружен OpenCode из `<config>/agents/<role>.md`:
   // иначе сессия молча стартует агентом по умолчанию, без роли и её границ.
@@ -916,7 +990,7 @@ function namedOutcomes(step) {
 
 export function brief(project, dept, candidate, labels, type) {
   const issue = candidate.issue
-  const workspace = dept.workspace || dept.directory
+  const workspace = workspaceOf(dept)
   const base = dept.base || 'main'
   const worktree = path.join(workspace + '-worktrees', 'issue-' + issue.number)
   const areas = dept.areas || {}
@@ -926,6 +1000,7 @@ export function brief(project, dept, candidate, labels, type) {
 
   lines.push('Задача #' + issue.number + ' — ' + issue.title)
   lines.push('Проект: ' + project.id + ' | ' + dept.repo + (issue.html_url ? ' | ' + issue.html_url : ''))
+  lines.push(departmentLine(dept))
   lines.push('Метки сейчас: ' + issueLabels(issue).join(', '))
   const profile = (candidate && candidate.profile) || null
   lines.push('Роль: ' + (candidate.agent || '—')
@@ -1010,6 +1085,7 @@ function stopText(project, dept, issue, type, labels, step, number, max) {
   return [
     'Задача #' + issue.number + ' — ' + issue.title,
     'Проект: ' + project.id + ' | ' + dept.repo + (issue.html_url ? ' | ' + issue.html_url : ''),
+    departmentLine(dept),
     '',
     'СТОП: возврат ' + kind + ' №' + number + ' при лимите ' + max + '.',
     'Метки сняты, автоматически задача больше не берётся. Нужен человек: посмотрите PR и замечания, верните метку ' + back + ', чтобы запустить новый цикл.',
@@ -1020,14 +1096,17 @@ function stopText(project, dept, issue, type, labels, step, number, max) {
 
 // ── состояние ───────────────────────────────────────────────────────────────
 
-function readState(file, fallback) {
+export function readState(file, fallback) {
   for (const candidate of [file, fallback].filter(Boolean)) {
     try {
       const raw = JSON.parse(stripBom(fs.readFileSync(candidate, 'utf8')))
       if (!raw || typeof raw !== 'object' || typeof raw.last !== 'object' || raw.last === null) {
         return { version: STATE_VERSION, last: {} }
       }
-      return { version: STATE_VERSION, last: raw.last }
+      // Версия 1 (в том числе файл без ключа `version`) знала только development,
+      // поэтому прежний ключ `проект:issue` дополняется видом отдела.
+      const last = raw.version === STATE_VERSION ? raw.last : migrateStateKeys(raw.last)
+      return { version: STATE_VERSION, last }
     } catch {
       // Файла ещё нет (или он битый) — пробуем следующее место.
     }
@@ -1035,7 +1114,17 @@ function readState(file, fallback) {
   return { version: STATE_VERSION, last: {} }
 }
 
-function writeState(file, state) {
+/** Ключи состояния версии 1: `p:7` → `p:development:7`, прочие как есть. */
+function migrateStateKeys(last) {
+  const migrated = {}
+  for (const [key, value] of Object.entries(last || {})) {
+    const match = /^(.+):(\d+)$/.exec(key)
+    migrated[match ? match[1] + ':development:' + match[2] : key] = value
+  }
+  return migrated
+}
+
+export function writeState(file, state) {
   const cutoff = Date.now() - 48 * 3600000
   const last = {}
   for (const [key, value] of Object.entries(state.last || {})) {
@@ -1078,9 +1167,20 @@ export async function tick(options) {
   }
   const service = options.dryRun ? null : serviceClient()
 
-  for (const { project, dept } of developmentDepartments(registry)) {
-    const item = { id: project.id, repo: dept.repo, status: 'skipped', note: '' }
+  for (const { project, dept, note } of pollerDepartments(registry)) {
+    const item = {
+      id: project.id,
+      department: dept.kind,
+      departmentTitle: dept.title || dept.kind,
+      repo: dept.repo,
+      status: 'skipped',
+      note: '',
+    }
     summary.projects.push(item)
+
+    // Отдел, который не пойдёт в работу, уже назвал причину при отборе:
+    // это не ошибка, `summary.errors` не растёт.
+    if (note) { item.note = note; continue }
 
     if (options.repo && dept.repo !== options.repo) { item.note = 'другой репозиторий'; continue }
 
@@ -1092,6 +1192,14 @@ export async function tick(options) {
       continue
     }
     if (!options.force && !inWindow(dept.windows, new Date(now))) { item.note = 'вне рабочего окна'; continue }
+
+    // Каталога нет или он не git-рабочая копия — это причина пропуска, а не
+    // ошибка: `ensureDispatcher` упал бы на каждом тике и шумел бы в сводке.
+    const workspace = workspaceOf(dept)
+    if (!fs.existsSync(workspace) || !fs.existsSync(path.join(workspace, '.git'))) {
+      item.note = 'рабочий каталог не найден или без .git: ' + workspace
+      continue
+    }
 
     const labels = labelsOf(dept.process)
     const limits = limitsOf(dept)
@@ -1136,7 +1244,7 @@ export async function tick(options) {
       summary.errors += 1
       continue
     }
-    const key = project.id + ':' + issue.number
+    const key = project.id + ':' + dept.kind + ':' + issue.number
     const previous = state.last[key]
     if (previous && typeof previous.at === 'number' && now - previous.at < cooldown * 60000) {
       item.status = 'cooldown'
@@ -1226,7 +1334,8 @@ function printSummary(summary, asJson) {
     const tail = [item.status, item.issue ? '#' + item.issue : '', item.type || '', item.note || '']
       .filter(Boolean)
       .join(' ')
-    console.log('  ' + item.id.padEnd(18) + ' ' + item.repo.padEnd(42) + ' ' + tail)
+    console.log('  ' + item.id.padEnd(18) + ' ' + String(item.department || '—').padEnd(16)
+      + ' ' + item.repo.padEnd(42) + ' ' + tail)
   }
 }
 
