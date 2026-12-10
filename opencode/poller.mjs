@@ -240,14 +240,13 @@ function workspaceOf(dept) {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-/** Сравнение репозиториев: без регистра, слэши к одному виду. */
-function normalizeRepo(repo) {
-  return String(repo).trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/+$/, '').toLowerCase()
-}
-
-/** Сравнение рабочих каталогов: слэши к одному виду, без хвостовых, без регистра. */
-function normalizeWorkspace(workspace) {
-  return String(workspace).trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/+$/, '').toLowerCase()
+/**
+ * Ключ сравнения репозитория и рабочего каталога: без регистра, слэши к одному
+ * виду, без дублей и хвостовых. Одно правило на оба поля — чтобы ключи конфликта
+ * не разъезжались при правке в одном месте.
+ */
+function normalizeKey(value) {
+  return String(value).trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
 function departmentLabel(dept) {
@@ -291,14 +290,14 @@ export function pollerDepartments(registry) {
       if (kinds.has(kindKey)) { entry.note = 'вид отдела повторяется'; continue }
       kinds.add(kindKey)
 
-      const repoKey = normalizeRepo(repo)
+      const repoKey = normalizeKey(repo)
       if (repos.has(repoKey)) {
         const owner = repos.get(repoKey)
         entry.note = 'репозиторий уже обслуживает отдел «' + departmentLabel(owner.dept)
           + '» проекта «' + owner.project.id + '»'
         continue
       }
-      const workspaceKey = normalizeWorkspace(workspace)
+      const workspaceKey = normalizeKey(workspace)
       if (workspaces.has(workspaceKey)) {
         const owner = workspaces.get(workspaceKey)
         entry.note = 'рабочий каталог уже обслуживает отдел «' + departmentLabel(owner.dept)
@@ -876,7 +875,7 @@ function modelOf() {
   return result
 }
 
-function dispatcherTitle(project, dept) {
+export function dispatcherTitle(project, dept) {
   const base = 'GitHub: ' + (project.title || project.id)
   // У development заголовок ровно прежний: иначе после выкатки появился бы
   // второй родительский диалог у уже работающих проектов.

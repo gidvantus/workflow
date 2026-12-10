@@ -27,6 +27,7 @@ import {
   stopResidueGuard,
   deployedRevision,
   pollerDepartments,
+  dispatcherTitle,
   readState,
   writeState,
   tick,
@@ -664,6 +665,29 @@ test('описание агента с диска: скиллы только и�
 
   const missing = loadAgentProfile(dir, 'dev-frontend')
   assert.match(missing.error, /нет описания агента/)
+})
+
+test('реестр: заголовок диспетчера development ровно прежний', () => {
+  // Иначе у работающих проектов появился бы второй родительский диалог.
+  const project = { id: 'a', title: 'Проект A' }
+  const legacy = dispatcherTitle(project, { kind: 'development', title: 'Разработка' })
+  assert.equal(legacy, 'GitHub: Проект A — диспетчер')
+  // Без названия проекта — по id, ровно как раньше.
+  assert.equal(dispatcherTitle({ id: 'a' }, { kind: 'development' }), 'GitHub: a — диспетчер')
+})
+
+test('реестр: заголовок диспетчера custom-отдела содержит отдел и вид', () => {
+  const project = { id: 'a', title: 'Проект A' }
+  // Название отдела в заголовке.
+  assert.equal(
+    dispatcherTitle(project, { kind: 'custom-qa', title: 'QA' }),
+    'GitHub: Проект A — QA — диспетчер',
+  )
+  // Без названия — по виду отдела.
+  assert.equal(
+    dispatcherTitle(project, { kind: 'custom-qa' }),
+    'GitHub: Проект A — custom-qa — диспетчер',
+  )
 })
 
 test('реестр: отделы с repo и workspace, disabled и без repo не рассматриваются', () => {
