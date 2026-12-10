@@ -3,8 +3,10 @@
 from app.models.agent import Agent
 from app.models.department import Department, department_roles
 from app.models.department_kind import (
+    CUSTOM_KIND_CODE_PREFIX,
     DEFAULT_DEPARTMENT_KINDS,
     FIELD_KEYS_BY_CODE,
+    KNOWN_FIELD_KEYS,
     DepartmentKind,
 )
 from app.models.expense import ProjectExpense
@@ -17,9 +19,11 @@ from app.models.usage_session import UsageSession
 from app.models.usage_shift import UsageShift
 
 __all__ = [
+    "CUSTOM_KIND_CODE_PREFIX",
     "DEFAULT_DEPARTMENT_KINDS",
     "DEFAULT_ROLES",
     "FIELD_KEYS_BY_CODE",
+    "KNOWN_FIELD_KEYS",
     "Agent",
     "Department",
     "DepartmentKind",

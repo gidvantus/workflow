@@ -1,20 +1,33 @@
 /**
- * Окно создания отдела: единственное поле — вид из справочника.
+ * Окно создания отдела: встроенный вид из справочника или свой отдел.
  *
- * Имя отдела — это название вида на момент создания, поэтому вводить его нечего: выбор
- * вида задаёт и имя, и набор полей страницы правки. Справочник читается с сервера
- * (`GET /api/department-kinds`), кодов и названий фронт не зашивает.
+ * Встроенный вид (`development`, `marketing`) задаёт и имя отдела, и набор блоков
+ * страницы: справочник читается с сервера (`GET /api/department-kinds`), кодов и
+ * названий фронт не зашивает. Вариант «Свой отдел» показывает поле названия и чекбоксы
+ * блоков: название станет именем отдела и названием вида, а выбранные блоки —
+ * страницей отдела. Набор блоков фиксируется при создании, поэтому о последствии
+ * предупреждает тихая полоса до нажатия «Создать».
  *
- * Второго отдела того же вида в проекте быть не может — имя занято, сервер отвечает
- * `409` и присылает текст. Он рисуется дословно и помечает набор вариантов
- * `aria-invalid`: отказ относится к выбору, а не к отдельному варианту. Пока справочник
- * не ответил, «Создать» неактивна, а «Отмена» работает всегда — окно должно закрываться.
+ * Пустое тело, оба режима сразу, пустой или неизвестный набор блоков и длинное название
+ * отказывает сервер — его тексты рисуются дословно. Своя проверка здесь одна и ради
+ * удобства: «Создать» неактивна без названия или хотя бы одного блока.
+ *
+ * Отказ относится к выбору, а не к отдельному варианту, поэтому радиогруппа помечается
+ * `aria-invalid`, а поле названия — тоже при любом отказе. Пока справочник не ответил,
+ * встроенный вид не выбрать и «Создать» для него неактивна; «Свой отдел» от справочника
+ * не зависит — его поля доступны и при отказе `GET /api/department-kinds`. «Отмена»
+ * работает всегда — окно должно закрываться.
  */
 
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
-import { createDepartment, listDepartmentKinds, type DepartmentKind } from '../api/departments';
+import {
+  createDepartment,
+  listDepartmentKinds,
+  type CustomFieldKey,
+  type DepartmentKind,
+} from '../api/departments';
 import Dialog from './Dialog';
 
 /**
@@ -28,11 +41,57 @@ const KIND_NOTES: Record<string, string> = {
   marketing: 'Репозиторий, ветка и два рабочих пространства',
 };
 
+/** Пояснение встроенного вида, который не попал в `KIND_NOTES`. */
+const CUSTOM_KIND_NOTE = 'Название и набор блоков страницы';
+
+/** Код варианта «Свой отдел» в радиогруппе: не вид, а режим формы. */
+const CUSTOM_MODE = 'custom';
+
+/**
+ * Блоки страницы для своего отдела: подпись, ключ контракта и суффикс `data-testid`.
+ * Порядок — контрактный (`KNOWN_FIELD_KEYS` на сервере): фронт его не сортирует и
+ * отправляет набор в этом же порядке.
+ */
+const CUSTOM_FIELD_OPTIONS: readonly {
+  key: CustomFieldKey;
+  label: string;
+  testId: string;
+}[] = [
+  { key: 'enabled', label: 'Работа отдела включена', testId: 'enabled' },
+  { key: 'schedule', label: 'Время работы', testId: 'schedule' },
+  { key: 'roles', label: 'Роли', testId: 'roles' },
+  { key: 'repo_path', label: 'Путь репозитория', testId: 'repo' },
+  { key: 'base_branch', label: 'Базовая ветка', testId: 'base' },
+  { key: 'workspace', label: 'Рабочее пространство отдела', testId: 'workspace' },
+  {
+    key: 'human_workspace',
+    label: 'Рабочее пространство человека',
+    testId: 'human-workspace',
+  },
+  {
+    key: 'artifacts_dir',
+    label: 'Директория для сохранения документов',
+    testId: 'artifacts',
+  },
+  { key: 'compose_project', label: 'Название проекта в Docker', testId: 'compose' },
+  { key: 'max_rework', label: 'Лимит возврата задачи', testId: 'max-rework' },
+  { key: 'notifications', label: 'Уведомления', testId: 'notifications' },
+];
+
+/** Блоки, отмеченные по умолчанию у своего отдела: смена и её часы. */
+const DEFAULT_CUSTOM_FIELDS: CustomFieldKey[] = ['enabled', 'schedule'];
+
 /** Состояние справочника видов: он либо грузится, либо прочитан, либо отказал. */
 type KindsState =
   | { status: 'loading' }
   | { status: 'ready'; kinds: DepartmentKind[] }
   | { status: 'error'; errorText: string };
+
+/**
+ * Выбранный режим формы: встроенный вид по `id` или свой отдел. `null` — ещё ничего не
+ * выбрано, «Создать» неактивна.
+ */
+type Mode = { type: 'kind'; id: number } | { type: 'custom' } | null;
 
 type DepartmentCreateDialogProps = {
   /** Проект, в котором создаётся отдел: путь ручки вложен в него. */
@@ -49,9 +108,14 @@ export default function DepartmentCreateDialog({
 }: DepartmentCreateDialogProps): JSX.Element {
   const formId = useId();
   const textId = useId();
+  const titleInputId = useId();
   const kindsLabelId = useId();
+  const blocksLabelId = useId();
   const [kinds, setKinds] = useState<KindsState>({ status: 'loading' });
-  const [kindId, setKindId] = useState<number | null>(null);
+  const [mode, setMode] = useState<Mode>(null);
+  const [customTitle, setCustomTitle] = useState('');
+  const [selectedFields, setSelectedFields] =
+    useState<CustomFieldKey[]>(DEFAULT_CUSTOM_FIELDS);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
@@ -73,15 +137,37 @@ export default function DepartmentCreateDialog({
     void loadKinds();
   }, [loadKinds]);
 
+  /** Отметить или снять блок; порядок остаётся контрактным (`CUSTOM_FIELD_OPTIONS`). */
+  function toggleField(key: CustomFieldKey, checked: boolean): void {
+    setSelectedFields((current) => {
+      const chosen = new Set(current);
+      if (checked) {
+        chosen.add(key);
+      } else {
+        chosen.delete(key);
+      }
+      return CUSTOM_FIELD_OPTIONS.filter((option) => chosen.has(option.key)).map(
+        (option) => option.key,
+      );
+    });
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (busy || kindId === null) {
+    if (busy || mode === null) {
       return;
     }
     setBusy(true);
     setErrorText(null);
     try {
-      await createDepartment(projectId, kindId);
+      if (mode.type === 'kind') {
+        await createDepartment(projectId, { kind_id: mode.id });
+      } else {
+        await createDepartment(projectId, {
+          title: customTitle.trim(),
+          fields: selectedFields,
+        });
+      }
       onSaved();
     } catch (error) {
       setErrorText(error instanceof ApiError ? error.message : UNREACHABLE_TEXT);
@@ -90,7 +176,14 @@ export default function DepartmentCreateDialog({
     }
   }
 
-  const canSubmit = kinds.status === 'ready' && kindId !== null && !busy;
+  const isCustom = mode?.type === 'custom';
+  const customReady = isCustom && customTitle.trim() !== '' && selectedFields.length > 0;
+  // «Свой отдел» не требует готового справочника: его заявка его не читает. Встроенный
+  // вид без справочника выбрать нельзя, поэтому для него готовность обязательна.
+  const canSubmit =
+    mode !== null &&
+    !busy &&
+    (mode.type === 'custom' ? customReady : kinds.status === 'ready');
 
   return (
     <Dialog
@@ -124,8 +217,8 @@ export default function DepartmentCreateDialog({
     >
       <form className="dialog__form" id={formId} onSubmit={(event) => void handleSubmit(event)}>
         <p className="dialog__text" id={textId}>
-          Отдел заводится видом: название отдела станет названием вида, а набор полей
-          страницы вид и задаст.
+          Отдел заводится видом из справочника или своим набором блоков. Название отдела
+          станет названием вида.
         </p>
 
         <div className="field">
@@ -155,15 +248,17 @@ export default function DepartmentCreateDialog({
             </div>
           )}
 
-          {kinds.status === 'ready' && (
-            <div
-              className="kind-options"
-              role="radiogroup"
-              aria-labelledby={kindsLabelId}
-              aria-invalid={errorText !== null}
-            >
-              {kinds.kinds.map((kind) => {
-                const selected = kind.id === kindId;
+          {/* «Свой отдел» не зависит от справочника: сервер принимает `{title, fields}`
+              и без него, поэтому вариант и его поля рисуются при любом состоянии. */}
+          <div
+            className="kind-options"
+            role="radiogroup"
+            aria-labelledby={kindsLabelId}
+            aria-invalid={errorText !== null}
+          >
+            {kinds.status === 'ready' &&
+              kinds.kinds.map((kind) => {
+                const selected = mode?.type === 'kind' && mode.id === kind.id;
                 const note = KIND_NOTES[kind.code];
                 return (
                   <label
@@ -177,7 +272,7 @@ export default function DepartmentCreateDialog({
                       checked={selected}
                       data-testid={`department-create-kind-${kind.code}`}
                       onChange={() => {
-                        setKindId(kind.id);
+                        setMode({ type: 'kind', id: kind.id });
                         setErrorText(null);
                       }}
                     />
@@ -186,9 +281,69 @@ export default function DepartmentCreateDialog({
                   </label>
                 );
               })}
-            </div>
-          )}
+
+            <label className={isCustom ? 'kind-option kind-option--selected' : 'kind-option'}>
+              <input
+                type="radio"
+                name={formId}
+                value={CUSTOM_MODE}
+                checked={isCustom}
+                data-testid="department-create-kind-custom"
+                onChange={() => {
+                  setMode({ type: 'custom' });
+                  setErrorText(null);
+                }}
+              />
+              <span className="kind-option__title">Свой отдел</span>
+              <span className="kind-option__note">{CUSTOM_KIND_NOTE}</span>
+            </label>
+          </div>
         </div>
+
+        {isCustom && (
+          <>
+            <div className="field">
+              <label className="field__label" htmlFor={titleInputId}>
+                Название отдела
+              </label>
+              <input
+                className="field__input"
+                id={titleInputId}
+                type="text"
+                value={customTitle}
+                placeholder="Например, Технические писатели"
+                data-testid="department-create-custom-title"
+                aria-invalid={errorText !== null}
+                onChange={(event) => setCustomTitle(event.target.value)}
+              />
+              <p className="field__hint">До 100 символов. Так же будет называться вид отдела.</p>
+            </div>
+
+            <div className="field">
+              <span className="field__label" id={blocksLabelId}>
+                Блоки страницы
+              </span>
+              <div className="block-options" role="group" aria-labelledby={blocksLabelId}>
+                {CUSTOM_FIELD_OPTIONS.map((option) => (
+                  <label className="checkbox" key={option.key}>
+                    <input
+                      type="checkbox"
+                      checked={selectedFields.includes(option.key)}
+                      data-testid={`department-create-field-${option.testId}`}
+                      onChange={(event) => toggleField(option.key, event.target.checked)}
+                    />
+                    <span>{option.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <p className="freeze-note">
+              Набор блоков фиксируется при создании: добавить или убрать блок позже нельзя —
+              только удалить отдел и завести заново.
+            </p>
+          </>
+        )}
 
         {errorText !== null && (
           <p className="error" data-testid="department-create-error" role="alert">

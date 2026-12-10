@@ -10,16 +10,15 @@
 «расписания нет»: так отдел приходит сразу после создания и так выглядит «Маркетинг».
 Порядок окон — по возрастанию начала, его задаёт сервер; фронт массив не сортирует.
 
-`fields` — набор и порядок полей страницы правки, вычисляемый из вида: каталог
-`FIELD_KEYS_BY_CODE` живёт в одном месте (`app.models.department_kind`), поэтому
-добавление третьего вида не требует ни правки схем, ни правок фронтенда.
+`fields` — набор и порядок блоков страницы правки, и он теперь читается **из строки
+вида**, а не из каталога по коду: у встроенного вида колонка `fields` заполнена сидом,
+у custom-вида — выбранным при создании набором. Поэтому `fields` у ответа отдела
+совпадает с `fields` связанного вида, а не вычисляется по `FIELD_KEYS_BY_CODE`.
 """
 
 from datetime import datetime, time
 
-from pydantic import BaseModel, ConfigDict, computed_field, field_serializer
-
-from app.models.department_kind import FIELD_KEYS_BY_CODE
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
 
 
 class RoleResponse(BaseModel):
@@ -33,29 +32,34 @@ class RoleResponse(BaseModel):
 
 
 class DepartmentKindRef(BaseModel):
-    """Вид отдела внутри ответа отдела: `id` для правки, `code` для `data-testid`."""
+    """Вид отдела внутри ответа отдела: `id` для правки, `code` для `data-testid`.
+
+    `fields` читается из строки вида для вычисления `DepartmentResponse.fields`, но
+    наружу в объекте `kind` не отдаётся (`exclude=True`): контракт `kind` — ровно
+    `{id, code, title}`.
+    """
 
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     code: str
     title: str
+    fields: list[str] = Field(default_factory=list, exclude=True)
 
 
 class DepartmentKindResponse(BaseModel):
-    """Вид справочника в `GET /api/department-kinds` вместе с набором полей страницы."""
+    """Вид справочника в `GET /api/department-kinds` вместе с набором полей страницы.
+
+    `fields` берётся из колонки строки вида, а не из каталога по коду: у встроенных
+    видов колонка заполнена миграцией `0020`, у custom — набором при создании.
+    """
 
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     code: str
     title: str
-
-    @computed_field  # type: ignore[prop-decorator]
-    @property
-    def fields(self) -> list[str]:
-        """Ключи полей страницы правки в порядке отображения; нет в каталоге — пусто."""
-        return list(FIELD_KEYS_BY_CODE.get(self.code, ()))
+    fields: list[str]
 
 
 class WindowInput(BaseModel):
@@ -127,19 +131,26 @@ class DepartmentResponse(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def fields(self) -> list[str]:
-        """Набор и порядок полей страницы правки — из вида, а не из самой строки."""
-        return list(FIELD_KEYS_BY_CODE.get(self.kind.code, ()))
+        """Набор и порядок блоков страницы правки — из связанного вида отдела."""
+        return list(self.kind.fields)
 
 
 class DepartmentCreate(BaseModel):
-    """Тело `POST /api/projects/{project_id}/departments`: ровно один вид отдела.
+    """Тело `POST /api/projects/{project_id}/departments`: встроенный вид или свой отдел.
+
+    Ровно одно из двух: `kind_id` (встроенный вид справочника) **или** `title` + `fields`
+    (свой отдел с названием и набором блоков страницы). Пустое тело, оба режима сразу,
+    пустой или неизвестный набор блоков и слишком длинное название — отказ ручки, а не
+    схемы: текст отказа — часть контракта (`app.api.departments`).
 
     `project_id` в теле нет: проект задаётся путём, а не полем формы. Имени, времени и
-    ролей в теле тоже нет: имя — это `title` вида, а время и роли заполняются на странице
-    правки. Отдел без ролей и без расписания — нормальное состояние нового отдела.
+    ролей в теле тоже нет: при выборе вида имя — это `title` вида, а для своего отдела
+    имя равно `title`; время и роли заполняются на странице правки.
     """
 
-    kind_id: int
+    kind_id: int | None = None
+    title: str | None = None
+    fields: list[str] | None = None
 
 
 class DepartmentUpdate(BaseModel):

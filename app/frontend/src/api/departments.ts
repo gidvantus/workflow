@@ -6,13 +6,13 @@
  * запроса. Правка и удаление адресуются самому отделу плоским
  * `/api/departments/{department_id}` — плоских `GET` и `POST` больше нет.
  *
- * Создание выбирает только вид: `POST` принимает `{kind_id}` и ничего больше, имя отдела
- * становится названием вида. Остальные поля страницы правки приезжают пустыми и
- * заполняются `PATCH`-ем.
+ * Создание — ровно одно из двух: `{kind_id}` для встроенного вида (`development`,
+ * `marketing`) или `{title, fields}` для своего отдела. Свой отдел создаёт вид вместе с
+ * собой на сервере; набор блоков фиксируется при создании и `PATCH`-ем не меняется.
  *
  * `fields` — какие блоки рисует страница правки и в каком порядке. Это часть контракта,
- * а не константа фронта: подписи и контролы живут здесь, но состав и порядок задаёт вид.
- * Поэтому же справочник видов читается с сервера, как и справочник ролей.
+ * а не константа фронта: подписи и контролы живут здесь, но состав и порядок для своего
+ * отдела — выбранный набор в серверном порядке, для встроенного — набор вида.
  *
  * Время приходит строкой `"ЧЧ:ММ"` без секунд и уходит обратно так же, поэтому
  * подставляется в `<input type="time">` без переформатирования. Время работы — набор
@@ -55,6 +55,24 @@ export type DepartmentKind = DepartmentKindRef & {
    */
   fields: string[];
 };
+
+/**
+ * Известные ключи блоков страницы правки. Это контракт сервера: набор своего отдела
+ * ограничен теми же ключами, по ним сервер канонизирует порядок. Подписи и контролы
+ * живут на фронте (`DepartmentCreateDialog`), сам список ключей — здесь.
+ */
+export type CustomFieldKey =
+  | 'enabled'
+  | 'schedule'
+  | 'roles'
+  | 'repo_path'
+  | 'base_branch'
+  | 'workspace'
+  | 'human_workspace'
+  | 'artifacts_dir'
+  | 'compose_project'
+  | 'max_rework'
+  | 'notifications';
 
 /**
  * Окно времени работы: `{"start_time": "ЧЧ:ММ", "end_time": "ЧЧ:ММ"}`.
@@ -409,17 +427,27 @@ export async function listDepartments(projectId: number): Promise<Department[]> 
 }
 
 /**
- * `POST /api/projects/{project_id}/departments` — `201` и созданный отдел; тело — только
- * `kind_id`. `project_id` в ответе равен id проекта из пути, второго отдела того же вида
- * в проекте быть не может: имя занято, сервер отвечает `409`.
+ * Тело `POST /api/projects/{id}/departments`: ровно одно из двух — встроенный вид или свой
+ * отдел. Для встроенного — только `kind_id`; для своего — `title` и непустой набор блоков.
+ */
+export type DepartmentCreateInput =
+  | { kind_id: number }
+  | { title: string; fields: CustomFieldKey[] };
+
+/**
+ * `POST /api/projects/{project_id}/departments` — `201` и созданный отдел.
+ *
+ * `project_id` в ответе равен id проекта из пути. Для встроенного вида второй отдел того
+ * же вида в проекте получить нельзя (`409`, имя занято); для своего отдела то же название
+ * в двух проектах допустимо, а в одном — `409`. Отказ приходит дословным текстом сервера.
  */
 export async function createDepartment(
   projectId: number,
-  kindId: number,
+  input: DepartmentCreateInput,
 ): Promise<Department> {
   const response = await send(projectDepartmentsUrl(projectId), {
     method: 'POST',
-    body: JSON.stringify({ kind_id: kindId } satisfies { kind_id: number }),
+    body: JSON.stringify(input),
   });
   if (!response.ok) {
     throw new ApiError(await readDetail(response));

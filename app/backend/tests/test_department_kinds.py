@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.departments import KIND_UNKNOWN
 from app.api.projects import PROJECT_NOT_FOUND
+from app.models.department import Department
 from app.models.department_kind import DEFAULT_DEPARTMENT_KINDS, FIELD_KEYS_BY_CODE, DepartmentKind
 
 KINDS_URL = "/api/department-kinds"
@@ -104,18 +105,40 @@ def test_marketing_has_four_fields(client: TestClient) -> None:
     assert "enabled" not in marketing["fields"]
 
 
-def test_kind_absent_from_catalog_has_no_fields(
+def test_department_fields_read_kind_row_not_catalog(
     client: TestClient,
     open_session: Session,
 ) -> None:
-    """Код, которого нет в каталоге, даёт пустой `fields`: страница не падает."""
-    open_session.add(DepartmentKind(code="support", title="Поддержка"))
+    """Набор страницы отдела читается из колонки вида, а не из каталога по коду.
+
+    Код вида — вне каталога, а набор — не тот, что каталог дал бы этому коду. Если бы
+    ответ искал `fields` в `FIELD_KEYS_BY_CODE`, вернулся бы пустой список. Вид
+    принадлежит проекту, поэтому третий глобальный вид в справочнике не появляется.
+    """
+    project_id = _create_project(client)
+    kind = DepartmentKind(
+        project_id=project_id,
+        code="custom-support",
+        title="Поддержка",
+        fields=["roles", "enabled"],
+    )
+    open_session.add(kind)
+    open_session.commit()
+    open_session.add(
+        Department(
+            project_id=project_id,
+            kind_id=kind.id,
+            name="Поддержка",
+            windows=[],
+            roles=[],
+        )
+    )
     open_session.commit()
 
-    body: list[dict[str, Any]] = client.get(KINDS_URL).json()
+    body: list[dict[str, Any]] = client.get(f"/api/projects/{project_id}/departments").json()
 
-    support = next(item for item in body if item["code"] == "support")
-    assert support["fields"] == []
+    assert body[0]["fields"] == ["roles", "enabled"]
+    assert all(item["code"] != "custom-support" for item in client.get(KINDS_URL).json())
 
 
 @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])

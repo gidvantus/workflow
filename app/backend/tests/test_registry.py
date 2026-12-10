@@ -1072,3 +1072,47 @@ def test_rebuild_prunes_history_like_edits(
     assert len(rows) == api.KEEP_REVISIONS
     assert rows[-1].revision == rebuilds + 2
     assert api_client.get("/api/registry", headers=HEADERS).status_code == 200
+
+
+def test_custom_department_reaches_registry_document(
+    api_client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    """Свой отдел попадает в `GET /api/registry` со своим кодом, часами и флагом.
+
+    Шов, который задача обязана доказать, а не предположить: `_department_row` не знает
+    о custom-видах ничего особенного, но `kind` = код `custom-…`, `title`, `windows`
+    парами `start`/`stop`, `enabled`, `maxRework` и `process` обязаны доехать до JSON, а
+    документ — пройти `validate_document`.
+    """
+    project = _create_project(api_client, name="Writers", repo_url="gidvantus/writers")
+    created = api_client.post(
+        f"/api/projects/{project['id']}/departments",
+        json={"title": "Технические писатели", "fields": ["schedule", "enabled"]},
+    )
+    assert created.status_code == 201, created.text
+    department = created.json()
+    assert department["kind"]["code"].startswith("custom-")
+
+    patched = api_client.patch(
+        f"/api/departments/{department['id']}",
+        json={
+            "windows": [{"start_time": "09:00", "end_time": "18:00"}],
+            "enabled": False,
+        },
+    )
+    assert patched.status_code == 200, patched.text
+
+    response = api_client.get("/api/registry", headers=HEADERS)
+
+    assert response.status_code == 200, response.text
+    document = response.json()
+    api.validate_document(document)
+    row = document["projects"][0]["departments"][0]
+    assert row["kind"] == department["kind"]["code"]
+    assert row["title"] == "Технические писатели"
+    assert row["windows"] == [{"start": "09:00", "stop": "18:00"}]
+    assert row["enabled"] is False
+    assert row["maxRework"] == 3
+    assert row["process"] is None
+    # Создание и правка публикуют ревизию: последний номер больше первого.
+    assert len(_revisions(session_factory)) >= 2

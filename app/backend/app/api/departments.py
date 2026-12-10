@@ -6,10 +6,12 @@
 проектов. Проверка берётся из `app.api.projects`, а не переписывается здесь: текст
 `404` у обеих половин один и тот же.
 
-Создание выбирает только вид отдела: имя отдела — это `title` вида на момент создания,
-а время работы и роли заполняются на странице правки. Поэтому новый отдел приходит с
-`windows: []`, `roles: []` и `max_rework: 3`, и второго отдела
-того же вида в проекте быть не может — имя занято (`409`).
+Создание выбирает встроенный вид (`kind_id`) или заводит **свой отдел** (`title` +
+`fields`): в первом случае имя отдела — это `title` вида, во втором — присланное
+название, и вид с набором блоков создаётся вместе с отделом. Время работы и роли
+заполняются на странице правки, поэтому новый отдел приходит с `windows: []`,
+`roles: []` и `max_rework: 3`. Второй отдел с тем же названием в проекте — конфликт
+(`409`); одно и то же название в двух проектах допустимо.
 
 Правка и удаление адресуются отделом, а не парой «проект + отдел»: плоский путь
 `/api/departments/{department_id}` достаёт и строку без проекта — сироту, заведённую до
@@ -48,6 +50,7 @@ import re
 from collections.abc import Sequence
 from datetime import UTC, datetime, time
 from typing import Annotated, Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
 from sqlalchemy import select
@@ -64,7 +67,11 @@ from app.api.registry import (
 from app.db import get_db
 from app.models.agent import Agent
 from app.models.department import DEFAULT_MAX_REWORK, Department
-from app.models.department_kind import DepartmentKind
+from app.models.department_kind import (
+    CUSTOM_KIND_CODE_PREFIX,
+    KNOWN_FIELD_KEYS,
+    DepartmentKind,
+)
 from app.models.role import Role
 from app.process_defaults import GUARDS, default_process
 from app.schemas.department import DepartmentCreate, DepartmentResponse, DepartmentUpdate
@@ -123,6 +130,17 @@ KIND_UNKNOWN = "Выбран вид отдела, которого нет в с�
 NO_FIELDS_TO_UPDATE = "Нет полей для изменения"
 NAME_TAKEN = "Отдел с таким названием уже есть"
 DEPARTMENT_NOT_FOUND = "Отдел не найден"
+
+# Свой отдел: название и набор блоков страницы задаёт человек, вид создаётся вместе с
+# отделом и принадлежит проекту. Тексты отказов — часть контракта, фронт их не дублирует.
+CUSTOM_KIND_REQUIRED = "Укажите вид отдела или название своего отдела"
+CUSTOM_KIND_BOTH = "Укажите что-то одно: вид отдела или название своего отдела"
+CUSTOM_FIELDS_REQUIRED = "Выберите хотя бы один блок страницы"
+CUSTOM_FIELD_UNKNOWN = "Выбран неизвестный блок страницы"
+CUSTOM_TITLE_TOO_LONG = "Название отдела длиннее 100 символов"
+
+# Длина названия своего отдела: то же ограничение, что у колонки `title` вида.
+CUSTOM_TITLE_MAX_LENGTH = 100
 REPO_PATH_TOO_LONG = "Путь репозитория длиннее 500 символов"
 BASE_BRANCH_TOO_LONG = "Базовая ветка длиннее 200 символов"
 WORKSPACE_TOO_LONG = "Рабочее пространство отдела длиннее 500 символов"
@@ -405,23 +423,86 @@ def list_departments(project_id: int, db: DbSession) -> Sequence[Department]:
             "description": f"Имя занято: «{NAME_TAKEN}»; номер ревизии: «{REVISION_CONFLICT}»."
         },
         status.HTTP_422_UNPROCESSABLE_CONTENT: {
-            "description": f"Вида нет в справочнике: «{KIND_UNKNOWN}»; {PUBLISH_REFUSED}",
+            "description": (
+                f"Тело: «{CUSTOM_KIND_REQUIRED}», «{CUSTOM_KIND_BOTH}», "
+                f"«{CUSTOM_FIELDS_REQUIRED}», «{CUSTOM_FIELD_UNKNOWN}», "
+                f"«{CUSTOM_TITLE_TOO_LONG}»; вид: «{KIND_UNKNOWN}»; {PUBLISH_REFUSED}"
+            ),
         },
     },
 )
 def create_department(project_id: int, payload: DepartmentCreate, db: DbSession) -> Department:
-    """`201` с созданным отделом; `404` — проекта нет, `422` — вида нет, `409` — имя занято.
+    """`201` с созданным отделом; `404` — проекта нет, `422` — кривое тело, `409` — имя занято.
 
-    Порядок проверок: проект → вид → занятость имени вида в проекте. Проект проверяется
-    до вида, поэтому вложенный путь на удалённом проекте отвечает `404`, а не `422` о
-    виде. Имя отдела — `title` вида; время работы и роли остаются пустыми до страницы
-    правки, поэтому новый отдел приходит с `windows: []`, а «хотя бы одна роль» и
-    «время обязательно» из прежнего контракта ушли.
+    Порядок проверок: проект → форма тела (ровно одно из двух: `kind_id` или
+    `title`+`fields`) → для встроенного вида — вид есть в справочнике и он глобальный →
+    для своего отдела — название непустое и `≤ 100`, набор блоков непустой и без
+    неизвестных ключей (повторы схлопываются, порядок канонизируется по
+    `KNOWN_FIELD_KEYS`) → занятость имени в проекте. Проект проверяется до формы, поэтому
+    вложенный путь на удалённом проекте отвечает `404`, а не `422` о теле.
+
+    Встроенный вид выбирается только из глобальных (`project_id IS NULL`): custom-вид
+    принадлежит своему отделу и повторно не выбирается. Свой отдел создаёт вид в той же
+    транзакции — `flush()` даёт `id` вида до вставки отдела, а `_commit_or_conflict`
+    публикует реестр вместе с обеими вставками.
     """
     _get_alive_project(db, project_id)
-    kind = db.get(DepartmentKind, payload.kind_id)
-    if kind is None:
-        raise _reject(KIND_UNKNOWN)
+
+    has_kind = payload.kind_id is not None
+    has_custom = payload.title is not None or payload.fields is not None
+    if not has_kind and not has_custom:
+        raise _reject(CUSTOM_KIND_REQUIRED)
+    if has_kind and has_custom:
+        raise _reject(CUSTOM_KIND_BOTH)
+
+    if has_kind:
+        assert payload.kind_id is not None
+        kind = db.get(DepartmentKind, payload.kind_id)
+        if kind is None or kind.project_id is not None:
+            raise _reject(KIND_UNKNOWN)
+        return _create_department_with_kind(db, project_id, kind)
+
+    title = (payload.title or "").strip()
+    if not title:
+        raise _reject(CUSTOM_KIND_REQUIRED)
+    if len(title) > CUSTOM_TITLE_MAX_LENGTH:
+        raise _reject(CUSTOM_TITLE_TOO_LONG)
+
+    raw_fields = payload.fields or []
+    if not raw_fields:
+        raise _reject(CUSTOM_FIELDS_REQUIRED)
+    if any(key not in KNOWN_FIELD_KEYS for key in raw_fields):
+        raise _reject(CUSTOM_FIELD_UNKNOWN)
+    # Повторы схлопываются, порядок — канонический: страница рисует блоки в этом порядке.
+    chosen = set(raw_fields)
+    canonical = [key for key in KNOWN_FIELD_KEYS if key in chosen]
+
+    if _name_is_taken(db, project_id, title):
+        raise HTTPException(status.HTTP_409_CONFLICT, NAME_TAKEN)
+
+    kind = DepartmentKind(
+        project_id=project_id,
+        code=CUSTOM_KIND_CODE_PREFIX + uuid4().hex[:12],
+        title=title,
+        fields=canonical,
+    )
+    db.add(kind)
+    db.flush()
+    department = Department(
+        project_id=project_id,
+        kind_id=kind.id,
+        name=title,
+        windows=[],
+        roles=[],
+    )
+    db.add(department)
+    _commit_or_conflict(db)
+    db.refresh(department)
+    return department
+
+
+def _create_department_with_kind(db: Session, project_id: int, kind: DepartmentKind) -> Department:
+    """Отдел встроенного вида: имя — `title` вида, расписание и роли пустые."""
     if _name_is_taken(db, project_id, kind.title):
         raise HTTPException(status.HTTP_409_CONFLICT, NAME_TAKEN)
 

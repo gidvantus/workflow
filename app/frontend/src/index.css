@@ -1320,6 +1320,34 @@ body {
   outline-offset: 2px;
 }
 
+/* ---------- выбор блоков своего отдела в окне создания ---------- */
+
+/* Блоки стоят сеткой: на широком диалоге — в две колонки, на узком схлопываются сами.
+   Это те же `.checkbox`, что и в форме отдела, чтобы выбор блока читался одинаково. */
+.block-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.4375rem 0.875rem;
+}
+
+.field__hint {
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+/* Отказ по названию помечает поле ввода, отказ по виду — радиогруппу. */
+.freeze-note {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--muted);
+  background-color: var(--band);
+  border-left: 2px solid var(--ink);
+  border-radius: 0 0.375rem 0.375rem 0;
+}
+
 /* Отказ по виду помечает весь набор, а не отдельный вариант: сервер отказывает по имени,
    а вариантов у человека два. */
 .kind-options[aria-invalid='true'] .kind-option {
