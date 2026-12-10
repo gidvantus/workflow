@@ -13,7 +13,9 @@
 2. `fields` добавляется **допускающей `NULL`**, потому что бэкфилл идёт следом;
 3. `UPDATE department_kinds SET fields = ... WHERE code = ...` для каждой встроенной
    строки из `FIELD_KEYS_BY_CODE` (`json.dumps`, канонический порядок);
-4. `fields` становится `NOT NULL`.
+4. строки вне каталога (custom-виды, пережившие `downgrade`) получают пустой набор `[]`:
+   иначе `NOT NULL` упадёт на них при повторном накате;
+5. `fields` становится `NOT NULL`.
 
 Ни одна строка `departments` не меняется, сироты не бэкфиллятся: миграция касается только
 справочника видов.
@@ -21,7 +23,9 @@
 `downgrade` снимает внешний ключ, индекс и обе колонки. Откат **теряет** привязку
 custom-видов к проекту и их наборы блоков: вид без `project_id` стал бы глобальным, а
 набора блоков у него не осталось бы. Встроенные виды остаются: их `code` и `title`
-не трогаются, а набор восстанавливается из каталога при повторном `upgrade`.
+не трогаются, а набор восстанавливается из каталога при повторном `upgrade`. Строки
+custom-видов после цикла «откат → накат» становятся глобальными видами с пустым набором
+блоков (`fields = []`): их надо убрать руками или принять как известную потерю.
 
 Revision ID: 0020_department_kinds_project
 Revises: 0019_shift_session_agent
@@ -73,6 +77,15 @@ def upgrade() -> None:
                 sa.bindparam("code", value=code, type_=sa.String()),
             )
         )
+    # Строки вне каталога (custom-виды, пережившие `downgrade`) не бэкфиллятся по коду,
+    # но `NOT NULL` иначе упадёт на них при повторном накате. Пустой набор — честнее
+    # молчаливого падения: вид стал глобальным без блоков, и это названо в докстроке.
+    op.execute(
+        sa.text("UPDATE department_kinds SET fields = :fields WHERE code NOT IN :codes").bindparams(
+            sa.bindparam("fields", value=[], type_=FIELDS_TYPE),
+            sa.bindparam("codes", value=list(FIELD_KEYS_BY_CODE), expanding=True, type_=sa.String()),
+        )
+    )
     op.alter_column(
         "department_kinds",
         "fields",

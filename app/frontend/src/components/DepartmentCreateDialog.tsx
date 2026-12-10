@@ -14,7 +14,9 @@
  *
  * Отказ относится к выбору, а не к отдельному варианту, поэтому радиогруппа помечается
  * `aria-invalid`, а поле названия — тоже при любом отказе. Пока справочник не ответил,
- * «Создать» неактивна, а «Отмена» работает всегда — окно должно закрываться.
+ * встроенный вид не выбрать и «Создать» для него неактивна; «Свой отдел» от справочника
+ * не зависит — его поля доступны и при отказе `GET /api/department-kinds`. «Отмена»
+ * работает всегда — окно должно закрываться.
  */
 
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
@@ -176,11 +178,12 @@ export default function DepartmentCreateDialog({
 
   const isCustom = mode?.type === 'custom';
   const customReady = isCustom && customTitle.trim() !== '' && selectedFields.length > 0;
+  // «Свой отдел» не требует готового справочника: его заявка его не читает. Встроенный
+  // вид без справочника выбрать нельзя, поэтому для него готовность обязательна.
   const canSubmit =
-    kinds.status === 'ready' &&
     mode !== null &&
-    (mode.type === 'kind' || customReady) &&
-    !busy;
+    !busy &&
+    (mode.type === 'custom' ? customReady : kinds.status === 'ready');
 
   return (
     <Dialog
@@ -245,14 +248,16 @@ export default function DepartmentCreateDialog({
             </div>
           )}
 
-          {kinds.status === 'ready' && (
-            <div
-              className="kind-options"
-              role="radiogroup"
-              aria-labelledby={kindsLabelId}
-              aria-invalid={errorText !== null}
-            >
-              {kinds.kinds.map((kind) => {
+          {/* «Свой отдел» не зависит от справочника: сервер принимает `{title, fields}`
+              и без него, поэтому вариант и его поля рисуются при любом состоянии. */}
+          <div
+            className="kind-options"
+            role="radiogroup"
+            aria-labelledby={kindsLabelId}
+            aria-invalid={errorText !== null}
+          >
+            {kinds.status === 'ready' &&
+              kinds.kinds.map((kind) => {
                 const selected = mode?.type === 'kind' && mode.id === kind.id;
                 const note = KIND_NOTES[kind.code];
                 return (
@@ -277,25 +282,22 @@ export default function DepartmentCreateDialog({
                 );
               })}
 
-              <label
-                className={isCustom ? 'kind-option kind-option--selected' : 'kind-option'}
-              >
-                <input
-                  type="radio"
-                  name={formId}
-                  value={CUSTOM_MODE}
-                  checked={isCustom}
-                  data-testid="department-create-kind-custom"
-                  onChange={() => {
-                    setMode({ type: 'custom' });
-                    setErrorText(null);
-                  }}
-                />
-                <span className="kind-option__title">Свой отдел</span>
-                <span className="kind-option__note">{CUSTOM_KIND_NOTE}</span>
-              </label>
-            </div>
-          )}
+            <label className={isCustom ? 'kind-option kind-option--selected' : 'kind-option'}>
+              <input
+                type="radio"
+                name={formId}
+                value={CUSTOM_MODE}
+                checked={isCustom}
+                data-testid="department-create-kind-custom"
+                onChange={() => {
+                  setMode({ type: 'custom' });
+                  setErrorText(null);
+                }}
+              />
+              <span className="kind-option__title">Свой отдел</span>
+              <span className="kind-option__note">{CUSTOM_KIND_NOTE}</span>
+            </label>
+          </div>
         </div>
 
         {isCustom && (
