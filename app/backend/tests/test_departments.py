@@ -314,12 +314,12 @@ def test_index_allows_same_name_in_different_projects(
     assert len(client.get(_departments_url(second_project)).json()) == 1
 
 
-def test_create_without_kind_is_schema_error(client: TestClient, project_id: int) -> None:
-    """Тело без `kind_id` — `422` схемы: без вида отдел не создаётся."""
+def test_create_without_kind_or_title_is_rejected(client: TestClient, project_id: int) -> None:
+    """Пустое тело — `422` с дословным текстом: нужен вид или название своего отдела."""
     response = client.post(_departments_url(project_id), json={})
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert "kind_id" in response.text
+    assert response.json() == {"detail": api.CUSTOM_KIND_REQUIRED}
 
 
 def test_list_is_empty_on_empty_project(client: TestClient, project_id: int) -> None:
@@ -1171,6 +1171,155 @@ def test_name_of_deleted_department_can_be_used_again(
 
     assert repeated["name"] == created["name"]
     assert repeated["id"] != created["id"]
+
+
+# ---------------------------------------------------------------------------------------
+# Свой отдел проекта (issue #124): название и набор блоков страницы, вид создаётся
+# вместе с отделом и принадлежит проекту.
+# ---------------------------------------------------------------------------------------
+
+
+def _custom_body(**overrides: Any) -> dict[str, Any]:
+    """Тело создания своего отдела: название и набор блоков по умолчанию."""
+    body: dict[str, Any] = {"title": "Технические писатели", "fields": ["schedule", "enabled"]}
+    body.update(overrides)
+    return body
+
+
+def test_create_custom_department(client: TestClient, project_id: int) -> None:
+    """`{title, fields}` → `201`: сервер генерирует код вида и канонизирует набор блоков."""
+    response = client.post(
+        _departments_url(project_id),
+        json={
+            # Порядок и повторы на входе не важны: сервер сортирует по KNOWN_FIELD_KEYS.
+            "title": "Технические писатели",
+            "fields": ["roles", "schedule", "enabled", "schedule"],
+        },
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED, response.text
+    body = response.json()
+    assert set(body) == DEPARTMENT_FIELDS
+    assert body["project_id"] == project_id
+    assert body["name"] == "Технические писатели"
+    assert body["kind"]["code"].startswith("custom-")
+    assert body["kind"]["title"] == "Технические писатели"
+    # Канонический порядок: enabled, schedule, roles — как в каталоге, без повторов.
+    assert body["fields"] == ["enabled", "schedule", "roles"]
+    assert body["windows"] == []
+    assert body["roles"] == []
+    assert body["enabled"] is True
+    assert body["max_rework"] == 3
+    assert body["notifications_enabled"] is False
+
+
+def test_custom_department_is_listed_and_isolated_by_project(client: TestClient) -> None:
+    """Свой отдел виден в своём проекте; то же название в другом проекте — не конфликт."""
+    first_project = _create_project(client)["id"]
+    second_project = _create_project(client, **SECOND_PROJECT)["id"]
+    created = client.post(_departments_url(first_project), json=_custom_body()).json()
+
+    assert [item["id"] for item in client.get(_departments_url(first_project)).json()] == [
+        created["id"]
+    ]
+    # Второй проект — то же название допустимо, вид создаётся свой.
+    other = client.post(_departments_url(second_project), json=_custom_body())
+    assert other.status_code == status.HTTP_201_CREATED
+    assert other.json()["kind"]["code"] != created["kind"]["code"]
+    # В том же проекте — имя занято.
+    duplicate = client.post(_departments_url(first_project), json=_custom_body())
+    assert duplicate.status_code == status.HTTP_409_CONFLICT
+    assert duplicate.json() == {"detail": "Отдел с таким названием уже есть"}
+
+
+def test_custom_department_does_not_leak_into_kinds_catalog(
+    client: TestClient,
+    project_id: int,
+) -> None:
+    """`GET /api/department-kinds` после своей смены по-прежнему — два встроенных вида."""
+    client.post(_departments_url(project_id), json=_custom_body())
+
+    body = client.get("/api/department-kinds").json()
+
+    assert [item["code"] for item in body] == ["development", "marketing"]
+    assert [item["fields"] for item in body] == [
+        list(FIELD_KEYS_BY_CODE["development"]),
+        list(FIELD_KEYS_BY_CODE["marketing"]),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("payload", "detail"),
+    [
+        ({}, api.CUSTOM_KIND_REQUIRED),
+        (
+            {"kind_id": DEVELOPMENT_KIND_ID, "title": "X", "fields": ["enabled"]},
+            api.CUSTOM_KIND_BOTH,
+        ),
+        ({"title": "X", "fields": []}, api.CUSTOM_FIELDS_REQUIRED),
+        ({"title": "X", "fields": ["нет-такого"]}, api.CUSTOM_FIELD_UNKNOWN),
+        ({"title": "я" * 101, "fields": ["enabled"]}, api.CUSTOM_TITLE_TOO_LONG),
+    ],
+    ids=["empty", "both-modes", "empty-fields", "unknown-field", "long-title"],
+)
+def test_custom_department_rejections(
+    client: TestClient,
+    project_id: int,
+    payload: dict[str, Any],
+    detail: str,
+) -> None:
+    """Пять новых отказов — дословно из контракта; отдел не создаётся."""
+    response = client.post(_departments_url(project_id), json=payload)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json() == {"detail": detail}
+    assert client.get(_departments_url(project_id)).json() == []
+
+
+def test_custom_department_in_deleted_project_is_404(client: TestClient) -> None:
+    """Проект проверяется до формы тела: удалённый проект — `404`, а не `422`."""
+    project_id = _create_project(client)["id"]
+    assert client.delete(f"/api/projects/{project_id}").status_code == status.HTTP_204_NO_CONTENT
+
+    response = client.post(_departments_url(project_id), json=_custom_body())
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json() == {"detail": "Проект не найден"}
+
+
+def test_patch_custom_department_keeps_fields(
+    client: TestClient,
+    project_id: int,
+) -> None:
+    """`PATCH` пишет окна и флаг, но набор блоков вида не меняется."""
+    created = client.post(
+        _departments_url(project_id),
+        json={"title": "Технические писатели", "fields": ["schedule", "enabled", "roles"]},
+    ).json()
+
+    response = client.patch(
+        _department_url(created["id"]),
+        json={"windows": _windows(("09:00", "18:00")), "enabled": False},
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    body = response.json()
+    assert body["windows"] == [{"start_time": "09:00", "end_time": "18:00"}]
+    assert body["enabled"] is False
+    assert body["fields"] == ["enabled", "schedule", "roles"]
+
+
+def test_custom_kind_is_not_selectable_by_kind_id(client: TestClient, project_id: int) -> None:
+    """Custom-вид принадлежит своему отделу: выбрать его повторно по `kind_id` нельзя."""
+    created = client.post(_departments_url(project_id), json=_custom_body()).json()
+
+    response = client.post(
+        _departments_url(project_id),
+        json={"kind_id": created["kind"]["id"]},
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json() == {"detail": api.KIND_UNKNOWN}
 
 
 # ---------------------------------------------------------------------------------------

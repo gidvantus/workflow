@@ -22,16 +22,28 @@ from sqlalchemy.pool import StaticPool
 
 from app import main
 from app.db import Base, get_db
-from app.models.department_kind import DEFAULT_DEPARTMENT_KINDS, DepartmentKind
+from app.models.department_kind import (
+    DEFAULT_DEPARTMENT_KINDS,
+    FIELD_KEYS_BY_CODE,
+    DepartmentKind,
+)
 from app.models.role import DEFAULT_ROLES, Role
 
 
 def seed_references(factory: sessionmaker[Session]) -> None:
-    """Наполнить справочники так же, как это делают сиды миграций."""
+    """Наполнить справочники так же, как это делают сиды миграций.
+
+    У встроенных видов `fields` заполняется каталогом `FIELD_KEYS_BY_CODE`: миграция
+    `0020` бэкфиллит колонку тем же каталогом, а тесты создают таблицы из метаданных (без
+    миграций), поэтому набор блоков задаётся здесь — иначе `fields` в ответах был бы пуст.
+    """
     with factory() as session:
         session.add_all([Role(code=code, title=title) for code, title in DEFAULT_ROLES])
         session.add_all(
-            [DepartmentKind(code=code, title=title) for code, title in DEFAULT_DEPARTMENT_KINDS]
+            [
+                DepartmentKind(code=code, title=title, fields=list(FIELD_KEYS_BY_CODE[code]))
+                for code, title in DEFAULT_DEPARTMENT_KINDS
+            ]
         )
         session.commit()
 

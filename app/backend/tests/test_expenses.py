@@ -16,12 +16,12 @@
 from collections.abc import Iterator
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, Engine, event
+from sqlalchemy import Connection, Engine, String, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import main
@@ -1548,4 +1548,4 @@ def test_expense_model_has_nullable_agent_code_column() -> None:
     """Колонка `agent_code` есть в модели и допускает `NULL` — миграция аддитивная."""
     column = ProjectExpense.__table__.columns["agent_code"]
     assert column.nullable is True
-    assert column.type.length == 50
+    assert cast(String, column.type).length == 50
