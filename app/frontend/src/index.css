@@ -1553,6 +1553,47 @@ body {
   color: var(--muted);
 }
 
+/* Промт агента — длинный markdown: моноширинный шрифт и место, чтобы читать его в форме. */
+.field__textarea--agent {
+  min-height: 12rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+}
+
+/* Шаги и режим рядом: это два коротких поля, а не два абзаца. */
+.role-agent-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.875rem;
+}
+
+/* Права агента: строка = действие, ресурс, эффект и кнопка. */
+.perm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.perm-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr) minmax(0, 0.6fr) auto;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+@media (max-width: 600px) {
+  .role-agent-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .perm-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Стоимость — короткое поле: сумма на всю ширину окна выглядела бы пустой формой.
    Табличные цифры, чтобы введённое число было легко сверить с ним же на экране. */
 .field--cost .field__input {
