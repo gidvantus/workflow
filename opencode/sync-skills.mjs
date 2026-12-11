@@ -169,7 +169,8 @@ function printResult(result, asJson, prefix = '') {
     if (result.removed.length > 0) lines.push('  удалено: ' + result.removed.join(', '))
     if (result.kept.length > 0) lines.push('  оставлено (правка руками): ' + result.kept.join(', '))
     if (result.agents && result.agents.target) {
-      lines.push('  агенты: обновлено ' + result.agents.updated + ', без изменений ' + result.agents.unchanged)
+      lines.push('  агенты: создано ' + result.agents.created + ', обновлено ' + result.agents.updated
+        + ', без изменений ' + result.agents.unchanged)
       if (result.agents.missing.length > 0) lines.push('  нет файла агента: ' + result.agents.missing.join(', '))
       if (result.agents.skipped.length > 0) lines.push('  не агент (нет frontmatter): ' + result.agents.skipped.join(', '))
     }

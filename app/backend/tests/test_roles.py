@@ -20,6 +20,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.api.departments import ROLE_UNKNOWN
 from app.api.roles import (
     NO_FIELDS_TO_UPDATE,
+    PERMISSION_ACTION_REQUIRED,
+    PERMISSION_EFFECT_INVALID,
+    PERMISSIONS_NOT_ARRAY,
+    PERMISSIONS_TOO_MANY,
     ROLE_CODE_FORMAT,
     ROLE_CODE_IMMUTABLE,
     ROLE_CODE_REQUIRED,
@@ -27,7 +31,11 @@ from app.api.roles import (
     ROLE_CODE_TOO_LONG,
     ROLE_DESCRIPTION_TOO_LONG,
     ROLE_IN_DEPARTMENTS,
+    ROLE_MODE_INVALID,
     ROLE_NOT_FOUND,
+    ROLE_PROMPT_NOT_TEXT,
+    ROLE_PROMPT_TOO_LONG,
+    ROLE_STEPS_INVALID,
     ROLE_TITLE_REQUIRED,
     ROLE_TITLE_TOO_LONG,
 )
@@ -43,7 +51,18 @@ PROJECT: dict[str, str] = {
 }
 
 # Поля ответа роли: `skill_count` считается на чтении, `updated_at` двигается при правке.
-ROLE_FIELDS = {"id", "code", "title", "description", "skill_count", "updated_at"}
+ROLE_FIELDS = {
+    "id",
+    "code",
+    "title",
+    "description",
+    "prompt",
+    "permissions",
+    "steps",
+    "mode",
+    "skill_count",
+    "updated_at",
+}
 
 
 @pytest.fixture(name="open_session")
@@ -89,6 +108,10 @@ def test_list_returns_seeded_roles_with_new_fields(client: TestClient) -> None:
     for item in body:
         assert set(item) == ROLE_FIELDS
         assert item["description"] == ""
+        assert item["prompt"] == ""
+        assert item["permissions"] == []
+        assert item["steps"] == 120
+        assert item["mode"] == "subagent"
         assert item["skill_count"] == 0
         assert isinstance(datetime.fromisoformat(item["updated_at"]), datetime)
 
@@ -378,3 +401,125 @@ def test_deleted_role_is_not_accepted_in_department(client: TestClient) -> None:
 
     assert response.status_code == 422
     assert response.json()["detail"] == ROLE_UNKNOWN
+
+
+# ── настройки агента: промт, права, шаги и режим ────────────────────────────
+
+
+def test_create_stores_agent_settings(client: TestClient) -> None:
+    """Промт, права, шаги и режим сохраняются и возвращаются как присланы."""
+    body = _create_role(
+        client,
+        prompt="# Письма\n\nГотовь письмо по резюме.",
+        permissions=[
+            {"action": "skill", "resource": "*", "effect": "deny"},
+            {"action": "skill", "resource": "creator-cover-letter", "effect": "allow"},
+        ],
+        steps=60,
+        mode="all",
+    )
+
+    assert body["prompt"] == "# Письма\n\nГотовь письмо по резюме."
+    assert body["permissions"] == [
+        {"action": "skill", "resource": "*", "effect": "deny"},
+        {"action": "skill", "resource": "creator-cover-letter", "effect": "allow"},
+    ]
+    assert body["steps"] == 60
+    assert body["mode"] == "all"
+    assert _roles(client)[-1] == body
+
+
+def test_patch_updates_agent_settings(client: TestClient) -> None:
+    """`PATCH` меняет каждое поле агента и не трогает остальные."""
+    role = _create_role(client)
+
+    response = client.patch(
+        f"{ROLES_URL}/{role['id']}",
+        json={
+            "prompt": "# Роль\n\nНовый промт.",
+            "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}],
+            "steps": 30,
+            "mode": "primary",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["prompt"] == "# Роль\n\nНовый промт."
+    assert body["permissions"] == [{"action": "edit", "resource": "*", "effect": "deny"}]
+    assert body["steps"] == 30
+    assert body["mode"] == "primary"
+    assert body["title"] == role["title"]
+
+
+def test_patch_keeps_agent_settings_when_absent(client: TestClient) -> None:
+    """Поле, которого нет в теле, остаётся прежним: правка названия не стирает права."""
+    role = _create_role(
+        client,
+        prompt="Промт",
+        permissions=[{"action": "edit", "resource": "*", "effect": "allow"}],
+        steps=40,
+        mode="all",
+    )
+
+    response = client.patch(f"{ROLES_URL}/{role['id']}", json={"title": "Другое имя"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["title"] == "Другое имя"
+    assert body["prompt"] == "Промт"
+    assert body["permissions"] == [{"action": "edit", "resource": "*", "effect": "allow"}]
+    assert body["steps"] == 40
+    assert body["mode"] == "all"
+
+
+@pytest.mark.parametrize(
+    ("payload", "detail"),
+    [
+        ({"prompt": "x" * 20001}, ROLE_PROMPT_TOO_LONG),
+        ({"prompt": 123}, ROLE_PROMPT_NOT_TEXT),
+        ({"steps": 0}, ROLE_STEPS_INVALID),
+        ({"steps": 1001}, ROLE_STEPS_INVALID),
+        ({"steps": True}, ROLE_STEPS_INVALID),
+        ({"steps": "10"}, ROLE_STEPS_INVALID),
+        ({"mode": "boss"}, ROLE_MODE_INVALID),
+        ({"mode": 5}, ROLE_MODE_INVALID),
+        ({"permissions": {}}, PERMISSIONS_NOT_ARRAY),
+        ({"permissions": [{}]}, PERMISSION_ACTION_REQUIRED),
+        (
+            {"permissions": [{"action": "edit", "resource": "*", "effect": "maybe"}]},
+            PERMISSION_EFFECT_INVALID,
+        ),
+        (
+            {"permissions": [{"action": "edit", "resource": "x", "effect": "allow"}] * 101},
+            PERMISSIONS_TOO_MANY,
+        ),
+    ],
+)
+def test_create_rejects_invalid_agent_settings(
+    client: TestClient,
+    payload: dict[str, Any],
+    detail: str,
+) -> None:
+    """Отказы по настройкам агента — те же дословные `422`, что в контракте."""
+    response = client.post(ROLES_URL, json={"code": "letter-creator", "title": "Письма", **payload})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == detail
+
+
+def test_agent_defaults_match_seeded_roles() -> None:
+    """Каталог промтов покрывает только роли сида и содержит рабочие значения."""
+    from app.models.role import AGENT_MODES
+    from app.models.role_agent_defaults import ROLE_AGENT_DEFAULTS
+
+    seeded = {code for code, _title in DEFAULT_ROLES}
+    assert set(ROLE_AGENT_DEFAULTS) <= seeded
+    for defaults in ROLE_AGENT_DEFAULTS.values():
+        assert defaults["mode"] in AGENT_MODES
+        assert 1 <= int(defaults["steps"]) <= 1000
+        assert isinstance(defaults["prompt"], str) and defaults["prompt"].strip() != ""
+        assert isinstance(defaults["permissions"], list) and defaults["permissions"]
+        for permission in defaults["permissions"]:
+            assert set(permission) == {"action", "resource", "effect"}
+            assert permission["effect"] in {"allow", "deny"}

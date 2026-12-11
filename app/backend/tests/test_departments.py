@@ -185,7 +185,18 @@ def test_roles_are_seeded_in_contract_order(client: TestClient) -> None:
     assert [item["code"] for item in body] == [code for code, _ in DEFAULT_ROLES]
     assert [item["id"] for item in body] == list(range(1, 11))
     assert [item["title"] for item in body] == [title for _code, title in DEFAULT_ROLES]
-    assert set(body[0]) == {"id", "code", "title", "description", "skill_count", "updated_at"}
+    assert set(body[0]) == {
+        "id",
+        "code",
+        "title",
+        "description",
+        "prompt",
+        "permissions",
+        "steps",
+        "mode",
+        "skill_count",
+        "updated_at",
+    }
     assert body[0]["id"] == 1
     assert body[0]["code"] == "analyst"
     assert body[0]["title"] == "Аналитик"

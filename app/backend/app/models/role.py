@@ -6,17 +6,33 @@
 чтобы сид миграции и сид тестов не разъехались.
 
 Отдел ссылается на роль по `id`. Раньше справочник менялся только миграцией; теперь
-роли правятся из веба (раздел «Роли»): меняются `title` и `description`, а `code`
-неизменяем, потому что по нему раскладывается каталог пресета DSH. Удаление мягкое —
-код удалённой роли занят навсегда, поэтому правка названия не превращается в новую роль.
+роли правятся из веба (раздел «Роли»): меняются `title`, `description` и настройки
+агента OpenCode — `prompt`, `permissions`, `steps`, `mode`. Из них `opencode/skills.mjs`
+собирает `<config>/agents/<code>.md`, поэтому веб — источник правды, а файл в конфиге —
+его копия. `code` неизменяем: по нему раскладывается каталог пресета DSH. Удаление
+мягкое — код удалённой роли занят навсегда, поэтому правка названия не превращается в
+новую роль.
 """
 
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import DateTime, Index, Integer, String, Text, func
+from sqlalchemy import JSON, DateTime, Index, Integer, String, Text, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
+
+# Права агента: список `{action, resource, effect}` в JSON-колонке. На PostgreSQL —
+# `JSONB`, в тестах на SQLite — `JSON`; JSON-операторы в запросах не используются.
+PERMISSIONS_JSON = JSON().with_variant(JSONB(), "postgresql")
+
+# Режимы агента OpenCode: `primary` — отдельная сессия, `subagent` — только дочерняя,
+# `all` — и то и другое. Список общий с `opencode/skills.mjs`.
+AGENT_MODES: tuple[str, ...] = ("primary", "subagent", "all")
+
+AGENT_MODE_DEFAULT = "subagent"
+AGENT_STEPS_DEFAULT = 120
 
 # Порядок вставки = порядок выдачи: `GET /api/roles` сортирует по `id`, а автоинкремент
 # присваивает номера в порядке строк этой таблицы.
@@ -54,6 +70,30 @@ class Role(Base):
     title: Mapped[str] = mapped_column(String(100), nullable=False)
     # Описание роли: необязательное для человека, но пресет отдаёт его в `preset.yml`.
     description: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    # Тело системного промта агента: markdown после frontmatter в `<config>/agents/<code>.md`.
+    # Пустое допустимо: у ролей, заведённых до этой колонки без файла агента, промта нет.
+    prompt: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    # Права агента в порядке строки: `exchange` не нужен, файл собирается из этого списка.
+    permissions: Mapped[list[dict[str, Any]]] = mapped_column(
+        PERMISSIONS_JSON,
+        nullable=False,
+        default=list,
+        server_default="[]",
+    )
+    # Предел шагов агента в одном запуске: целое 1–1000, по умолчанию 120.
+    steps: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=AGENT_STEPS_DEFAULT,
+        server_default=str(AGENT_STEPS_DEFAULT),
+    )
+    # Режим OpenCode: `primary`, `subagent` или `all`.
+    mode: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default=AGENT_MODE_DEFAULT,
+        server_default=AGENT_MODE_DEFAULT,
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

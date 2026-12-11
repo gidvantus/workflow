@@ -189,7 +189,7 @@ DSH-диспетчер (`plugins/dev-department.mjs`) при этом по-пр�
 | `<config>/workflow/opencode/` | рабочая копия, её пишет `deploy.mjs` |
 | `<config>/projects.json` | кеш реестра, его обновляет `sync.mjs` |
 | `<config>/skills/<id>/SKILL.md` | скиллы ролей, их обновляет `sync-skills.mjs` |
-| `<config>/agents/<role>.md` | агенты ролей; `sync-skills.mjs` обновляет их `description` |
+| `<config>/agents/<role>.md` | агенты ролей; `sync-skills.mjs` собирает их из документа роли |
 | `<config>/workflow/opencode/poller.json` | состояние поллера: паузы по задачам, рядом с кодом |
 | `<config>/workflow/opencode/expenses.json` | последние записанные сутки расхода |
 | `<config>/plugins/attach-image/` | инструмент `attach_image`, его находит сам OpenCode |
@@ -330,11 +330,12 @@ DSH). Адрес сервера OpenCode — `~/.local/state/opencode/service.js
 <config>/skills/<code>/SKILL.md
 ```
 
-Там же синхронизируются пресеты ролей — Markdown-агенты OpenCode. У каждого
-`<config>/agents/<code>.md` обновляется только `description` из документа роли;
-тело (system prompt), `mode` и `permissions` остаются из конфига. Файла агента
-нет — роль попадает в `missing`, новый файл не создаётся: системный промт роли
-человек ведёт руками.
+Там же синхронизируются агенты OpenCode — Markdown-файлы ролей. Из документа роли
+собирается `<config>/agents/<code>.md` целиком: frontmatter `description`, `mode`,
+`steps` и `permissions`, тело — `prompt`. Файла нет — создаётся; содержимое
+отличается — перезаписывается. Веб — источник правды, поэтому ручная правка файла
+агента теряется на следующем тике; менять агента надо в разделе «Роли». OpenCode
+подхватывает новый файл без перезапуска.
 
 Адрес и токен те же, что у `sync.mjs` (ключи, окружение, блок `registry` DSH).
 Скилл адресуется каталогом: ID — имя каталога, поэтому агенты OpenCode
@@ -349,8 +350,9 @@ DSH). Адрес сервера OpenCode — `~/.local/state/opencode/service.js
 - чужие каталоги в `skills/` (например `project-work-rules`) не трогаются;
 - один ID живёт один раз. Если роли дают разные тела (так у `dev-workflow` и
   `role-boundaries`), побеждает первая роль манифеста, а расхождение печатается;
-- у агентов обновляется только `description`; тело и права не трогаются, а
-  отсутствующий файл агента не создаётся;
+- у агентов файл собирается из документа роли целиком (`description`, `mode`,
+  `steps`, `permissions`, тело `prompt`): недостающий создаётся, изменённый
+  перезаписывается;
 - пока ревизия манифеста та же и файлы на месте, документы ролей не перечитываются.
 
 ```bash

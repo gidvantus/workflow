@@ -31,6 +31,16 @@ import { ApiError, UNREACHABLE_TEXT, isRecord, readDetail, readJson, send } from
 const ROLES_URL = '/api/roles';
 const SKILLS_URL = '/api/skills';
 
+/** Режим агента OpenCode: где он доступен. */
+export type RoleMode = 'primary' | 'subagent' | 'all';
+
+/** Право агента: то же, что строка `permissions` в файле агента. */
+export type RolePermission = {
+  action: string;
+  resource: string;
+  effect: 'allow' | 'deny';
+};
+
 /** Роль в ответах `GET/POST /api/roles` и `PATCH /api/roles/{id}`. */
 export type Role = {
   id: number;
@@ -39,6 +49,14 @@ export type Role = {
   title: string;
   /** Пустая строка — описания нет. */
   description: string;
+  /** Тело системного промта агента: markdown после frontmatter. */
+  prompt: string;
+  /** Права агента в порядке файла; пустой список — прав нет. */
+  permissions: RolePermission[];
+  /** Предел шагов агента в одном запуске. */
+  steps: number;
+  /** Режим OpenCode: `primary`, `subagent` или `all`. */
+  mode: RoleMode;
   /** Живых скиллов роли; считает сервер на чтении. */
   skill_count: number;
   updated_at: string;
@@ -69,12 +87,20 @@ export type RoleCreateInput = {
   code: string;
   title: string;
   description: string;
+  prompt: string;
+  permissions: RolePermission[];
+  steps: number;
+  mode: RoleMode;
 };
 
 /** Тело `PATCH /api/roles/{id}`: кода здесь нет — он не меняется. */
 export type RoleUpdateInput = {
   title: string;
   description: string;
+  prompt: string;
+  permissions: RolePermission[];
+  steps: number;
+  mode: RoleMode;
 };
 
 /** Тело `POST /api/roles/{id}/skills`. */
@@ -121,24 +147,85 @@ function readSections(payload: unknown): SkillSection[] | null {
   return sections;
 }
 
+const ROLE_MODES: readonly RoleMode[] = ['primary', 'subagent', 'all'];
+
+/** Режим агента: только три известных значения — иначе ответ не по контракту. */
+function readMode(value: unknown): RoleMode | null {
+  return typeof value === 'string' && (ROLE_MODES as readonly string[]).includes(value)
+    ? (value as RoleMode)
+    : null;
+}
+
+/** Право агента: действие и ресурс — непустые строки, эффект — `allow` или `deny`. */
+function readPermission(payload: unknown): RolePermission | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+  const { action, resource, effect } = payload;
+  if (typeof action !== 'string' || action === '') {
+    return null;
+  }
+  if (typeof resource !== 'string' || resource === '') {
+    return null;
+  }
+  if (effect !== 'allow' && effect !== 'deny') {
+    return null;
+  }
+  return { action, resource, effect };
+}
+
+/** Массив прав: неразборчивый элемент делает неразборчивым весь ответ. */
+function readPermissions(payload: unknown): RolePermission[] | null {
+  if (!Array.isArray(payload)) {
+    return null;
+  }
+  const permissions: RolePermission[] = [];
+  for (const item of payload) {
+    const permission = readPermission(item);
+    if (permission === null) {
+      return null;
+    }
+    permissions.push(permission);
+  }
+  return permissions;
+}
+
 /** Роль из ответа; `null` — ответ не по контракту и показывать его нечем. */
 function readRole(payload: unknown): Role | null {
   if (!isRecord(payload)) {
     return null;
   }
-  const { id, code, title, skill_count: skillCount, updated_at: updatedAt } = payload;
+  const { id, code, title, skill_count: skillCount, updated_at: updatedAt, steps } = payload;
   const description = readText(payload.description);
+  const prompt = readText(payload.prompt);
+  const permissions = readPermissions(payload.permissions);
+  const mode = readMode(payload.mode);
   if (
     typeof id !== 'number' ||
     typeof code !== 'string' ||
     typeof title !== 'string' ||
     typeof skillCount !== 'number' ||
     typeof updatedAt !== 'string' ||
-    description === undefined
+    typeof steps !== 'number' ||
+    description === undefined ||
+    prompt === undefined ||
+    permissions === null ||
+    mode === null
   ) {
     return null;
   }
-  return { id, code, title, description, skill_count: skillCount, updated_at: updatedAt };
+  return {
+    id,
+    code,
+    title,
+    description,
+    prompt,
+    permissions,
+    steps,
+    mode,
+    skill_count: skillCount,
+    updated_at: updatedAt,
+  };
 }
 
 /** Массив ролей: пустой массив — легальный ответ «ролей нет». */

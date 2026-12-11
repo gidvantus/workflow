@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { planSkills, syncSkills, setAgentDescription, SKILLS_MANIFEST } from './skills.mjs'
+import { planSkills, syncSkills, renderAgentMarkdown, SKILLS_MANIFEST } from './skills.mjs'
 
 function skill(code, title, body = 'Тело ' + code) {
   return {
@@ -18,7 +18,16 @@ function skill(code, title, body = 'Тело ' + code) {
 }
 
 function role(code, skills) {
-  return { code, title: code, description: 'Роль ' + code, skills }
+  return {
+    code,
+    title: code,
+    description: 'Роль ' + code,
+    prompt: '# ' + code + '\n\nТело роли.',
+    permissions: [{ action: 'skill', resource: '*', effect: 'deny' }],
+    steps: 100,
+    mode: 'subagent',
+    skills,
+  }
 }
 
 // Поддельный веб: манифест и документы ролей задаются объектом, статус — числом.
@@ -161,32 +170,60 @@ test('dry-run: решения показаны, файлов нет', async () =
   assert.equal(fs.existsSync(path.join(box.target, 'task-analysis', 'SKILL.md')), false)
 })
 
-test('описание агента: меняется только description, тело и права целы', () => {
-  const source = [
+test('агент: файл собирается из режима, шагов, прав и промта', () => {
+  const rendered = renderAgentMarkdown({
+    code: 'letter-creator',
+    description: 'Роль: письма по вакансиям',
+    prompt: '# Письма\n\nГотовь письмо по резюме.',
+    permissions: [
+      { action: 'skill', resource: '*', effect: 'deny' },
+      { action: 'skill', resource: 'creator-cover-letter', effect: 'allow' },
+      { action: 'edit', resource: '*', effect: 'deny' },
+    ],
+    steps: 60,
+    mode: 'subagent',
+  })
+  assert.equal(rendered.error, undefined)
+  assert.equal(rendered.text, [
     '---',
-    'description: "Старое описание"',
+    'description: "Роль: письма по вакансиям"',
     'mode: subagent',
+    'steps: 60',
     'permissions:',
     '  - action: skill',
-    '    resource: dev-workflow',
+    '    resource: "*"',
+    '    effect: deny',
+    '  - action: skill',
+    '    resource: creator-cover-letter',
     '    effect: allow',
+    '  - action: edit',
+    '    resource: "*"',
+    '    effect: deny',
     '---',
     '',
-    '# Бэкенд',
+    '# Письма',
     '',
-    'Тело агента.',
-  ].join('\n')
-  const next = setAgentDescription(source, 'Роль: бэкенд, API и данные')
-  assert.match(next, /^---\ndescription: "Роль: бэкенд, API и данные"\nmode: subagent\n/)
-  assert.match(next, /permissions:\n {2}- action: skill\n {4}resource: dev-workflow/)
-  assert.match(next, /# Бэкенд\n\nТело агента\.$/)
-  assert.equal(setAgentDescription('# без frontmatter', 'x'), null)
-
-  const crlf = '---\r\nmode: subagent\r\n---\r\n\r\n# Роль\r\n'
-  assert.equal(setAgentDescription(crlf, 'Простое'), '---\r\ndescription: Простое\r\nmode: subagent\r\n---\r\n\r\n# Роль\r\n')
+    'Готовь письмо по резюме.',
+    '',
+  ].join('\n'))
 })
 
-test('синхронизация пресетов: описание из API, отсутствующий агент назван', async () => {
+test('агент: без прав пишется пустой список, неверные поля отвергаются', () => {
+  const empty = renderAgentMarkdown({
+    code: 'jev',
+    description: '',
+    prompt: '',
+    permissions: [],
+    steps: 120,
+    mode: 'all',
+  })
+  assert.match(empty.text, /^---\ndescription: ""\nmode: all\nsteps: 120\npermissions: \[\]\n---\n$/)
+  assert.match(renderAgentMarkdown({ code: 'x', steps: 120, mode: 'boss' }).error, /режим/)
+  assert.match(renderAgentMarkdown({ code: 'x', steps: 0, mode: 'all' }).error, /шагов/)
+  assert.match(renderAgentMarkdown({ code: 'x', steps: 10, mode: 'all', permissions: [{ action: 'edit', resource: 'a', effect: 'maybe' }] }).error, /эффект/)
+})
+
+test('синхронизация пресетов: агент создаётся из документа и переписывается при смене', async () => {
   const box = sandbox()
   fs.mkdirSync(path.join(box.dir, 'agents'), { recursive: true })
   fs.writeFileSync(path.join(box.dir, 'agents', 'analyst.md'), [
@@ -203,16 +240,70 @@ test('синхронизация пресетов: описание из API, о
       tester: role('tester', [skill('testing-contract', 'Приёмка')]),
     },
   }
-  const result = await syncSkills({
+  const first = await syncSkills({
     ...base,
     target: box.target,
     agentsTarget: path.join(box.dir, 'agents'),
     fetchImpl: fakeWeb(state),
   })
+  assert.equal(first.ok, true)
+  assert.equal(first.agents.created, 1)
+  assert.equal(first.agents.updated, 1)
+  const analyst = fs.readFileSync(path.join(box.dir, 'agents', 'analyst.md'), 'utf8')
+  assert.match(analyst, /^---\ndescription: Роль analyst\nmode: subagent\nsteps: 100\npermissions:/)
+  assert.match(analyst, /# analyst\n\nТело роли\.\n$/)
+  const tester = fs.readFileSync(path.join(box.dir, 'agents', 'tester.md'), 'utf8')
+  assert.match(tester, /# tester\n\nТело роли\./)
+
+  // Повтор при той же ревизии ничего не переписывает и не считается новым.
+  const second = await syncSkills({
+    ...base,
+    target: box.target,
+    agentsTarget: path.join(box.dir, 'agents'),
+    fetchImpl: fakeWeb(state),
+  })
+  assert.equal(second.agents.created, 0)
+  assert.equal(second.agents.updated, 0)
+  assert.equal(second.agents.unchanged, 2)
+
+  // Смена прав и шагов в документе переписывает файл.
+  state.revision = 'rev-2'
+  state.roles.analyst = { ...state.roles.analyst, steps: 50, permissions: [{ action: 'edit', resource: '*', effect: 'deny' }] }
+  const third = await syncSkills({
+    ...base,
+    target: box.target,
+    agentsTarget: path.join(box.dir, 'agents'),
+    fetchImpl: fakeWeb(state),
+  })
+  assert.equal(third.agents.updated, 1)
+  const updated = fs.readFileSync(path.join(box.dir, 'agents', 'analyst.md'), 'utf8')
+  assert.match(updated, /steps: 50/)
+  assert.doesNotMatch(updated, /action: skill/)
+  assert.match(updated, /resource: "\*"/)
+})
+
+test('синхронизация: каталог агентов создаётся, если его ещё нет', async () => {
+  const box = sandbox()
+  const state = { roles: { analyst: role('analyst', []) } }
+  const agentsTarget = path.join(box.dir, 'agents-missing')
+  const result = await syncSkills({ ...base, target: box.target, agentsTarget, fetchImpl: fakeWeb(state) })
   assert.equal(result.ok, true)
-  assert.equal(result.agents.updated, 1)
-  assert.deepEqual(result.agents.missing, ['tester'])
-  const text = fs.readFileSync(path.join(box.dir, 'agents', 'analyst.md'), 'utf8')
-  assert.match(text, /description: Роль analyst/)
-  assert.match(text, /mode: all\n---\n\n# Аналитик/)
+  assert.equal(result.agents.created, 1)
+  assert.ok(fs.existsSync(path.join(agentsTarget, 'analyst.md')))
+})
+
+test('синхронизация: прогон без агентов не выключает раскладку на следующем тике', async () => {
+  const box = sandbox()
+  const state = { roles: { analyst: role('analyst', [skill('task-analysis', 'Анализ')]) } }
+  // Первый тик без `agentsTarget`: манифест версии 3 записывается с пустым `agents: {}`.
+  const first = await syncSkills({ ...base, target: box.target, fetchImpl: fakeWeb(state) })
+  assert.equal(first.ok, true)
+  assert.equal(first.agents.created, 0)
+  // Второй тик — та же ревизия и целые скиллы, но агенты нужны: пустой `agents`
+  // в манифесте не должен считаться «всё на месте».
+  const agentsTarget = path.join(box.dir, 'agents')
+  const second = await syncSkills({ ...base, target: box.target, agentsTarget, fetchImpl: fakeWeb(state) })
+  assert.equal(second.ok, true)
+  assert.equal(second.agents.created, 1)
+  assert.ok(fs.existsSync(path.join(agentsTarget, 'analyst.md')))
 })
