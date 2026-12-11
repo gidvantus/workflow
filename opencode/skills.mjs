@@ -317,11 +317,16 @@ function deployedIntact(target, manifest) {
 }
 
 // Описания агентов тоже часть разложенного: если файл правили руками, полный
-// цикл перечитает документы и снова сведёт описание с вебом.
-function agentsIntact(agentsTarget, manifest) {
+// цикл перечитает документы и снова сведёт описание с вебом. `live` — коды ролей
+// из текущего манифеста: манифест без агентских хешей (например, прошлый тик был
+// `--no-presets`) не значит «всё на месте», живому коду нужен свой хеш и файл.
+function agentsIntact(agentsTarget, manifest, live) {
   if (!agentsTarget) return true
   const agents = manifest.agents && typeof manifest.agents === 'object' ? manifest.agents : null
   if (!agents) return false
+  for (const code of live) {
+    if (!Object.prototype.hasOwnProperty.call(agents, code)) return false
+  }
   for (const [code, hash] of Object.entries(agents)) {
     try {
       if (digest(fs.readFileSync(path.join(agentsTarget, code + '.md'), 'utf8')) !== hash) return false
@@ -429,7 +434,7 @@ export async function syncSkills(options = {}) {
 
     // 3. Тот же манифест и всё на месте — работы нет. Самый частый тик.
     if (!options.force && previous.version === MANIFEST_VERSION && previous.revision === revision
-      && deployedIntact(target, previous) && agentsIntact(result.agents.target, previous)) {
+      && deployedIntact(target, previous) && agentsIntact(result.agents.target, previous, live)) {
       result.ok = true
       result.skills = Object.keys(previous.skills).sort()
       result.unchanged = result.skills.length

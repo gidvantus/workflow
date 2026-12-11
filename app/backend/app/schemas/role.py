@@ -48,10 +48,13 @@ class RoleCreate(BaseModel):
     code: str | None = None
     title: str | None = None
     description: str | None = None
-    prompt: str | None = None
+    # `prompt` и `mode` принимаются как `Any`, как и `permissions`/`steps`: тип-проверку
+    # делает валидатор `app.api.roles`, и его же текст отказа видит фронт. Иначе нестроковое
+    # значение отклонял бы Pydantic, и клиент получал бы «Сервер не отвечает» вместо контракта.
+    prompt: Any = None
     permissions: Any = None
     steps: Any = None
-    mode: str | None = None
+    mode: Any = None
 
 
 class RoleUpdate(BaseModel):
@@ -64,7 +67,8 @@ class RoleUpdate(BaseModel):
     code: str | None = None
     title: str | None = None
     description: str | None = None
-    prompt: str | None = None
+    # Те же `Any`, что и в `RoleCreate`: отказ по типу — текст валидатора, а не Pydantic.
+    prompt: Any = None
     permissions: Any = None
     steps: Any = None
-    mode: str | None = None
+    mode: Any = None

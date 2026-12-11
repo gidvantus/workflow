@@ -33,6 +33,7 @@ from app.api.roles import (
     ROLE_IN_DEPARTMENTS,
     ROLE_MODE_INVALID,
     ROLE_NOT_FOUND,
+    ROLE_PROMPT_NOT_TEXT,
     ROLE_PROMPT_TOO_LONG,
     ROLE_STEPS_INVALID,
     ROLE_TITLE_REQUIRED,
@@ -476,11 +477,13 @@ def test_patch_keeps_agent_settings_when_absent(client: TestClient) -> None:
     ("payload", "detail"),
     [
         ({"prompt": "x" * 20001}, ROLE_PROMPT_TOO_LONG),
+        ({"prompt": 123}, ROLE_PROMPT_NOT_TEXT),
         ({"steps": 0}, ROLE_STEPS_INVALID),
         ({"steps": 1001}, ROLE_STEPS_INVALID),
         ({"steps": True}, ROLE_STEPS_INVALID),
         ({"steps": "10"}, ROLE_STEPS_INVALID),
         ({"mode": "boss"}, ROLE_MODE_INVALID),
+        ({"mode": 5}, ROLE_MODE_INVALID),
         ({"permissions": {}}, PERMISSIONS_NOT_ARRAY),
         ({"permissions": [{}]}, PERMISSION_ACTION_REQUIRED),
         (

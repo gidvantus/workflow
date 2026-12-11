@@ -291,3 +291,19 @@ test('синхронизация: каталог агентов создаётс
   assert.equal(result.agents.created, 1)
   assert.ok(fs.existsSync(path.join(agentsTarget, 'analyst.md')))
 })
+
+test('синхронизация: прогон без агентов не выключает раскладку на следующем тике', async () => {
+  const box = sandbox()
+  const state = { roles: { analyst: role('analyst', [skill('task-analysis', 'Анализ')]) } }
+  // Первый тик без `agentsTarget`: манифест версии 3 записывается с пустым `agents: {}`.
+  const first = await syncSkills({ ...base, target: box.target, fetchImpl: fakeWeb(state) })
+  assert.equal(first.ok, true)
+  assert.equal(first.agents.created, 0)
+  // Второй тик — та же ревизия и целые скиллы, но агенты нужны: пустой `agents`
+  // в манифесте не должен считаться «всё на месте».
+  const agentsTarget = path.join(box.dir, 'agents')
+  const second = await syncSkills({ ...base, target: box.target, agentsTarget, fetchImpl: fakeWeb(state) })
+  assert.equal(second.ok, true)
+  assert.equal(second.agents.created, 1)
+  assert.ok(fs.existsSync(path.join(agentsTarget, 'analyst.md')))
+})
