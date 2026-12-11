@@ -601,6 +601,32 @@ test('смены: ночное окно закрывается следующи�
   assert.equal(result.shifts[0].shift, '2026-12-01T13:00')
 })
 
+test('смены: хвост смены после включения не теряется', async () => {
+  const state = statePath()
+  const settings = shiftSettings([{ start: '13:00', stop: '04:00' }])
+  shiftState(state, iso(2026, 12, 1, 16, 27))
+  const { deps, posts } = fake([{
+    id: 's1',
+    projectID: 'pid',
+    time: { updated: at(2026, 12, 1, 23) },
+    messages: [
+      message(at(2026, 12, 1, 14), tokens(99, 99)),
+      message(at(2026, 12, 1, 17), tokens(10, 2)),
+    ],
+  }])
+
+  const result = await tick({
+    state,
+    now: new Date(2026, 11, 2, 4, 30),
+    settings,
+    deps,
+  })
+
+  assert.equal(posts.length, 1)
+  assert.deepEqual(posts[0].body.tokens, { in: 10, out: 2, cacheRead: 0, cacheWrite: 0 })
+  assert.equal(result.shifts[0].shift, '2026-12-01T13:00')
+})
+
 test('смены: ходы вне окон не превращаются в запись', async () => {
   const state = statePath()
   const settings = shiftSettings([
