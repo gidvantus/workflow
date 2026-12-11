@@ -9,6 +9,10 @@
 // источник скиллов (ID скилла — имя каталога). Формат `SKILL.md` тот же, что у DSH:
 // рендер берётся из `plugins/presets.mjs`, второй копии нет.
 //
+// Из того же документа роли собирается `<config>/agents/<code>.md`: `description`,
+// `mode`, `steps`, `permissions` и тело `prompt`. Веб — источник правды, файл агента —
+// его копия: недостающий создаётся, изменённый перезаписывается.
+//
 // Правила записи:
 //   • пустой манифест (нет ролей) ничего не стирает;
 //   • удаляются только скиллы, которые разложил этот инструмент, и только если файл
@@ -30,7 +34,7 @@ const REQUEST_TIMEOUT_MS = 10000
 
 /** Файл учёта: какие скиллы разложил инструмент и с каким содержимым. */
 export const SKILLS_MANIFEST = '.opencode-skills.json'
-export const MANIFEST_VERSION = 2
+export const MANIFEST_VERSION = 3
 
 function errorText(error) {
   return error && error.message ? error.message : String(error)
@@ -226,35 +230,68 @@ function yamlScalar(text) {
   return '"' + value.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
 }
 
+// Режимы и пределы агента — те же, что у валидаторов `app/api/roles.py`.
+const AGENT_MODES = new Set(['primary', 'subagent', 'all'])
+const AGENT_STEPS_MIN = 1
+const AGENT_STEPS_MAX = 1000
+const AGENT_EFFECTS = new Set(['allow', 'deny'])
+
 /**
- * Обновить `description` в frontmatter Markdown-агента. Тело, права и остальные
- * ключи остаются как есть: веб владеет только описанием роли, а системный
- * промт агента человек ведёт руками. `null` — файл не похож на агента (нет
- * frontmatter), его не трогаем.
+ * Собрать `<config>/agents/<code>.md` из документа роли.
+ *
+ * Файл агента — копия строки роли: `description`, `mode`, `steps` и `permissions`
+ * уходят в frontmatter, тело промта — после него. Веб — источник правды, поэтому
+ * ручная правка файла перезаписывается на следующем тике.
+ *
+ * Возвращает `{text}` или `{error}`: документ с неверным полем отвергается целиком,
+ * до записи, чтобы не оставить половину агента.
  */
-export function setAgentDescription(text, description) {
-  const source = String(text == null ? '' : text)
-  const eol = source.includes('\r\n') ? '\r\n' : '\n'
-  const hadTrailing = /\r?\n$/.test(source)
-  const lines = source.replace(/\r\n?/g, '\n').split('\n')
-  if (hadTrailing) lines.pop()
-  if (lines.length === 0 || lines[0].trim() !== '---') return null
-  let end = -1
-  for (let index = 1; index < lines.length; index += 1) {
-    if (lines[index].trim() === '---') { end = index; break }
+export function renderAgentMarkdown(doc) {
+  const code = doc && typeof doc.code === 'string' ? doc.code.trim() : ''
+  if (!SLUG_RE.test(code)) return { error: 'код роли не слаг: ' + JSON.stringify(doc && doc.code) }
+  const description = typeof doc.description === 'string' ? doc.description : ''
+  const prompt = typeof doc.prompt === 'string' ? doc.prompt.trim() : ''
+  const mode = typeof doc.mode === 'string' ? doc.mode.trim() : 'subagent'
+  if (!AGENT_MODES.has(mode)) return { error: 'роль ' + code + ': режим агента — ' + JSON.stringify(mode) }
+  const steps = doc.steps
+  if (!Number.isInteger(steps) || steps < AGENT_STEPS_MIN || steps > AGENT_STEPS_MAX) {
+    return { error: 'роль ' + code + ': шагов должно быть целое число 1–' + AGENT_STEPS_MAX }
   }
-  if (end === -1) return null
-  const value = 'description: ' + yamlScalar(description)
-  let replaced = false
-  for (let index = 1; index < end; index += 1) {
-    if (/^description\s*:/.test(lines[index])) {
-      lines[index] = value
-      replaced = true
-      break
+  const permissions = doc.permissions == null ? [] : doc.permissions
+  if (!Array.isArray(permissions)) return { error: 'роль ' + code + ': права агента — не массив' }
+  const rules = []
+  for (const rule of permissions) {
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
+      return { error: 'роль ' + code + ': право агента — не объект' }
+    }
+    const action = typeof rule.action === 'string' ? rule.action.trim() : ''
+    if (!SLUG_RE.test(action)) return { error: 'роль ' + code + ': действие права не слаг' }
+    const resource = typeof rule.resource === 'string' ? rule.resource.trim() : ''
+    if (resource === '') return { error: 'роль ' + code + ': у права нет ресурса' }
+    const effect = typeof rule.effect === 'string' ? rule.effect.trim() : ''
+    if (!AGENT_EFFECTS.has(effect)) return { error: 'роль ' + code + ': эффект права — ' + JSON.stringify(effect) }
+    rules.push({ action, resource, effect })
+  }
+
+  const lines = [
+    '---',
+    'description: ' + yamlScalar(description),
+    'mode: ' + mode,
+    'steps: ' + steps,
+  ]
+  if (rules.length === 0) {
+    lines.push('permissions: []')
+  } else {
+    lines.push('permissions:')
+    for (const rule of rules) {
+      lines.push('  - action: ' + rule.action)
+      lines.push('    resource: ' + yamlScalar(rule.resource))
+      lines.push('    effect: ' + rule.effect)
     }
   }
-  if (!replaced) lines.splice(1, 0, value)
-  return lines.join(eol) + (hadTrailing ? eol : '')
+  lines.push('---')
+  const text = lines.join('\n') + '\n' + (prompt === '' ? '' : '\n' + prompt + '\n')
+  return { text }
 }
 
 function skillFile(target, code) {
@@ -319,7 +356,7 @@ export async function syncSkills(options = {}) {
     removed: [],
     kept: [],
     conflicts: [],
-    agents: { target: options.agentsTarget || null, updated: 0, unchanged: 0, missing: [], skipped: [] },
+    agents: { target: options.agentsTarget || null, created: 0, updated: 0, unchanged: 0, missing: [], skipped: [] },
     error: null,
   }
   try {
@@ -396,6 +433,7 @@ export async function syncSkills(options = {}) {
       result.ok = true
       result.skills = Object.keys(previous.skills).sort()
       result.unchanged = result.skills.length
+      result.agents.unchanged = Object.keys(previous.agents || {}).length
       return result
     }
 
@@ -430,13 +468,19 @@ export async function syncSkills(options = {}) {
     const next = new Map(planned.skills.map((skill) => [skill.code, skill]))
     result.skills = planned.skills.map((skill) => skill.code)
 
-    // 5b. Пресеты: описание роли живёт в frontmatter агента OpenCode. Меняем
-    // только `description`, тело и права не трогаем; файла нет — не создаём.
+    // 5b. Агенты: из документа роли собираем `<config>/agents/<code>.md` целиком —
+    // описание, режим, шаги, права и тело промта. Файла нет — создаём; отличается —
+    // перезаписываем: веб теперь источник правды, конфиг OpenCode — его копия.
     const agentWrites = []
-    const agentFiles = new Map()
+    const agentTexts = new Map()
     if (result.agents.target) {
       for (const doc of documents) {
         const code = doc.code.trim()
+        const planned = renderAgentMarkdown(doc)
+        if (planned.error) {
+          result.error = 'агенты: ' + planned.error
+          return result
+        }
         const file = path.join(result.agents.target, code + '.md')
         let current = null
         try {
@@ -444,22 +488,14 @@ export async function syncSkills(options = {}) {
         } catch (error) {
           current = null
         }
-        if (current === null) {
-          result.agents.missing.push(code)
+        agentTexts.set(code, planned.text)
+        if (current === planned.text) {
+          result.agents.unchanged += 1
           continue
         }
-        const description = typeof doc.description === 'string' ? doc.description : ''
-        const nextText = setAgentDescription(current, description)
-        if (nextText === null) {
-          result.agents.skipped.push(code)
-          continue
-        }
-        agentFiles.set(code, file)
-        if (nextText === current) result.agents.unchanged += 1
-        else {
-          result.agents.updated += 1
-          agentWrites.push({ file, text: nextText })
-        }
+        if (current === null) result.agents.created += 1
+        else result.agents.updated += 1
+        agentWrites.push({ file, text: planned.text })
       }
     }
 
@@ -499,6 +535,7 @@ export async function syncSkills(options = {}) {
       fs.writeFileSync(path.join(dir, 'SKILL.md'), skill.text)
     }
     for (const write of agentWrites) {
+      fs.mkdirSync(path.dirname(write.file), { recursive: true })
       fs.writeFileSync(write.file, write.text)
     }
     for (const code of removals) {
@@ -508,12 +545,8 @@ export async function syncSkills(options = {}) {
     for (const skill of planned.skills) {
       document.skills[skill.code] = { hash: digest(skill.text), roles: skill.roles }
     }
-    for (const [code, file] of agentFiles) {
-      try {
-        document.agents[code] = digest(fs.readFileSync(file, 'utf8'))
-      } catch (error) {
-        // Файл исчез между чтением и записью — не обещаем его в манифесте.
-      }
+    for (const [code, text] of agentTexts) {
+      document.agents[code] = digest(text)
     }
     writeManifest(manifestFile, document)
 
