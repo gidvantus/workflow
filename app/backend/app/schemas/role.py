@@ -9,6 +9,7 @@
 """
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -18,6 +19,9 @@ class RoleItem(BaseModel):
 
     `skill_count` считается на чтении, а не хранится: колонка-счётчик разошлась бы с
     таблицей `role_skills` при первой же мягко удалённой строке.
+
+    `prompt`, `permissions`, `steps` и `mode` — всё, из чего `opencode/skills.mjs`
+    собирает `<config>/agents/<code>.md`; в ответе они нужны форме правки.
     """
 
     model_config = ConfigDict(from_attributes=True)
@@ -26,20 +30,32 @@ class RoleItem(BaseModel):
     code: str
     title: str
     description: str
+    prompt: str
+    permissions: list[dict[str, str]]
+    steps: int
+    mode: str
     skill_count: int
     updated_at: datetime
 
 
 class RoleCreate(BaseModel):
-    """Тело `POST /api/roles`: `code` обязателен, `description` — нет."""
+    """Тело `POST /api/roles`: `code` обязателен, остальное — по умолчанию.
+
+    `prompt`/`permissions`/`steps`/`mode` необязательны: роль можно завести только
+    названием, а настройки агента дозаполнить в форме правки.
+    """
 
     code: str | None = None
     title: str | None = None
     description: str | None = None
+    prompt: str | None = None
+    permissions: Any = None
+    steps: Any = None
+    mode: str | None = None
 
 
 class RoleUpdate(BaseModel):
-    """Тело `PATCH /api/roles/{id}`: любое непустое подмножество `title`, `description`.
+    """Тело `PATCH /api/roles/{id}`: любое непустое подмножество полей.
 
     `code` в схеме есть ровно для того, чтобы присланное значение получало понятный
     отказ «Код роли не меняется», а не тихо терялось.
@@ -48,3 +64,7 @@ class RoleUpdate(BaseModel):
     code: str | None = None
     title: str | None = None
     description: str | None = None
+    prompt: str | None = None
+    permissions: Any = None
+    steps: Any = None
+    mode: str | None = None

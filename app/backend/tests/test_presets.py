@@ -44,11 +44,28 @@ ROLE_ID = 1
 REVISION_LENGTH = 12
 
 ROLE_FIELDS = {"code", "title", "revision", "skill_count"}
-DOCUMENT_FIELDS = {"code", "title", "description", "revision", "skills"}
+DOCUMENT_FIELDS = {
+    "code",
+    "title",
+    "description",
+    "prompt",
+    "permissions",
+    "steps",
+    "mode",
+    "revision",
+    "skills",
+}
 
 DOCUMENT: dict[str, Any] = {
     "title": "Аналитик",
     "description": "Собирает требования и ведёт задачу до приёмки.",
+    "prompt": "# Аналитик\n\nРазбирай задачу по коду проекта.",
+    "permissions": [
+        {"action": "skill", "resource": "*", "effect": "deny"},
+        {"action": "skill", "resource": "task-analysis", "effect": "allow"},
+    ],
+    "steps": 50,
+    "mode": "all",
     "skills": [
         {
             "code": "requirements",
@@ -496,3 +513,45 @@ def test_put_uses_path_code_not_body_code(api: TestClient) -> None:
     assert response.status_code == 200
     assert _document(api, "analyst")["code"] == "analyst"
     assert _document(api, "code-review")["skills"] == []
+
+
+def test_put_without_agent_settings_keeps_them(api: TestClient) -> None:
+    """Старый импорт без полей агента не стирает промт, права, шаги и режим."""
+    first = _put(api, "analyst", DOCUMENT)
+    assert first.status_code == 200, first.text
+
+    old_shape = {
+        "title": DOCUMENT["title"],
+        "description": DOCUMENT["description"],
+        "skills": DOCUMENT["skills"],
+    }
+    second = _put(api, "analyst", old_shape)
+    assert second.status_code == 200, second.text
+
+    document = _document(api, "analyst")
+    assert document["prompt"] == DOCUMENT["prompt"]
+    assert document["permissions"] == DOCUMENT["permissions"]
+    assert document["steps"] == DOCUMENT["steps"]
+    assert document["mode"] == DOCUMENT["mode"]
+
+
+def test_put_changes_agent_settings_and_revision(api: TestClient) -> None:
+    """Новые поля входят в документ и в ревизию: смена шагов двигает ревизию."""
+    first = _put(api, "analyst", DOCUMENT)
+    assert first.status_code == 200, first.text
+    before = _document(api, "analyst")
+
+    changed = {
+        **DOCUMENT,
+        "steps": 30,
+        "mode": "subagent",
+        "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}],
+    }
+    second = _put(api, "analyst", changed)
+    assert second.status_code == 200, second.text
+    after = _document(api, "analyst")
+
+    assert after["steps"] == 30
+    assert after["mode"] == "subagent"
+    assert after["permissions"] == [{"action": "edit", "resource": "*", "effect": "deny"}]
+    assert after["revision"] != before["revision"]

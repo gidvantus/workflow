@@ -44,11 +44,19 @@ class PresetSkill(BaseModel):
 
 
 class PresetRoleDocument(BaseModel):
-    """`GET /api/presets/{code}`: документ роли вместе с его ревизией."""
+    """`GET /api/presets/{code}`: документ роли вместе с его ревизией.
+
+    `prompt`, `permissions`, `steps`, `mode` — всё, из чего `opencode/skills.mjs`
+    собирает `<config>/agents/<code>.md`; без них файл агента не обновить.
+    """
 
     code: str
     title: str
     description: str
+    prompt: str
+    permissions: list[dict[str, str]]
+    steps: int
+    mode: str
     revision: str
     skills: list[PresetSkill]
 
@@ -63,6 +71,10 @@ class PresetPutRequest(BaseModel):
     code: str | None = None
     title: Any = None
     description: Any = None
+    prompt: Any = None
+    permissions: Any = None
+    steps: Any = None
+    mode: Any = None
     skills: Any = None
 
 

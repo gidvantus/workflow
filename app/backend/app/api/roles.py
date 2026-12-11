@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models.department import Department, department_roles
-from app.models.role import Role
+from app.models.role import AGENT_MODE_DEFAULT, AGENT_MODES, AGENT_STEPS_DEFAULT, Role
 from app.models.role_skill import RoleSkill
 from app.schemas.role import RoleCreate, RoleItem, RoleUpdate
 from app.schemas.skill import SkillCreate, SkillResponse, SkillUpdate
@@ -53,6 +53,13 @@ CODE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 ROLE_CODE_MAX_LENGTH = 50
 ROLE_TITLE_MAX_LENGTH = 100
 ROLE_DESCRIPTION_MAX_LENGTH = 2000
+ROLE_PROMPT_MAX_LENGTH = 20000
+ROLE_STEPS_MIN = 1
+ROLE_STEPS_MAX = 1000
+PERMISSIONS_MAX = 100
+PERMISSION_ACTION_MAX_LENGTH = 50
+PERMISSION_RESOURCE_MAX_LENGTH = 500
+PERMISSION_EFFECTS: tuple[str, ...] = ("allow", "deny")
 SKILL_CODE_MAX_LENGTH = 64
 SKILL_TITLE_MAX_LENGTH = 200
 SKILL_DESCRIPTION_MAX_LENGTH = 1000
@@ -72,6 +79,19 @@ ROLE_NOT_FOUND = "Роль не найдена"
 ROLE_CODE_TAKEN = "Роль с таким кодом уже есть"
 ROLE_IN_DEPARTMENTS = "Роль стоит в отделах: сначала уберите её из них"
 ROLE_WRITE_RACE = "Роль не удалось сохранить: одновременная правка"
+ROLE_PROMPT_TOO_LONG = "Промт роли длиннее 20000 символов"
+ROLE_PROMPT_NOT_TEXT = "Промт роли должен быть строкой"
+ROLE_STEPS_INVALID = "Шагов должно быть целое число от 1 до 1000"
+ROLE_MODE_INVALID = "Режим агента — primary, subagent или all"
+PERMISSIONS_NOT_ARRAY = "Права роли должны быть массивом"
+PERMISSIONS_TOO_MANY = "Прав роли больше 100"
+PERMISSION_NOT_OBJECT = "Право роли должно быть объектом с полями action, resource и effect"
+PERMISSION_ACTION_REQUIRED = "Укажите действие права"
+PERMISSION_ACTION_FORMAT = "Действие права указывается латиницей, цифрами и дефисом"
+PERMISSION_ACTION_TOO_LONG = "Действие права длиннее 50 символов"
+PERMISSION_RESOURCE_REQUIRED = "Укажите ресурс права"
+PERMISSION_RESOURCE_TOO_LONG = "Ресурс права длиннее 500 символов"
+PERMISSION_EFFECT_INVALID = "Эффект права — allow или deny"
 
 SKILL_CODE_REQUIRED = "Укажите код скилла"
 SKILL_CODE_FORMAT = "Код скилла указывается латиницей, цифрами и дефисом"
@@ -192,6 +212,86 @@ def validate_sections(raw: Any) -> list[dict[str, str]]:
     return sections
 
 
+def _prompt(raw: Any) -> str:
+    """Тело промта агента: `None` — пусто, иначе строка в пределе 20000.
+
+    Края обрезаются, внутренние переводы строк и пробелы markdown сохраняются: тело
+    уезжает в файл агента как есть.
+    """
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise _reject(ROLE_PROMPT_NOT_TEXT)
+    value = raw.strip()
+    if len(value) > ROLE_PROMPT_MAX_LENGTH:
+        raise _reject(ROLE_PROMPT_TOO_LONG)
+    return value
+
+
+def _steps(raw: Any) -> int:
+    """Предел шагов агента: целое 1–1000, `None` — значение по умолчанию.
+
+    `True`/`False` — не число: JSON-булево в поле шагов означает ошибку клиента, а не
+    «один шаг», поэтому отказ, как и у приоритета ступени.
+    """
+    if raw is None:
+        return AGENT_STEPS_DEFAULT
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise _reject(ROLE_STEPS_INVALID)
+    if raw < ROLE_STEPS_MIN or raw > ROLE_STEPS_MAX:
+        raise _reject(ROLE_STEPS_INVALID)
+    return raw
+
+
+def _mode(raw: Any) -> str:
+    """Режим агента: `primary`, `subagent` или `all`; `None` — `subagent`."""
+    if raw is None:
+        return AGENT_MODE_DEFAULT
+    value = _text(raw)
+    if value not in AGENT_MODES:
+        raise _reject(ROLE_MODE_INVALID)
+    return value
+
+
+def validate_permissions(raw: Any) -> list[dict[str, str]]:
+    """Проверить и нормализовать права агента.
+
+    Принимается только массив (или `None` — «прав нет»): объект, строка или число дают
+    отказ, иначе права молча терялись бы. Порядок строк сохраняется: файл агента
+    собирается из него, и первое совпавшее правило OpenCode — это порядок человека.
+    Каждое право — объект `{action, resource, effect}`, где `action` — слаг, `resource`
+    непустой, `effect` — только `allow` или `deny`.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise _reject(PERMISSIONS_NOT_ARRAY)
+    if len(raw) > PERMISSIONS_MAX:
+        raise _reject(PERMISSIONS_TOO_MANY)
+    permissions: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise _reject(PERMISSION_NOT_OBJECT)
+        action = _code(
+            item.get("action"),
+            required=PERMISSION_ACTION_REQUIRED,
+            too_long=PERMISSION_ACTION_TOO_LONG,
+            format_=PERMISSION_ACTION_FORMAT,
+            limit=PERMISSION_ACTION_MAX_LENGTH,
+        )
+        resource = _required_text(
+            item.get("resource"),
+            required=PERMISSION_RESOURCE_REQUIRED,
+            too_long=PERMISSION_RESOURCE_TOO_LONG,
+            limit=PERMISSION_RESOURCE_MAX_LENGTH,
+        )
+        effect = _text(item.get("effect"))
+        if effect not in PERMISSION_EFFECTS:
+            raise _reject(PERMISSION_EFFECT_INVALID)
+        permissions.append({"action": action, "resource": resource, "effect": effect})
+    return permissions
+
+
 def _alive_role(db: Session, role_id: int) -> Role:
     """Живая роль по id. Удалённая — `404`: воскрешения через `PATCH` не бывает."""
     role = db.get(Role, role_id)
@@ -249,6 +349,10 @@ def _role_item(db: Session, role: Role) -> RoleItem:
         code=role.code,
         title=role.title,
         description=role.description,
+        prompt=role.prompt,
+        permissions=list(role.permissions or []),
+        steps=role.steps,
+        mode=role.mode,
         skill_count=_skill_count(db, role.id),
         updated_at=role.updated_at,
     )
@@ -282,6 +386,10 @@ def list_roles(db: DbSession) -> list[RoleItem]:
             code=role.code,
             title=role.title,
             description=role.description,
+            prompt=role.prompt,
+            permissions=list(role.permissions or []),
+            steps=role.steps,
+            mode=role.mode,
             skill_count=int(counts.get(role.id, 0)),
             updated_at=role.updated_at,
         )
@@ -318,7 +426,16 @@ def create_role(payload: RoleCreate, db: DbSession) -> RoleItem:
     if _role_code_taken(db, code):
         raise HTTPException(status.HTTP_409_CONFLICT, ROLE_CODE_TAKEN)
 
-    role = Role(code=code, title=title, description=description, updated_at=_now())
+    role = Role(
+        code=code,
+        title=title,
+        description=description,
+        prompt=_prompt(payload.prompt),
+        permissions=validate_permissions(payload.permissions),
+        steps=_steps(payload.steps),
+        mode=_mode(payload.mode),
+        updated_at=_now(),
+    )
     db.add(role)
     _commit(db, ROLE_CODE_TAKEN)
     db.refresh(role)
@@ -347,6 +464,14 @@ def update_role(role_id: int, payload: RoleUpdate, db: DbSession) -> RoleItem:
             too_long=ROLE_DESCRIPTION_TOO_LONG,
             limit=ROLE_DESCRIPTION_MAX_LENGTH,
         )
+    if "prompt" in fields:
+        role.prompt = _prompt(payload.prompt)
+    if "permissions" in fields:
+        role.permissions = validate_permissions(payload.permissions)
+    if "steps" in fields:
+        role.steps = _steps(payload.steps)
+    if "mode" in fields:
+        role.mode = _mode(payload.mode)
     role.updated_at = _now()
     _commit(db, ROLE_WRITE_RACE)
     db.refresh(role)

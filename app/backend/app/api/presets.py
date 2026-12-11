@@ -50,10 +50,14 @@ from app.api.roles import (
     SKILL_TITLE_REQUIRED,
     SKILL_TITLE_TOO_LONG,
     _code,
+    _mode,
     _optional_text,
+    _prompt,
     _reject,
     _required_description,
     _required_text,
+    _steps,
+    validate_permissions,
     validate_sections,
 )
 from app.db import get_db
@@ -97,6 +101,10 @@ def _document(role: Role, skills: Sequence[RoleSkill]) -> dict[str, Any]:
         "code": role.code,
         "title": role.title,
         "description": role.description,
+        "prompt": role.prompt,
+        "permissions": list(role.permissions or []),
+        "steps": role.steps,
+        "mode": role.mode,
         "skills": [
             {
                 "code": skill.code,
@@ -158,13 +166,18 @@ def _alive_role_by_code(db: Session, code: str) -> Role:
     return role
 
 
-def _normalize_document(role_code: str, payload: PresetPutRequest) -> dict[str, Any]:
+def _normalize_document(role: Role, payload: PresetPutRequest) -> dict[str, Any]:
     """Проверить присланный документ теми же валидаторами, что и правку из браузера.
 
     `code` берётся из пути: он же имя каталога пресета, и расхождение с телом ничего не
     меняет. Скиллы проверяются по порядку и с теми же текстами отказов, что `POST
     /api/roles/{id}/skills`; повтор кода внутри документа — `409`, как и повтор в базе.
+
+    Настройки агента (`prompt`, `permissions`, `steps`, `mode`) необязательны в теле:
+    отсутствующее поле сохраняет текущее значение роли. Так старый импорт пресетов,
+    который о них ещё не знает, не стирает заполненные права и промт.
     """
+    role_code = role.code
     title = _required_text(
         payload.title,
         required=ROLE_TITLE_REQUIRED,
@@ -210,6 +223,14 @@ def _normalize_document(role_code: str, payload: PresetPutRequest) -> dict[str, 
         "code": role_code,
         "title": title,
         "description": description,
+        "prompt": role.prompt if payload.prompt is None else _prompt(payload.prompt),
+        "permissions": (
+            list(role.permissions or [])
+            if payload.permissions is None
+            else validate_permissions(payload.permissions)
+        ),
+        "steps": role.steps if payload.steps is None else _steps(payload.steps),
+        "mode": role.mode if payload.mode is None else _mode(payload.mode),
         # Порядок скиллов в документе — по коду, как и в `_document`: ревизия не должна
         # зависеть от того, как вызывающий перечислил скиллы в теле.
         "skills": sorted(skills, key=lambda item: item["code"]),
@@ -226,6 +247,10 @@ def _apply_document(db: Session, role: Role, document: dict[str, Any]) -> None:
     now = datetime.now(UTC)
     role.title = document["title"]
     role.description = document["description"]
+    role.prompt = document["prompt"]
+    role.permissions = document["permissions"]
+    role.steps = document["steps"]
+    role.mode = document["mode"]
     role.updated_at = now
 
     existing = {
@@ -327,7 +352,7 @@ def store_role_document(
     и `updated_at` не двигается: harness по этому признаку не переписывает файлы.
     """
     role = _alive_role_by_code(db, code)
-    document = _normalize_document(role.code, payload)
+    document = _normalize_document(role, payload)
     revision = document_revision(document)
     current = _document(role, _skills_by_role(db).get(role.id, []))
     if revision == document_revision(current):
