@@ -8,6 +8,10 @@
  * составе роли: число скиллов в строке списка ролей сервер считает сам. Правка и удаление
  * адресуются скиллу по `id` (`/api/skills/{id}`), создание — вложено в роль.
  *
+ * **Действия строки скилла** — то же «⋯»-меню (`RowMenu`): «Изменить», «Копировать»,
+ * «Переместить» и «Удалить». Копия открывает `SkillFormDialog` в режиме создания с
+ * предзаполнением, перенос — `SkillMoveDialog` (`POST /api/skills/{id}/move`).
+ *
  * **Пресет DSH.** Блок читает манифест `/api/presets` — машинную ручку под токеном
  * надстройки. Токена в браузерной сборке нет, и это штатное состояние экрана: блок честно
  * говорит, что ревизию раскладки показывает статус отдела (`presetsSync`), а не веб.
@@ -22,7 +26,9 @@ import { readPresetManifest, registryToken, type PresetManifest } from '../api/p
 import { deleteRole, deleteSkill, listSkills, type Role, type Skill } from '../api/roles';
 import ConfirmDialog from './ConfirmDialog';
 import RoleFormDialog from './RoleFormDialog';
+import RowMenu from './RowMenu';
 import SkillFormDialog from './SkillFormDialog';
+import SkillMoveDialog from './SkillMoveDialog';
 
 const MONTHS = [
   'янв',
@@ -97,6 +103,8 @@ type DialogState =
   | { kind: 'role-delete' }
   | { kind: 'skill-create' }
   | { kind: 'skill-edit'; skill: Skill }
+  | { kind: 'skill-copy'; skill: Skill }
+  | { kind: 'skill-move'; skill: Skill }
   | { kind: 'skill-delete'; skill: Skill }
   | null;
 
@@ -378,27 +386,33 @@ export default function RolePage({
                       {sectionsCount(skill.sections.length)}
                     </p>
                     <p className="row__date">{formatDate(skill.updated_at)}</p>
-                    <div
-                      className="row__actions"
-                      onClick={(event) => event.stopPropagation()}
-                    >
-                      <button
-                        className="btn"
-                        type="button"
-                        data-testid="skill-edit"
-                        onClick={() => setDialog({ kind: 'skill-edit', skill })}
-                      >
-                        Изменить
-                      </button>
-                      <button
-                        className="btn btn--danger"
-                        type="button"
-                        data-testid="skill-delete"
-                        onClick={() => setDialog({ kind: 'skill-delete', skill })}
-                      >
-                        Удалить
-                      </button>
-                    </div>
+                    <RowMenu
+                      testId="skill-menu"
+                      label={`Действия со скиллом ${skill.title}`}
+                      items={[
+                        {
+                          testId: 'skill-edit',
+                          label: 'Изменить',
+                          onSelect: () => setDialog({ kind: 'skill-edit', skill }),
+                        },
+                        {
+                          testId: 'skill-copy',
+                          label: 'Копировать',
+                          onSelect: () => setDialog({ kind: 'skill-copy', skill }),
+                        },
+                        {
+                          testId: 'skill-move',
+                          label: 'Переместить',
+                          onSelect: () => setDialog({ kind: 'skill-move', skill }),
+                        },
+                        {
+                          testId: 'skill-delete',
+                          label: 'Удалить',
+                          danger: true,
+                          onSelect: () => setDialog({ kind: 'skill-delete', skill }),
+                        },
+                      ]}
+                    />
                   </li>
                 ))}
               </ul>
@@ -454,6 +468,33 @@ export default function RolePage({
           skill={dialog.skill}
           onClose={closeDialog}
           onSaved={() => {
+            closeDialog();
+            void loadSkills();
+            onRoleSaved(role);
+          }}
+        />
+      )}
+
+      {dialog !== null && dialog.kind === 'skill-copy' && (
+        <SkillFormDialog
+          roleId={role.id}
+          mode="create"
+          copyFrom={dialog.skill}
+          onClose={closeDialog}
+          onSaved={() => {
+            closeDialog();
+            void loadSkills();
+            onRoleSaved(role);
+          }}
+        />
+      )}
+
+      {dialog !== null && dialog.kind === 'skill-move' && (
+        <SkillMoveDialog
+          role={role}
+          skill={dialog.skill}
+          onClose={closeDialog}
+          onMoved={() => {
             closeDialog();
             void loadSkills();
             onRoleSaved(role);

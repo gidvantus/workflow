@@ -12,6 +12,9 @@
  *
  * **Код.** Код роли — слаг каталога пресета DSH; он не меняется после создания, поэтому в
  * строке он стоит моноширинно и рядом с названием, а не отдельным полем правки.
+ *
+ * **Действия строки** собраны в «⋯»-меню (`RowMenu`): «Изменить», «Копировать», «Удалить».
+ * Копия открывает `RoleCopyDialog` и уходит на сервер ручкой `POST /api/roles/{id}/copy`.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -19,8 +22,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
 import { deleteRole, listRoles, type Role } from '../api/roles';
 import ConfirmDialog from './ConfirmDialog';
+import RoleCopyDialog from './RoleCopyDialog';
 import RoleFormDialog from './RoleFormDialog';
 import RolePage from './RolePage';
+import RowMenu from './RowMenu';
 
 const MONTHS = [
   'янв',
@@ -83,6 +88,7 @@ type ListState =
 type DialogState =
   | { kind: 'create' }
   | { kind: 'edit'; role: Role }
+  | { kind: 'copy'; role: Role }
   | { kind: 'delete'; role: Role }
   | null;
 
@@ -248,24 +254,28 @@ export default function RolesPage(): JSX.Element {
                       {skillsCount(role.skill_count)}
                     </p>
                     <p className="row__date">{formatDate(role.updated_at)}</p>
-                    <div className="row__actions" onClick={(event) => event.stopPropagation()}>
-                      <button
-                        className="btn"
-                        type="button"
-                        data-testid="role-edit"
-                        onClick={() => setDialog({ kind: 'edit', role })}
-                      >
-                        Изменить
-                      </button>
-                      <button
-                        className="btn btn--danger"
-                        type="button"
-                        data-testid="role-delete"
-                        onClick={() => setDialog({ kind: 'delete', role })}
-                      >
-                        Удалить
-                      </button>
-                    </div>
+                    <RowMenu
+                      testId="role-menu"
+                      label={`Действия с ролью ${role.title}`}
+                      items={[
+                        {
+                          testId: 'role-edit',
+                          label: 'Изменить',
+                          onSelect: () => setDialog({ kind: 'edit', role }),
+                        },
+                        {
+                          testId: 'role-copy',
+                          label: 'Копировать',
+                          onSelect: () => setDialog({ kind: 'copy', role }),
+                        },
+                        {
+                          testId: 'role-delete',
+                          label: 'Удалить',
+                          danger: true,
+                          onSelect: () => setDialog({ kind: 'delete', role }),
+                        },
+                      ]}
+                    />
                   </li>
                 ))}
               </ul>
@@ -291,6 +301,17 @@ export default function RolesPage(): JSX.Element {
           role={dialog.role}
           onClose={closeDialog}
           onSaved={() => {
+            closeDialog();
+            void load();
+          }}
+        />
+      )}
+
+      {dialog !== null && dialog.kind === 'copy' && (
+        <RoleCopyDialog
+          role={dialog.role}
+          onClose={closeDialog}
+          onCopied={() => {
             closeDialog();
             void load();
           }}

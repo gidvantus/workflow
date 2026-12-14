@@ -21,6 +21,7 @@
 предсказуемым.
 """
 
+import copy
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -35,8 +36,8 @@ from app.db import get_db
 from app.models.department import Department, department_roles
 from app.models.role import AGENT_MODE_DEFAULT, AGENT_MODES, AGENT_STEPS_DEFAULT, Role
 from app.models.role_skill import RoleSkill
-from app.schemas.role import RoleCreate, RoleItem, RoleUpdate
-from app.schemas.skill import SkillCreate, SkillResponse, SkillUpdate
+from app.schemas.role import RoleCopy, RoleCreate, RoleItem, RoleUpdate
+from app.schemas.skill import SkillCreate, SkillMove, SkillResponse, SkillUpdate
 
 router = APIRouter(prefix="/api/roles", tags=["roles"])
 # Правка и удаление скилла живут по id скилла: контракт адресует их отдельным путём.
@@ -103,6 +104,7 @@ SKILL_DESCRIPTION_REQUIRED = "Укажите описание скилла"
 SKILL_DESCRIPTION_TOO_LONG = "Описание скилла длиннее 1000 символов"
 SKILL_NOT_FOUND = "Скилл не найден"
 SKILL_CODE_TAKEN = "Скилл с таким кодом у роли уже есть"
+SKILL_MOVE_ROLE_REQUIRED = "Выберите роль для переноса"
 
 SECTIONS_NOT_ARRAY = "Разделы должны быть массивом"
 SECTIONS_TOO_MANY = "Разделов больше 50"
@@ -442,6 +444,88 @@ def create_role(payload: RoleCreate, db: DbSession) -> RoleItem:
     return _role_item(db, role)
 
 
+@router.post(
+    "/{role_id}/copy",
+    status_code=status.HTTP_201_CREATED,
+    response_model=RoleItem,
+    summary="Скопировать роль со скиллами",
+)
+def copy_role(role_id: int, payload: RoleCopy, db: DbSession) -> RoleItem:
+    """Копия живой роли: новые `code`/`title`/`description`, настройки и живые скиллы.
+
+    Тело задаёт только шапку копии. Промт, права, шаги и режим переезжают из исходной
+    роли, права и разделы скиллов копируются как значения, а не ссылками. Скиллы
+    копируются в порядке `id` со своими кодами: код уникален в пределах роли, поэтому
+    у копии он свободен. Связи `department_roles` не копируются — копия роли в отделах
+    не стоит.
+
+    Роль и её скиллы пишутся одной транзакцией: занятый код роли откатывает и скиллы,
+    поэтому «полуроли» из роли без скиллов не остаётся.
+    """
+    source = _alive_role(db, role_id)
+    code = _code(
+        payload.code,
+        required=ROLE_CODE_REQUIRED,
+        too_long=ROLE_CODE_TOO_LONG,
+        format_=ROLE_CODE_FORMAT,
+        limit=ROLE_CODE_MAX_LENGTH,
+    )
+    title = _required_text(
+        payload.title,
+        required=ROLE_TITLE_REQUIRED,
+        too_long=ROLE_TITLE_TOO_LONG,
+        limit=ROLE_TITLE_MAX_LENGTH,
+    )
+    description = _optional_text(
+        payload.description,
+        too_long=ROLE_DESCRIPTION_TOO_LONG,
+        limit=ROLE_DESCRIPTION_MAX_LENGTH,
+    )
+    if _role_code_taken(db, code):
+        raise HTTPException(status.HTTP_409_CONFLICT, ROLE_CODE_TAKEN)
+
+    now = _now()
+    role = Role(
+        code=code,
+        title=title,
+        description=description,
+        prompt=source.prompt,
+        permissions=copy.deepcopy(source.permissions or []),
+        steps=source.steps,
+        mode=source.mode,
+        updated_at=now,
+    )
+    db.add(role)
+    # `id` копии нужен скиллам, поэтому вставка роли фиксируется до их создания. Гонка по
+    # коду роли ловится здесь же: откат снимает и роль, и ещё не добавленные скиллы.
+    try:
+        db.flush()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, ROLE_CODE_TAKEN) from error
+
+    source_skills: Sequence[RoleSkill] = db.scalars(
+        select(RoleSkill)
+        .where(RoleSkill.role_id == source.id, RoleSkill.deleted_at.is_(None))
+        .order_by(RoleSkill.id)
+    ).all()
+    for skill in source_skills:
+        db.add(
+            RoleSkill(
+                role_id=role.id,
+                code=skill.code,
+                title=skill.title,
+                description=skill.description,
+                sections=copy.deepcopy(skill.sections),
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    _commit(db, ROLE_CODE_TAKEN)
+    db.refresh(role)
+    return _role_item(db, role)
+
+
 @router.patch("/{role_id}", response_model=RoleItem, summary="Править роль")
 def update_role(role_id: int, payload: RoleUpdate, db: DbSession) -> RoleItem:
     """`title` и `description`; `code` неизменяем, пустое тело — отказ."""
@@ -599,3 +683,53 @@ def delete_skill(skill_id: int, db: DbSession) -> None:
     skill.deleted_at = _now()
     skill.updated_at = _now()
     _commit(db, SKILL_CODE_TAKEN)
+
+
+@skills_router.post(
+    "/{skill_id}/move",
+    response_model=SkillResponse,
+    summary="Перенести скилл в другую роль",
+)
+def move_skill(skill_id: int, payload: SkillMove, db: DbSession) -> RoleSkill:
+    """Перенос живой строки в другую живую роль; `id`, `created_at` и разделы те же.
+
+    `role_id` обязателен и принимается только числом: `null`, строка и `true`/`false`
+    получают `422 «Выберите роль для переноса»`. Код скилла обычно переезжает как есть,
+    но его можно задать заново — в целевой роли тот же код может быть занят (например,
+    `dev-workflow` у `dev-backend` и `dev-frontend`), и тогда перенос был бы невозможен.
+
+    Та же роль с тем же кодом — `200` без изменений; та же роль с другим кодом — `422`:
+    смена кода обычной правкой и переносом в ту же роль запрещена, код меняется только
+    переездом. `updated_at` ролей не двигается: `skill_count` считается на чтении.
+    """
+    skill = _alive_skill(db, skill_id)
+    target_id = payload.role_id
+    if isinstance(target_id, bool) or not isinstance(target_id, int):
+        raise _reject(SKILL_MOVE_ROLE_REQUIRED)
+    target = _alive_role(db, target_id)
+
+    if payload.code is None:
+        new_code = skill.code
+    else:
+        new_code = _code(
+            payload.code,
+            required=SKILL_CODE_REQUIRED,
+            too_long=SKILL_CODE_TOO_LONG,
+            format_=SKILL_CODE_FORMAT,
+            limit=SKILL_CODE_MAX_LENGTH,
+        )
+
+    if target.id == skill.role_id:
+        if new_code == skill.code:
+            return skill
+        raise _reject(SKILL_CODE_IMMUTABLE)
+
+    if _skill_code_taken(db, target.id, new_code, exclude_id=skill.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, SKILL_CODE_TAKEN)
+
+    skill.role_id = target.id
+    skill.code = new_code
+    skill.updated_at = _now()
+    _commit(db, SKILL_CODE_TAKEN)
+    db.refresh(skill)
+    return skill

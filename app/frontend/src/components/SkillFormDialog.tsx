@@ -5,6 +5,11 @@
  * после сохранения он не меняется — при правке поле показано, но изменить его нельзя, а в
  * тело `PATCH` `code` не попадает вовсе.
  *
+ * **Копия.** Тот же режим создания с `copyFrom`: код `<code>-copy`, название `<title> (копия)`,
+ * описание и разделы исходного скилла, заголовок «Копия скилла» и подсказка `skill-form-copy`.
+ * Код и название редактируются до сохранения, а сохранение идёт обычным
+ * `POST /api/roles/{id}/skills` — отдельной ручки копии скилла нет.
+ *
  * **Разделы.** Скилл правится как упорядоченный набор разделов: заголовок «##» и его
  * markdown. Порядок массива и есть порядок разделов в файле, поэтому перестановка здесь —
  * это «Выше»/«Ниже», а не отдельная ручка: `PATCH /api/skills/{id}` присылает массив
@@ -40,10 +45,30 @@ type SkillFormDialogProps = {
   mode: 'create' | 'edit';
   /** Текущие значения при правке. */
   skill?: Skill;
+  /**
+   * Исходный скилл для копии: окно открывается в режиме создания с предзаполнением
+   * (`<code>-copy`, `<title> (копия)`, описание и разделы как у исходного).
+   */
+  copyFrom?: Skill;
   onClose: () => void;
   /** Успешное сохранение: окно закрывается, вызывающая сторона перечитывает список. */
   onSaved: () => void;
 };
+
+const CODE_SUFFIX = '-copy';
+const TITLE_SUFFIX = ' (копия)';
+
+/** `<code>-copy` в пределах кода скилла: длинная часть исходного кода обрезается. */
+export function copySkillCode(code: string): string {
+  const room = CODE_MAX_LENGTH - CODE_SUFFIX.length;
+  return `${code.slice(0, room)}${CODE_SUFFIX}`;
+}
+
+/** `<title> (копия)` в пределах названия скилла. */
+export function copySkillTitle(title: string): string {
+  const room = TITLE_MAX_LENGTH - TITLE_SUFFIX.length;
+  return `${title.slice(0, room)}${TITLE_SUFFIX}`;
+}
 
 /** Поле, к которому относится текст отказа — нужно только для `aria-invalid`. */
 type InvalidField = 'code' | 'title' | 'description' | 'sections' | null;
@@ -69,15 +94,32 @@ export default function SkillFormDialog({
   roleId,
   mode,
   skill,
+  copyFrom,
   onClose,
   onSaved,
 }: SkillFormDialogProps): JSX.Element {
   const formId = useId();
   const editing = mode === 'edit' && skill !== undefined;
-  const [code, setCode] = useState(skill?.code ?? '');
-  const [title, setTitle] = useState(skill?.title ?? '');
-  const [description, setDescription] = useState(skill?.description ?? '');
-  const [sections, setSections] = useState<SkillSection[]>(skill?.sections ?? []);
+  const copying = !editing && copyFrom !== undefined;
+  const [code, setCode] = useState(() => {
+    if (skill !== undefined) {
+      return skill.code;
+    }
+    return copyFrom !== undefined ? copySkillCode(copyFrom.code) : '';
+  });
+  const [title, setTitle] = useState(() => {
+    if (skill !== undefined) {
+      return skill.title;
+    }
+    return copyFrom !== undefined ? copySkillTitle(copyFrom.title) : '';
+  });
+  const [description, setDescription] = useState(
+    () => skill?.description ?? copyFrom?.description ?? '',
+  );
+  const [sections, setSections] = useState<SkillSection[]>(() => {
+    const source = skill?.sections ?? copyFrom?.sections;
+    return source === undefined ? [] : source.map((section) => ({ ...section }));
+  });
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
@@ -143,7 +185,7 @@ export default function SkillFormDialog({
   return (
     <Dialog
       testId="skill-form"
-      title={editing ? 'Изменить скилл' : 'Новый скилл'}
+      title={editing ? 'Изменить скилл' : copying ? 'Копия скилла' : 'Новый скилл'}
       onClose={onClose}
       busy={busy}
       wide
@@ -171,6 +213,12 @@ export default function SkillFormDialog({
       }
     >
       <form className="dialog__form" id={formId} onSubmit={(event) => void handleSubmit(event)}>
+        {copying && (
+          <p className="state__hint" data-testid="skill-form-copy">
+            {`Это копия скилла «${copyFrom.title}»: описание и разделы взяты у него. Код и название можно изменить до сохранения.`}
+          </p>
+        )}
+
         <div className="field field--machine">
           <label className="field__label" htmlFor={`${formId}-code`}>
             Код
