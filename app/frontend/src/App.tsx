@@ -1,6 +1,6 @@
 /**
- * Оболочка приложения: бренд, меню из четырёх разделов — «Проекты», «Роли», «Агенты»
- * и «API» — и подвал.
+ * Оболочка приложения: бренд, меню из пяти разделов — «Проекты», «Расходы», «Роли»,
+ * «Агенты» и «API» — и подвал.
  *
  * Роутера и отдельных URL в приложении нет: раздел переключается состоянием, а F5 всегда
  * открывает «Проекты». Отделы живут внутри проекта вкладкой на его странице, отдельного
@@ -19,11 +19,12 @@ import { useCallback, useState } from 'react';
 
 import AgentsPage from './components/AgentsPage';
 import ApiDocsPage from './components/ApiDocsPage';
+import ExpensesPage from './components/ExpensesPage';
 import ProjectsPage from './components/ProjectsPage';
 import RolesPage from './components/RolesPage';
 
 /** Раздел оболочки; порядок в меню совпадает с порядком объявления. */
-type Section = 'projects' | 'roles' | 'agents' | 'api';
+type Section = 'projects' | 'expenses' | 'roles' | 'agents' | 'api';
 
 export default function App(): JSX.Element {
   const [section, setSection] = useState<Section>('projects');
@@ -88,6 +89,29 @@ export default function App(): JSX.Element {
             </svg>
             Проекты
             {projectsCount !== null && <span className="nav__count">{projectsCount}</span>}
+          </a>
+          <a
+            className="nav__item"
+            href="#"
+            aria-current={section === 'expenses' ? 'page' : undefined}
+            data-testid="nav-expenses"
+            onClick={(event) => {
+              event.preventDefault();
+              setSection('expenses');
+            }}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              aria-hidden="true"
+            >
+              <path d="M2.5 13V10M5.5 13V7M8.5 13V8.5M11.5 13V5M14.5 13V2.5" />
+            </svg>
+            Расходы
           </a>
           <a
             className="nav__item"
@@ -167,6 +191,9 @@ export default function App(): JSX.Element {
       <div className="main">
         <div className="view" hidden={section !== 'projects'}>
           <ProjectsPage onCountChange={handleProjectsCount} />
+        </div>
+        <div className="view" hidden={section !== 'expenses'}>
+          <ExpensesPage />
         </div>
         <div className="view" hidden={section !== 'roles'}>
           <RolesPage />
