@@ -743,7 +743,7 @@ test('реестр: повтор вида отдела в проекте — в�
   assert.equal(pairs[1].note, 'вид отдела повторяется')
 })
 
-test('реестр: занятый репозиторий обслуживает первый в документе', () => {
+test('реестр: два отдела одного репозитория с разными workspace — оба note пустые', () => {
   const registry = {
     projects: [{
       id: 'a',
@@ -756,8 +756,8 @@ test('реестр: занятый репозиторий обслуживает
   }
   const pairs = pollerDepartments(registry)
   assert.equal(pairs.length, 2)
-  assert.equal(pairs[0].note, '')
-  assert.equal(pairs[1].note, 'репозиторий уже обслуживает отдел «Разработка» проекта «a»')
+  assert.deepEqual(pairs.map((pair) => pair.dept.kind), ['development', 'custom-qa'])
+  assert.deepEqual(pairs.map((pair) => pair.note), ['', ''])
 })
 
 test('реестр: занятый рабочий каталог — второй skipped с причиной', () => {
@@ -826,12 +826,12 @@ function fakeWorkspace(root, name) {
   return dir
 }
 
-function opencodeProcess() {
+function opencodeProcess(area = 'area:backend', role = 'dev-backend', title = 'Бэкенд') {
   return {
-    tags: ['ready-for-dev', 'area:backend', 'in-progress'],
+    tags: ['ready-for-dev', area, 'in-progress'],
     steps: [{
-      id: 'dev-backend', title: 'Бэкенд', kind: 'session', role: 'dev-backend', agent: 'opencode',
-      when: ['ready-for-dev', 'area:backend'], unless: ['in-progress'],
+      id: role, title, kind: 'session', role, agent: 'opencode',
+      when: ['ready-for-dev', area], unless: ['in-progress'],
       put: ['in-progress'], drop: ['ready-for-dev'], priority: 1, enabled: true,
     }],
   }
@@ -873,25 +873,41 @@ test('тик: два отдела одного проекта — два эле�
   }
 })
 
-test('тик: общий репозиторий — первый работает, второй skipped с причиной', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-dup-'))
+function writeAgentProfiles(configDir, roles) {
+  fs.mkdirSync(path.join(configDir, 'agents'), { recursive: true })
+  for (const role of roles) {
+    fs.writeFileSync(path.join(configDir, 'agents', role + '.md'), '---\ndescription: "' + role + '"\n---\n# ' + role + '\n')
+  }
+}
+
+test('тик: общий репозиторий, метки обоих отделов — один запуск, второй skipped', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-shared-'))
   const originalFetch = globalThis.fetch
   globalThis.fetch = async (url) => {
     const target = String(url)
-    const body = target.includes('/comments') ? [] : [issue(1, ['ready-for-dev', 'area:backend'])]
+    const body = target.includes('/comments')
+      ? []
+      : [issue(1, ['ready-for-dev', 'area:backend', 'area:frontend'])]
     return { ok: true, status: 200, text: async () => JSON.stringify(body) }
   }
   try {
     const configDir = path.join(root, 'config')
-    fs.mkdirSync(path.join(configDir, 'agents'), { recursive: true })
-    fs.writeFileSync(path.join(configDir, 'agents', 'dev-backend.md'), '---\ndescription: "Бэкенд"\n---\n# Бэкенд\n')
+    writeAgentProfiles(configDir, ['dev-backend', 'dev-frontend'])
     const registry = path.join(root, 'projects.json')
     fs.writeFileSync(registry, JSON.stringify({
       projects: [{
         id: 'p',
         departments: [
-          { kind: 'development', title: 'Разработка', repo: 'o/a', workspace: fakeWorkspace(root, 'a'), process: opencodeProcess() },
-          { kind: 'custom-qa', title: 'QA', repo: 'o/a', workspace: fakeWorkspace(root, 'b'), process: opencodeProcess() },
+          {
+            kind: 'development', title: 'Разработка', repo: 'o/a',
+            workspace: fakeWorkspace(root, 'a'),
+            process: opencodeProcess('area:backend', 'dev-backend', 'Бэкенд'),
+          },
+          {
+            kind: 'custom-qa', title: 'QA', repo: 'o/a',
+            workspace: fakeWorkspace(root, 'b'),
+            process: opencodeProcess('area:frontend', 'dev-frontend', 'Фронтенд'),
+          },
         ],
       }],
     }))
@@ -901,7 +917,54 @@ test('тик: общий репозиторий — первый работае�
     assert.equal(summary.projects.length, 2)
     assert.equal(summary.projects[0].status, 'would-dispatch')
     assert.equal(summary.projects[1].status, 'skipped')
-    assert.match(summary.projects[1].note, /репозиторий уже обслуживает отдел «Разработка» проекта «p»/)
+    assert.equal(summary.projects[0].issue, 1)
+    assert.equal(summary.projects[1].issue, 1)
+    assert.equal(summary.projects[1].note, 'задача уже взята отделом «Разработка» в этом тике')
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('тик: два issue с непересекающимися метками — каждый отдел берёт свою', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-split-'))
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const target = String(url)
+    const body = target.includes('/comments')
+      ? []
+      : [
+        issue(1, ['ready-for-dev', 'area:backend']),
+        issue(2, ['ready-for-dev', 'area:frontend']),
+      ]
+    return { ok: true, status: 200, text: async () => JSON.stringify(body) }
+  }
+  try {
+    const configDir = path.join(root, 'config')
+    writeAgentProfiles(configDir, ['dev-backend', 'dev-frontend'])
+    const registry = path.join(root, 'projects.json')
+    fs.writeFileSync(registry, JSON.stringify({
+      projects: [{
+        id: 'p',
+        departments: [
+          {
+            kind: 'development', title: 'Разработка', repo: 'o/a',
+            workspace: fakeWorkspace(root, 'a'),
+            process: opencodeProcess('area:backend', 'dev-backend', 'Бэкенд'),
+          },
+          {
+            kind: 'custom-qa', title: 'QA', repo: 'o/a',
+            workspace: fakeWorkspace(root, 'b'),
+            process: opencodeProcess('area:frontend', 'dev-frontend', 'Фронтенд'),
+          },
+        ],
+      }],
+    }))
+
+    const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir, dryRun: true, force: true })
+    assert.equal(summary.errors, 0)
+    assert.deepEqual(summary.projects.map((item) => item.status), ['would-dispatch', 'would-dispatch'])
+    assert.deepEqual(summary.projects.map((item) => item.issue), [1, 2])
   } finally {
     globalThis.fetch = originalFetch
     fs.rmSync(root, { recursive: true, force: true })
@@ -930,6 +993,180 @@ test('тик: каталога нет или он без .git — skipped с п�
     assert.equal(summary.projects[1].status, 'skipped')
     assert.match(summary.projects[1].note, /рабочий каталог не найден/)
   } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+function fakeServiceHome(root) {
+  const home = path.join(root, 'home')
+  const dir = path.join(home, '.local', 'state', 'opencode')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'service.json'), JSON.stringify({ url: 'http://service.test', password: 'x' }))
+  return home
+}
+
+/**
+ * Роутер `fetch` по `url + init.method` с журналом вызовов. Сервис OpenCode —
+ * `http://service.test`, GitHub — `https://api.github.com`. Записи в GitHub
+ * отвечают успехом, чтобы тест проверял журнал, а не падал на первом вызове.
+ */
+function routedFetch(journal, options = {}) {
+  const promptStatus = options.promptStatus || 200
+  return async (url, init = {}) => {
+    const target = String(url)
+    const method = String((init && init.method) || 'GET').toUpperCase()
+    const body = init && init.body ? JSON.parse(init.body) : undefined
+    journal.push({ url: target, method, body })
+    const respond = (payload, status = 200) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      text: async () => (payload === undefined ? '' : JSON.stringify(payload)),
+    })
+
+    if (target.startsWith('http://service.test')) {
+      const pathname = target.slice('http://service.test'.length)
+      if (method === 'GET' && pathname === '/api/session') return respond([])
+      if (method === 'GET' && pathname === '/api/agent') return respond([{ id: 'dev-backend' }])
+      if (method === 'POST' && pathname === '/api/session') {
+        return body && body.parentID
+          ? respond({ id: 'child1', agent: body.agent })
+          : respond({ id: 'parent1' })
+      }
+      if (method === 'POST' && pathname === '/api/session/child1/prompt') {
+        return promptStatus === 200 ? respond({}) : respond({ error: 'boom' }, promptStatus)
+      }
+      return respond({ error: 'неизвестный путь сервиса: ' + method + ' ' + pathname }, 500)
+    }
+
+    if (method === 'GET' && target.includes('/comments')) return respond([])
+    if (method === 'GET' && target.includes('/issues?')) {
+      return respond([issue(1, ['ready-for-dev', 'area:backend', 'area:frontend'])])
+    }
+    return respond({})
+  }
+}
+
+/** Два отдела одного repo с разными workspace и своими area-метками. */
+function sharedRepoRegistry(root) {
+  return {
+    projects: [{
+      id: 'p',
+      departments: [
+        {
+          kind: 'development', title: 'Разработка', repo: 'o/a',
+          workspace: fakeWorkspace(root, 'a'),
+          process: opencodeProcess('area:backend', 'dev-backend', 'Бэкенд'),
+        },
+        {
+          kind: 'custom-qa', title: 'QA', repo: 'o/a',
+          workspace: fakeWorkspace(root, 'b'),
+          process: opencodeProcess('area:frontend', 'dev-frontend', 'Фронтенд'),
+        },
+      ],
+    }],
+  }
+}
+
+test('реестр: канонический путь каталога — один ключ для D:\\r, D:\\r\\. и вложенного ..', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-canon-'))
+  try {
+    const workspace = fakeWorkspace(root, 'a')
+    fs.mkdirSync(path.join(workspace, 'sub'), { recursive: true })
+    const variants = [workspace, workspace + path.sep + '.', workspace + path.sep + 'sub' + path.sep + '..']
+    const registry = {
+      projects: [{
+        id: 'a',
+        departments: [
+          { kind: 'development', title: 'Разработка', repo: 'o/a', workspace: variants[0] },
+          { kind: 'custom-qa', title: 'QA', repo: 'o/b', workspace: variants[1] },
+          { kind: 'custom-design', title: 'Дизайн', repo: 'o/c', workspace: variants[2] },
+        ],
+      }],
+    }
+    const pairs = pollerDepartments(registry)
+    assert.equal(pairs[0].note, '')
+    assert.match(pairs[1].note, /рабочий каталог уже обслуживает отдел «Разработка»/)
+    assert.match(pairs[2].note, /рабочий каталог уже обслуживает отдел «Разработка»/)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('тик: сбой dispatch не возвращает задачу второму отделу', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-fail-'))
+  const originalFetch = globalThis.fetch
+  const savedUser = process.env.USERPROFILE
+  const savedHome = process.env.HOME
+  const journal = []
+  try {
+    const configDir = path.join(root, 'config')
+    writeAgentProfiles(configDir, ['dev-backend', 'dev-frontend'])
+    const home = fakeServiceHome(root)
+    process.env.USERPROFILE = home
+    process.env.HOME = home
+    globalThis.fetch = routedFetch(journal, { promptStatus: 500 })
+
+    const registry = path.join(root, 'projects.json')
+    fs.writeFileSync(registry, JSON.stringify(sharedRepoRegistry(root)))
+    const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir, force: true })
+
+    assert.equal(summary.projects[0].status, 'error')
+    assert.match(summary.projects[0].note, /HTTP 500/)
+    assert.equal(summary.projects[1].status, 'skipped')
+    assert.equal(summary.projects[1].note, 'задача уже взята отделом «Разработка» в этом тике')
+    assert.equal(
+      journal.filter((call) => call.url === 'http://service.test/api/session/child1/prompt').length,
+      1,
+    )
+  } finally {
+    process.env.USERPROFILE = savedUser
+    process.env.HOME = savedHome
+    globalThis.fetch = originalFetch
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('тик: запуск не пишет в GitHub метки, комментарии и статус', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-writes-'))
+  const originalFetch = globalThis.fetch
+  const savedUser = process.env.USERPROFILE
+  const savedHome = process.env.HOME
+  const journal = []
+  try {
+    const configDir = path.join(root, 'config')
+    writeAgentProfiles(configDir, ['dev-backend'])
+    const home = fakeServiceHome(root)
+    process.env.USERPROFILE = home
+    process.env.HOME = home
+    globalThis.fetch = routedFetch(journal)
+
+    const registry = path.join(root, 'projects.json')
+    fs.writeFileSync(registry, JSON.stringify({
+      projects: [{
+        id: 'p',
+        departments: [{
+          kind: 'development', title: 'Разработка', repo: 'o/a',
+          workspace: fakeWorkspace(root, 'a'), process: opencodeProcess(),
+        }],
+      }],
+    }))
+    const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir, force: true })
+
+    assert.equal(summary.errors, 0)
+    assert.equal(summary.projects[0].status, 'dispatched')
+    assert.equal(summary.projects[0].session, 'child1')
+
+    const githubWrites = journal.filter((call) =>
+      call.url.startsWith('https://api.github.com') && call.method !== 'GET')
+    assert.deepEqual(githubWrites, [])
+    assert.equal(journal.filter((call) =>
+      call.method === 'PUT' && /\/(labels|comments)$/.test(call.url)).length, 0)
+    assert.equal(journal.filter((call) =>
+      call.url === 'http://service.test/api/session/child1/prompt' && call.method === 'POST').length, 1)
+  } finally {
+    process.env.USERPROFILE = savedUser
+    process.env.HOME = savedHome
+    globalThis.fetch = originalFetch
     fs.rmSync(root, { recursive: true, force: true })
   }
 })

@@ -241,12 +241,28 @@ function workspaceOf(dept) {
 }
 
 /**
- * Ключ сравнения репозитория и рабочего каталога: без регистра, слэши к одному
- * виду, без дублей и хвостовых. Одно правило на оба поля — чтобы ключи конфликта
- * не разъезжались при правке в одном месте.
+ * Ключ сравнения репозитория: без регистра, слэши к одному виду, без дублей
+ * и хвостовых. Репозиторий — строка GitHub, каталог — путь, поэтому общая
+ * нормализация и отдельный канонический ключ для каталога ниже.
  */
 function normalizeKey(value) {
   return String(value).trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/**
+ * Ключ рабочего каталога: канонический путь (`realpath`), если каталог есть,
+ * иначе — лексическая нормализация. `D:\r`, `D:\r\.`, `D:\r\sub\..` и junction
+ * на один каталог дают один ключ; иначе две сессии-диспетчера могли бы сесть
+ * в одну папку.
+ */
+function workspaceKey(value) {
+  const lexical = normalizeKey(value)
+  try {
+    return normalizeKey(fs.realpathSync.native(value))
+  } catch {
+    // Каталога может не быть (или он недоступен): откат на лексический ключ.
+    return lexical
+  }
 }
 
 function departmentLabel(dept) {
@@ -265,14 +281,19 @@ function departmentLine(dept) {
  * Не рассматриваются вовсе: `enabled === false` и отдел без репозитория —
  * это не их работа, и в сводке они не шумят. Остальные попадают в список
  * с причиной в `note`, когда в работу не пойдут: нет `workspace`, вид отдела
- * повторяется в проекте (вид — часть ключа состояния), репозиторий или рабочий
- * каталог уже занят отделом, стоящим раньше в документе. Первым выигрывает тот,
- * кто раньше в документе: порядок проектов и отделов реестра стабилен.
+ * повторяется в проекте (вид — часть ключа состояния), рабочий каталог уже
+ * занят отделом, стоящим раньше в документе. Первым выигрывает тот, кто раньше
+ * в документе: порядок проектов и отделов реестра стабилен.
+ *
+ * Репозиторий может обслуживаться несколькими отделами проекта, если у каждого
+ * свой `workspace`: задачи делятся метками процесса, а worktree считается от
+ * папки (`<workspace>-worktrees/issue-<N>`), поэтому одна папка на два отдела
+ * по-прежнему запрещена. Порядок реестра больше не решает, кто владеет
+ * репозиторием.
  */
 export function pollerDepartments(registry) {
   const result = []
   const kinds = new Set()
-  const repos = new Map()
   const workspaces = new Map()
   for (const project of (registry && registry.projects) || []) {
     for (const dept of (project && project.departments) || []) {
@@ -290,22 +311,14 @@ export function pollerDepartments(registry) {
       if (kinds.has(kindKey)) { entry.note = 'вид отдела повторяется'; continue }
       kinds.add(kindKey)
 
-      const repoKey = normalizeKey(repo)
-      if (repos.has(repoKey)) {
-        const owner = repos.get(repoKey)
-        entry.note = 'репозиторий уже обслуживает отдел «' + departmentLabel(owner.dept)
-          + '» проекта «' + owner.project.id + '»'
-        continue
-      }
-      const workspaceKey = normalizeKey(workspace)
-      if (workspaces.has(workspaceKey)) {
-        const owner = workspaces.get(workspaceKey)
+      const workspaceKeyOf = workspaceKey(workspace)
+      if (workspaces.has(workspaceKeyOf)) {
+        const owner = workspaces.get(workspaceKeyOf)
         entry.note = 'рабочий каталог уже обслуживает отдел «' + departmentLabel(owner.dept)
           + '» проекта «' + owner.project.id + '»'
         continue
       }
-      repos.set(repoKey, entry)
-      workspaces.set(workspaceKey, entry)
+      workspaces.set(workspaceKeyOf, entry)
     }
   }
   return result
@@ -860,8 +873,7 @@ function unwrap(json) {
 function sameDirectory(session, workspace) {
   const current = session.location && session.location.directory ? session.location.directory : session.directory
   if (!current) return false
-  const normalize = (value) => String(value).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
-  return normalize(current) === normalize(workspace)
+  return workspaceKey(current) === workspaceKey(workspace)
 }
 
 function modelOf() {
@@ -1166,6 +1178,11 @@ export async function tick(options) {
   }
   const service = options.dryRun ? null : serviceClient()
 
+  // Локальная на тик защита: метку `in-progress` ставит агент уже после запуска,
+  // поэтому issue с метками двух отделов в одном тике иначе ушёл бы двум сессиям.
+  // Ключ — `repo#issue`; в множество попадают только запуски, не остановки.
+  const taken = new Map()
+
   for (const { project, dept, note } of pollerDepartments(registry)) {
     const item = {
       id: project.id,
@@ -1219,6 +1236,14 @@ export async function tick(options) {
     item.queued = picked.queued
     if (!picked.candidate) { item.status = 'idle'; item.note = 'готовых задач нет'; continue }
     if (picked.active >= limits.maxActive) { item.status = 'busy'; item.note = 'лимит занят'; continue }
+
+    const takenKey = normalizeKey(dept.repo) + '#' + picked.candidate.issue.number
+    if (taken.has(takenKey)) {
+      item.issue = picked.candidate.issue.number
+      item.status = 'skipped'
+      item.note = 'задача уже взята отделом «' + taken.get(takenKey) + '» в этом тике'
+      continue
+    }
 
     // Роль ступени должна иметь описание агента в `<config>/agents`; скиллы,
     // которые она разрешает и которые уже разложены, прикрепим к промпту.
@@ -1304,6 +1329,10 @@ export async function tick(options) {
       }
 
       const text = brief(project, dept, picked.candidate, labels, type)
+      // Намерение фиксируем до побочного эффекта: сбой dispatch (5xx, обрыв уже
+      // после приёма запроса) не должен возвращать задачу второму отделу в этом
+      // же тике. В `catch` метку не снимаем.
+      taken.set(takenKey, item.departmentTitle)
       if (!options.dryRun) {
         const session = await dispatch(service, project, dept, picked.candidate, text, profile)
         item.session = session
