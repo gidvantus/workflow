@@ -701,6 +701,16 @@ def test_copy_of_unknown_role_is_not_found(client: TestClient) -> None:
     assert response.json()["detail"] == ROLE_NOT_FOUND
 
 
+@pytest.mark.parametrize("role_id", [2**63, -1])
+def test_copy_of_out_of_range_role_id_is_not_found(client: TestClient, role_id: int) -> None:
+    """id вне `BIGINT` — `404`, а не `500`: до базы такое значение не доходит."""
+    response = client.post(f"{ROLES_URL}/{role_id}/copy", json=COPY_OF_ANALYST)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == ROLE_NOT_FOUND
+    assert len(_roles(client)) == 10
+
+
 @pytest.mark.parametrize(
     ("payload", "detail"),
     [

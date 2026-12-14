@@ -68,6 +68,12 @@ SECTION_TITLE_MAX_LENGTH = 200
 SECTION_BODY_MAX_LENGTH = 20000
 SECTIONS_MAX = 50
 
+# Диапазон id строки: колонки `id` — `BIGINT`. Значение вне его — не «неверный тип», а
+# строка, которой в базе быть не может; проверяем до обращения к БД, иначе диалект
+# (SQLite — `OverflowError`, PostgreSQL — `DataError`) превращает отсутствие роли в `500`.
+ROW_ID_MIN = 1
+ROW_ID_MAX = 2**63 - 1
+
 # Тексты отказов — часть контракта: человек и фронт видят их дословно.
 ROLE_CODE_REQUIRED = "Укажите код роли"
 ROLE_CODE_FORMAT = "Код роли указывается латиницей, цифрами и дефисом"
@@ -302,6 +308,11 @@ def _alive_role(db: Session, role_id: int) -> Role:
     return role
 
 
+def _row_id_in_range(row_id: int) -> bool:
+    """Влезает ли id в колонку `BIGINT`; вне диапазона строки нет — отказ `404`, не `500`."""
+    return ROW_ID_MIN <= row_id <= ROW_ID_MAX
+
+
 def _alive_skill(db: Session, skill_id: int) -> RoleSkill:
     """Живой скилл по id. Удалённый — `404`, как и удалённая роль."""
     skill = db.get(RoleSkill, skill_id)
@@ -462,6 +473,8 @@ def copy_role(role_id: int, payload: RoleCopy, db: DbSession) -> RoleItem:
     Роль и её скиллы пишутся одной транзакцией: занятый код роли откатывает и скиллы,
     поэтому «полуроли» из роли без скиллов не остаётся.
     """
+    if not _row_id_in_range(role_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, ROLE_NOT_FOUND)
     source = _alive_role(db, role_id)
     code = _code(
         payload.code,
@@ -706,6 +719,8 @@ def move_skill(skill_id: int, payload: SkillMove, db: DbSession) -> RoleSkill:
     target_id = payload.role_id
     if isinstance(target_id, bool) or not isinstance(target_id, int):
         raise _reject(SKILL_MOVE_ROLE_REQUIRED)
+    if not _row_id_in_range(target_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, ROLE_NOT_FOUND)
     target = _alive_role(db, target_id)
 
     if payload.code is None:

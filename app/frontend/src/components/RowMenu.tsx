@@ -8,6 +8,11 @@
  * фокус тоже возвращается на «⋯»: окно, которое откроет пункт, запомнит её как точку
  * возврата, иначе после Esc он ушёл бы на `<body>`.
  *
+ * Направление меню выбирается по месту: вниз, а если до низа карточки его не хватает —
+ * вверх. Пока меню открыто, карточка получает `data-menu-open` и не обрезает его по своим
+ * границам, поэтому пункты видны и доступны мышью у любой строки, а не только у последней.
+ * На узком экране правило `index.css` всё равно раскрывает меню вверх во всю ширину строки.
+ *
  * Разметка и стили — существующие `.row__actions`, `.kebab` и `.menu`; на узком экране
  * меню раскрывается вверх во всю ширину строки (см. `index.css`).
  */
@@ -32,9 +37,53 @@ type RowMenuProps = {
 
 export default function RowMenu({ testId, label, items }: RowMenuProps): JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false);
+  // Направление меню выбирается по замеру: снизу до низа карточки места может не хватить
+  // не только у последней строки — правило `.row:last-child` спасало лишь её, и меню
+  // предпоследней строки обрезалось `overflow: hidden` карточки.
+  const [menuUp, setMenuUp] = useState(false);
   const actionsRef = useRef<HTMLDivElement>(null);
   const kebabRef = useRef<HTMLButtonElement>(null);
   const firstItemRef = useRef<HTMLButtonElement>(null);
+
+  // Карточка обрезает содержимое по своим границам, поэтому пока меню открыто, она
+  // показывает его наружу (`.card[data-menu-open='true']` в `index.css`). Атрибут снимается
+  // при закрытии: карточка снова обрезает, как и раньше.
+  useEffect(() => {
+    const card = actionsRef.current?.closest('.card');
+    if (!(card instanceof HTMLElement)) {
+      return;
+    }
+    if (menuOpen) {
+      card.dataset.menuOpen = 'true';
+    } else {
+      delete card.dataset.menuOpen;
+    }
+    return () => {
+      delete card.dataset.menuOpen;
+    };
+  }, [menuOpen]);
+
+  /** Открыть меню вверх, если до низа карточки места меньше, чем до её верха. */
+  function toggleMenu(): void {
+    if (menuOpen) {
+      setMenuOpen(false);
+      return;
+    }
+    const actions = actionsRef.current;
+    if (actions !== null) {
+      const rect = actions.getBoundingClientRect();
+      const cardRect = actions.closest('.card')?.getBoundingClientRect();
+      const boundaryTop = cardRect?.top ?? 0;
+      const boundaryBottom = cardRect?.bottom ?? window.innerHeight;
+      // Высота пункта с отступами меню: оценка нужна до отрисовки, замер после открытия
+      // потребовал бы второго кадра и дал бы мигание направления.
+      const height = items.length * 29 + 8;
+      const spaceBelow = boundaryBottom - rect.bottom;
+      const spaceAbove = rect.top - boundaryTop;
+      setMenuUp(spaceBelow < height && spaceAbove > spaceBelow);
+    }
+    setMenuOpen(true);
+  }
 
   useEffect(() => {
     if (!menuOpen) {
@@ -77,7 +126,7 @@ export default function RowMenu({ testId, label, items }: RowMenuProps): JSX.Ele
         aria-expanded={menuOpen}
         aria-label={label}
         data-testid={testId}
-        onClick={() => setMenuOpen((open) => !open)}
+        onClick={toggleMenu}
       >
         <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
           <circle cx="3.5" cy="8" r="1.15" />
@@ -86,7 +135,7 @@ export default function RowMenu({ testId, label, items }: RowMenuProps): JSX.Ele
         </svg>
       </button>
       {menuOpen && (
-        <div className="menu" role="menu" aria-label={label}>
+        <div className={menuUp ? 'menu menu--up' : 'menu'} role="menu" aria-label={label}>
           {items.map((item, index) => (
             <button
               key={item.testId}

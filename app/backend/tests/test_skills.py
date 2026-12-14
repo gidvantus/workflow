@@ -694,3 +694,15 @@ def test_move_to_unknown_role_is_not_found(client: TestClient) -> None:
 
     assert response.status_code == 404
     assert response.json()["detail"] == ROLE_NOT_FOUND
+
+
+@pytest.mark.parametrize("role_id", [2**63, -1])
+def test_move_to_out_of_range_role_is_not_found(client: TestClient, role_id: int) -> None:
+    """id вне `BIGINT` — `404`, а не `500`: до базы такое значение не доходит."""
+    body = _create_skill(client)
+
+    response = client.post(f"{SKILLS_URL}/{body['id']}/move", json={"role_id": role_id})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == ROLE_NOT_FOUND
+    assert [skill["id"] for skill in _skills(client)] == [body["id"]]
