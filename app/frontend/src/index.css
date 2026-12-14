@@ -5485,3 +5485,261 @@ body {
     display: none;
   }
 }
+
+/* ---------- раздел «Расходы»: обзор всех живых проектов (#134) ---------- */
+
+/* Фильтр стоит справа от заголовка, как действия страницы: он относится ко всему
+   экрану — итогам, графику и журналу, а не к одной карточке. Слова «с» и «по» стоят
+   на месте подписи поля, поэтому отдельных подписей у дат нет. */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.filters__field {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.filters__word {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.filters__select {
+  width: 10.5rem;
+  padding: 0.3125rem 0.5rem;
+  font-size: 0.8125rem;
+}
+
+.filters__input {
+  width: 8.75rem;
+  padding: 0.3125rem 0.5rem;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.filters__reset {
+  margin-left: 0.25rem;
+}
+
+/* Итоги — не карточки и не метрики: подпись, под ней число крупнее заголовка страницы.
+   Ряд отделён линейкой сверху и разделён вертикальными линейками между ячейками;
+   справа той же линией подписаны счётчик записей и период. */
+.statement {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: end;
+  gap: 0 2rem;
+  padding-top: 0.875rem;
+  border-top: 1px solid var(--border);
+}
+
+.statement__cell {
+  min-width: 0;
+}
+
+.statement__cell + .statement__cell {
+  padding-left: 2rem;
+  border-left: 1px solid var(--line);
+}
+
+.statement__label {
+  margin: 0 0 0.25rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.statement__value {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.statement__note {
+  justify-self: end;
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.statement__count {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* Полоса дней — верх карточки. Заголовок тихий, как у любой секции карточки;
+   максимум подписан справа словами, а не цветом: бары все одного тона. */
+.daily {
+  padding: 1rem 1.125rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.daily__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  margin-bottom: 0.625rem;
+}
+
+.daily__title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.daily__peak {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ширина тянется, высота фиксирована: дней может быть сколько угодно, бары сжимаются
+   в ширину, а высота остаётся читаемой. Текст в SVG не рисуется — подписи осей стоят
+   HTML-строкой под картинкой. */
+.daily__plot {
+  display: block;
+  width: 100%;
+  height: 132px;
+  overflow: visible;
+}
+
+.daily__plot line {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.daily__plot rect {
+  fill: var(--ink);
+}
+
+.daily__axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 0.375rem;
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Пять колонок обзора: дата, проект, источник, токены, сумма. Проект — новая величина,
+   поэтому он единственный жирный: глаз ищет проект, а дата и сумма читаются табличными
+   цифрами. Действий в строке нет — управление живёт на вкладке проекта. */
+.journal-row--overview {
+  grid-template-columns: 6.75rem minmax(0, 11rem) 9rem minmax(0, 1fr) 7rem;
+  grid-template-areas: 'when project source tokens amount';
+}
+
+.journal-row__project {
+  grid-area: project;
+  min-width: 0;
+}
+
+.journal-row__project-name {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1150px) {
+  /* Строка обзора в три линии: сумма справа от даты, проект и источник делят вторую
+     линию, токены занимают третью. */
+  .journal-row--overview {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'when amount'
+      'project source'
+      'tokens tokens';
+    gap: 0.1875rem 0.75rem;
+    padding: 0.75rem 1rem;
+  }
+}
+
+@media (max-width: 600px) {
+  /* Итоги встают в две колонки: числа крупные, третьей ячейке места нет. Счётчик
+     уходит под них во всю ширину и выравнивается по левому краю. */
+  .statement {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0.75rem 0;
+  }
+
+  .statement__cell + .statement__cell {
+    padding-left: 1rem;
+  }
+
+  .statement__value {
+    font-size: 1.5rem;
+  }
+
+  .statement__note {
+    grid-column: 1 / -1;
+    justify-self: start;
+    text-align: left;
+  }
+
+  .filters {
+    width: 100%;
+  }
+
+  .filters__field {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  /* Выбор проекта занимает свою строку: список шире даты, и рядом с ним «Сбросить»
+     читалось бы как сброс одного поля. */
+  .filters__field--project {
+    flex: 1 1 100%;
+  }
+
+  .filters__select {
+    flex: 1;
+    width: auto;
+  }
+
+  .filters__input {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+
+  .filters__reset {
+    margin-left: auto;
+  }
+
+  .journal-row--overview {
+    grid-template-areas:
+      'when amount'
+      'project project'
+      'source source'
+      'tokens tokens';
+  }
+
+  .daily {
+    padding: 0.875rem 1rem 0.625rem;
+  }
+
+  .daily__plot {
+    height: 104px;
+  }
+}
