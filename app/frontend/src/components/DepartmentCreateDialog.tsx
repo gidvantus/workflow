@@ -78,6 +78,36 @@ const CUSTOM_FIELD_OPTIONS: readonly {
   { key: 'notifications', label: 'Уведомления', testId: 'notifications' },
 ];
 
+/**
+ * Секции страницы, по которым разложены блоки: те же три секции, что на странице отдела.
+ * Порядок групп и ключей внутри них — контрактный, как в `CUSTOM_FIELD_OPTIONS`; сами
+ * варианты рисуются из него, поэтому подпись или `data-testid` здесь не дублируются.
+ */
+const CUSTOM_FIELD_GROUPS: readonly {
+  id: string;
+  title: string;
+  keys: readonly CustomFieldKey[];
+}[] = [
+  { id: 'shift', title: 'Смена', keys: ['enabled', 'schedule', 'roles'] },
+  {
+    id: 'where',
+    title: 'Где работает отдел',
+    keys: [
+      'repo_path',
+      'base_branch',
+      'workspace',
+      'human_workspace',
+      'artifacts_dir',
+      'compose_project',
+    ],
+  },
+  {
+    id: 'feedback',
+    title: 'Возврат и уведомления',
+    keys: ['max_rework', 'notifications'],
+  },
+];
+
 /** Блоки, отмеченные по умолчанию у своего отдела: смена и её часы. */
 const DEFAULT_CUSTOM_FIELDS: CustomFieldKey[] = ['enabled', 'schedule'];
 
@@ -320,22 +350,41 @@ export default function DepartmentCreateDialog({
             </div>
 
             <div className="field">
-              <span className="field__label" id={blocksLabelId}>
-                Блоки страницы
-              </span>
-              <div className="block-options" role="group" aria-labelledby={blocksLabelId}>
-                {CUSTOM_FIELD_OPTIONS.map((option) => (
-                  <label className="checkbox" key={option.key}>
-                    <input
-                      type="checkbox"
-                      checked={selectedFields.includes(option.key)}
-                      data-testid={`department-create-field-${option.testId}`}
-                      onChange={(event) => toggleField(option.key, event.target.checked)}
-                    />
-                    <span>{option.label}</span>
-                  </label>
-                ))}
+              <div className="block-options__head">
+                <p className="block-options__title" id={blocksLabelId}>
+                  Блоки страницы
+                </p>
+                <span className="chip" data-testid="department-create-field-count">
+                  {selectedFields.length} из {CUSTOM_FIELD_OPTIONS.length}
+                </span>
               </div>
+              {CUSTOM_FIELD_GROUPS.map((group) => (
+                <div
+                  className="block-options__group"
+                  role="group"
+                  aria-labelledby={`${blocksLabelId}-${group.id}`}
+                  key={group.id}
+                >
+                  <p className="block-options__group-title" id={`${blocksLabelId}-${group.id}`}>
+                    {group.title}
+                  </p>
+                  <div className="block-options">
+                    {CUSTOM_FIELD_OPTIONS.filter((option) =>
+                      group.keys.includes(option.key),
+                    ).map((option) => (
+                      <label className="checkbox" key={option.key}>
+                        <input
+                          type="checkbox"
+                          checked={selectedFields.includes(option.key)}
+                          data-testid={`department-create-field-${option.testId}`}
+                          onChange={(event) => toggleField(option.key, event.target.checked)}
+                        />
+                        <span>{option.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
 
             <p className="freeze-note">
