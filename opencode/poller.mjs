@@ -241,12 +241,28 @@ function workspaceOf(dept) {
 }
 
 /**
- * Ключ сравнения репозитория и рабочего каталога: без регистра, слэши к одному
- * виду, без дублей и хвостовых. Одно правило на оба поля — чтобы ключи конфликта
- * не разъезжались при правке в одном месте.
+ * Ключ сравнения репозитория: без регистра, слэши к одному виду, без дублей
+ * и хвостовых. Репозиторий — строка GitHub, каталог — путь, поэтому общая
+ * нормализация и отдельный канонический ключ для каталога ниже.
  */
 function normalizeKey(value) {
   return String(value).trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/**
+ * Ключ рабочего каталога: канонический путь (`realpath`), если каталог есть,
+ * иначе — лексическая нормализация. `D:\r`, `D:\r\.`, `D:\r\sub\..` и junction
+ * на один каталог дают один ключ; иначе две сессии-диспетчера могли бы сесть
+ * в одну папку.
+ */
+function workspaceKey(value) {
+  const lexical = normalizeKey(value)
+  try {
+    return normalizeKey(fs.realpathSync.native(value))
+  } catch {
+    // Каталога может не быть (или он недоступен): откат на лексический ключ.
+    return lexical
+  }
 }
 
 function departmentLabel(dept) {
@@ -295,14 +311,14 @@ export function pollerDepartments(registry) {
       if (kinds.has(kindKey)) { entry.note = 'вид отдела повторяется'; continue }
       kinds.add(kindKey)
 
-      const workspaceKey = normalizeKey(workspace)
-      if (workspaces.has(workspaceKey)) {
-        const owner = workspaces.get(workspaceKey)
+      const workspaceKeyOf = workspaceKey(workspace)
+      if (workspaces.has(workspaceKeyOf)) {
+        const owner = workspaces.get(workspaceKeyOf)
         entry.note = 'рабочий каталог уже обслуживает отдел «' + departmentLabel(owner.dept)
           + '» проекта «' + owner.project.id + '»'
         continue
       }
-      workspaces.set(workspaceKey, entry)
+      workspaces.set(workspaceKeyOf, entry)
     }
   }
   return result
@@ -857,8 +873,7 @@ function unwrap(json) {
 function sameDirectory(session, workspace) {
   const current = session.location && session.location.directory ? session.location.directory : session.directory
   if (!current) return false
-  const normalize = (value) => String(value).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
-  return normalize(current) === normalize(workspace)
+  return workspaceKey(current) === workspaceKey(workspace)
 }
 
 function modelOf() {
@@ -1314,13 +1329,16 @@ export async function tick(options) {
       }
 
       const text = brief(project, dept, picked.candidate, labels, type)
+      // Намерение фиксируем до побочного эффекта: сбой dispatch (5xx, обрыв уже
+      // после приёма запроса) не должен возвращать задачу второму отделу в этом
+      // же тике. В `catch` метку не снимаем.
+      taken.set(takenKey, item.departmentTitle)
       if (!options.dryRun) {
         const session = await dispatch(service, project, dept, picked.candidate, text, profile)
         item.session = session
       }
       state.last[key] = { at: now, type }
       item.status = options.dryRun ? 'would-dispatch' : 'dispatched'
-      taken.set(takenKey, item.departmentTitle)
     } catch (error) {
       item.status = 'error'
       item.note = errorText(error)
