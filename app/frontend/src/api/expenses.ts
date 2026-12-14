@@ -234,6 +234,124 @@ export async function listExpenses(
   return { total: payload.total, period_total: payload.period_total, items };
 }
 
+/**
+ * Строка обзора всех проектов (#134): строка журнала плюс её проект.
+ *
+ * Строки разных проектов стоят в одном списке, и по одной строке не видно, чей это
+ * расход, поэтому сервер добавляет `project_id` и `project_name` живого проекта.
+ */
+export type OverviewJournalEntry = JournalEntry & {
+  project_id: number;
+  project_name: string;
+};
+
+/** Сумма дня в графике обзора: календарный день и его сумма строкой с шестью знаками. */
+export type DailyTotal = {
+  date: string;
+  amount: string;
+};
+
+/**
+ * Ответ `GET /api/expenses`: итоги, журнал всех живых проектов и суммы по дням.
+ *
+ * `total` — сумма `projects.total_cost` по фильтру проекта и без учёта дат;
+ * `period_total` — сумма только показанных строк; `daily` — дни со строками по
+ * возрастанию. Порядок строк задаёт сервер, фронт его не пересортировывает.
+ */
+export type OverviewExpenseJournal = {
+  total: string;
+  period_total: string;
+  items: OverviewJournalEntry[];
+  daily: DailyTotal[];
+};
+
+/** Необязательный фильтр обзора: проект и период `ГГГГ-ММ-ДД`, границы включительно. */
+export type OverviewExpenseFilter = {
+  projectId?: number;
+  from?: string;
+  to?: string;
+};
+
+/** Строка обзора: форма строки журнала плюс обязательные поля проекта. */
+function readOverviewEntry(payload: unknown): OverviewJournalEntry | null {
+  const entry = readEntry(payload);
+  if (entry === null || !isRecord(payload)) {
+    return null;
+  }
+  const { project_id: projectId, project_name: projectName } = payload;
+  if (typeof projectId !== 'number' || typeof projectName !== 'string') {
+    return null;
+  }
+  return { ...entry, project_id: projectId, project_name: projectName };
+}
+
+/** Сумма дня графика: дата и сумма — строки, иначе ответ не разобран. */
+function readDailyTotal(payload: unknown): DailyTotal | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+  const { date, amount } = payload;
+  if (typeof date !== 'string' || typeof amount !== 'string') {
+    return null;
+  }
+  return { date, amount };
+}
+
+/**
+ * `GET /api/expenses` — обзор журнала всех живых проектов (#134).
+ *
+ * Query собирается только из заданных значений: пустой фильтр проекта не превращается
+ * в `project_id=`, а пустые даты — в `from=`. Без фильтров сервер отдаёт все живые
+ * проекты. Отказ приходит текстом в `detail` и показывается дословно; неразборчивое
+ * тело — «Сервер не отвечает», как у `listExpenses`.
+ */
+export async function listOverviewExpenses(
+  filter: OverviewExpenseFilter = {},
+): Promise<OverviewExpenseJournal> {
+  const query = new URLSearchParams();
+  if (filter.projectId !== undefined) {
+    query.set('project_id', String(filter.projectId));
+  }
+  if (filter.from !== undefined && filter.from !== '') {
+    query.set('from', filter.from);
+  }
+  if (filter.to !== undefined && filter.to !== '') {
+    query.set('to', filter.to);
+  }
+  const suffix = query.size > 0 ? `?${query.toString()}` : '';
+  const response = await send(`/api/expenses${suffix}`, { method: 'GET' });
+  if (!response.ok) {
+    throw new ApiError(await readDetail(response));
+  }
+  const payload = await readJson(response);
+  if (
+    !isRecord(payload) ||
+    typeof payload.total !== 'string' ||
+    typeof payload.period_total !== 'string' ||
+    !Array.isArray(payload.items) ||
+    !Array.isArray(payload.daily)
+  ) {
+    throw new ApiError(UNREACHABLE_TEXT);
+  }
+  const items: OverviewJournalEntry[] = [];
+  for (const item of payload.items) {
+    const entry = readOverviewEntry(item);
+    if (entry === null) {
+      throw new ApiError(UNREACHABLE_TEXT);
+    }
+    items.push(entry);
+  }
+  const daily: DailyTotal[] = [];
+  for (const item of payload.daily) {
+    const total = readDailyTotal(item);
+    if (total === null) {
+      throw new ApiError(UNREACHABLE_TEXT);
+    }
+    daily.push(total);
+  }
+  return { total: payload.total, period_total: payload.period_total, items, daily };
+}
+
 /** `POST /api/projects/{id}/expenses` — `201` и созданная ручная запись. */
 export async function createExpense(
   projectId: number,

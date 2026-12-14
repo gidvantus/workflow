@@ -165,6 +165,56 @@ class ExpenseListResponse(_ExpenseTotal):
         return format_cost(value)
 
 
+class DailyTotal(BaseModel):
+    """Сумма дня в графике обзора: календарный день и его сумма.
+
+    День — `spent_on` строк журнала (у смены это дата `ended_at` в UTC, как и в строке).
+    Сумма форматируется `format_cost`, второй копии формата денег здесь нет.
+    """
+
+    date: date
+    amount: str
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _format_amount(cls, value: object) -> str:
+        return format_cost(value)
+
+
+class OverviewJournalEntry(JournalEntry):
+    """Строка обзора всех проектов: та же строка журнала плюс её проект.
+
+    Проект нужен потому, что строки разных проектов стоят в одном списке, и по одной
+    строке не видно, чей это расход. `project_name` — имя живого проекта на момент
+    чтения: у смены снимок названия (`project_title`) остаётся её собственным полем.
+    """
+
+    project_id: int
+    project_name: str
+
+
+class OverviewJournalResponse(_ExpenseTotal):
+    """Ответ `GET /api/expenses`: итоги, журнал всех живых проектов и суммы по дням.
+
+    `total` — сумма `projects.total_cost` по текущему фильтру проекта и **без учёта
+    дат**: это стоимость всех живых проектов или одного выбранного. `period_total` —
+    сумма только показанных строк. `daily` — суммы по дням `spent_on` по возрастанию,
+    только дни, где есть строки.
+
+    Пустой ответ — `{"total": "0.000000", "period_total": "0.000000", "items": [],
+    "daily": []}`.
+    """
+
+    period_total: str
+    items: list[OverviewJournalEntry]
+    daily: list[DailyTotal]
+
+    @field_validator("period_total", mode="before")
+    @classmethod
+    def _format_period_total(cls, value: object) -> str:
+        return format_cost(value)
+
+
 class ExpenseRecalculated(_ExpenseTotal):
     """Ответ `POST .../recalculate`: пересчитанная строка журнала и новый итог проекта.
 

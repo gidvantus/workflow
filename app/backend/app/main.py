@@ -62,6 +62,8 @@ def create_app() -> FastAPI:
             "Журнал расходов проекта — `/api/projects/{project_id}/expenses`: список записей "
             "с хранимым итогом проекта и запись за день; сумму и округление считает сервер "
             "по четырём ценам проекта за 1 млн токенов, суммы в теле запроса нет. "
+            "Обзор журнала всех живых проектов — `GET /api/expenses` с необязательными "
+            "фильтрами `project_id`, `from`, `to`: итоги, строки с проектом и суммы по дням. "
             "Цены проекта правятся `PATCH /api/projects/{project_id}`. "
             "Раздел «Роли» ведёт справочник ролей и их скиллы: роли читаются и создаются "
             "по пути `/api/roles`, правятся и удаляются по `/api/roles/{role_id}`; скиллы "
@@ -98,6 +100,7 @@ def create_app() -> FastAPI:
     application.include_router(department_kinds.router)
     application.include_router(tasks.router)
     application.include_router(expenses.router)
+    application.include_router(expenses.overview_router)
     application.include_router(registry.router)
     application.include_router(presets.router)
     application.include_router(usage.router)

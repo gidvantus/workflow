@@ -30,8 +30,8 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.agents import CODE_FORMAT, CODE_MAX_LENGTH, CODE_PATTERN, CODE_TOO_LONG
 from app.api.projects import (
@@ -52,21 +52,28 @@ from app.models.project import Project
 from app.models.usage_session import UsageSession
 from app.models.usage_shift import UsageShift
 from app.money import TOKEN_PRICE_FIELDS, amount_for
-from app.project_refs import shifts_of_project
+from app.project_refs import project_ref_keys, shifts_of_project
 from app.project_totals import store_project_total
 from app.schemas.expense import (
     MANUAL_KIND,
     SHIFT_KIND,
+    DailyTotal,
     ExpenseCreate,
     ExpenseDeleted,
     ExpenseListResponse,
     ExpenseRecalculated,
     JournalEntry,
     JournalTokensInput,
+    OverviewJournalEntry,
+    OverviewJournalResponse,
 )
 from app.schemas.usage import usage_tokens
 
 router = APIRouter(prefix="/api/projects/{project_id}/expenses", tags=["expenses"])
+
+# Обзор всех живых проектов: путь не вложен в проект, потому что проект здесь —
+# необязательный фильтр. Ручки чтения и записи одного проекта остались у `router`.
+overview_router = APIRouter(prefix="/api/expenses", tags=["expenses"])
 
 # Сессия на запрос: одна и та же зависимость у обеих ручек.
 DbSession = Annotated[Session, Depends(get_db)]
@@ -390,6 +397,184 @@ def _merged(
         rows.append((entry.spent_on, _utc(shift.ended_at), shift.id, entry))
     rows.sort(key=lambda row: (row[0], row[1], row[2]), reverse=True)
     return [row[3] for row in rows]
+
+
+def _overview_entry(entry: JournalEntry, project: Project) -> OverviewJournalEntry:
+    """Строка журнала проекта → строка обзора: те же поля плюс проект.
+
+    Строка собирается из готовой `JournalEntry`, а не второй копией `_manual_entry`/
+    `_shift_entry`: формула суммы и вид полей у обеих ручек обязаны совпадать.
+    """
+    return OverviewJournalEntry(
+        **entry.model_dump(by_alias=True),
+        project_id=project.id,
+        project_name=project.name,
+    )
+
+
+def _shift_project(shift: UsageShift, projects_by_ref: dict[str, Project]) -> Project | None:
+    """Живой проект смены по её `project_ref` среди переданных проектов.
+
+    Ключи всех проектов (`project_ref_keys`) собраны один раз до циклов: словарь
+    `{ключ: проект}` строится в ручке вместе с `refs` для SQL, поэтому поиск смены —
+    один `dict.get`, а не перебор проектов с пересборкой ключей на каждую пару.
+    По всем ключам проекта смена, записанная под прежним `str(id)`, остаётся в своём
+    проекте и после присвоения кода.
+    """
+    return projects_by_ref.get(shift.project_ref.lower())
+
+
+def _overview_rows(
+    expenses: list[ProjectExpense],
+    shifts: list[UsageShift],
+    projects_by_id: dict[int, Project],
+    projects_by_ref: dict[str, Project],
+) -> list[tuple[date, datetime, int, str, int, OverviewJournalEntry]]:
+    """Обе половины всех проектов строками с полями сортировки.
+
+    `sort_at` — тот же момент, что у журнала проекта: у ручной записи `created_at`, у
+    смены `ended_at`. Проект строки известен заранее (у ручной записи — `project_id`, у
+    смены — по её ключу), поэтому у каждой строки есть `project_id` и `project_name`.
+    """
+    rows: list[tuple[date, datetime, int, str, int, OverviewJournalEntry]] = []
+    for expense in expenses:
+        project = projects_by_id[expense.project_id]
+        rows.append(
+            (
+                expense.spent_on,
+                _utc(expense.created_at),
+                project.id,
+                MANUAL_KIND,
+                expense.id,
+                _overview_entry(_manual_entry(expense), project),
+            )
+        )
+    for shift in shifts:
+        shift_project = _shift_project(shift, projects_by_ref)
+        if shift_project is None:
+            # Смены без живого проекта в обзор не входят: показать её нечем, а имя
+            # проекта в строке обязательно.
+            continue
+        entry = _shift_entry(shift)
+        rows.append(
+            (
+                entry.spent_on,
+                _utc(shift.ended_at),
+                shift_project.id,
+                SHIFT_KIND,
+                shift.id,
+                _overview_entry(entry, shift_project),
+            )
+        )
+    return rows
+
+
+def _overview_sorted(
+    rows: list[tuple[date, datetime, int, str, int, OverviewJournalEntry]],
+) -> list[OverviewJournalEntry]:
+    """Порядок обзора: `spent_on DESC, sort_at DESC, project_id ASC, kind ASC, id DESC`.
+
+    Сортировка в два прохода, потому что направления разные: сначала стабильно по
+    последним трём полям (там `id` по убыванию), затем стабильно по дню и моменту
+    убыванию — первый порядок сохраняется внутри равных дней.
+    """
+    rows.sort(key=lambda row: (row[2], row[3], -row[4]))
+    rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    return [row[5] for row in rows]
+
+
+def _daily_totals(entries: list[OverviewJournalEntry]) -> list[DailyTotal]:
+    """Суммы по дням показанных строк: по возрастанию даты, только дни со строками."""
+    sums: dict[date, Decimal] = {}
+    for entry in entries:
+        sums[entry.spent_on] = sums.get(entry.spent_on, Decimal(0)) + Decimal(entry.amount)
+    return [
+        DailyTotal(date=day, amount=amount)
+        for day, amount in sorted(sums.items(), key=lambda pair: pair[0])
+    ]
+
+
+@overview_router.get(
+    "",
+    response_model=OverviewJournalResponse,
+    response_model_exclude_none=True,
+    summary="Обзор журнала расходов всех живых проектов",
+    responses={
+        status.HTTP_404_NOT_FOUND: {"description": f"Проекта нет: «{PROJECT_NOT_FOUND}»."},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {
+            "description": (
+                f"Дата периода не по формату: «{PERIOD_DATE_INVALID}»; "
+                f"начало позже конца: «{PERIOD_ORDER_INVALID}»."
+            ),
+        },
+    },
+)
+def list_overview_expenses(
+    db: DbSession,
+    project_id: Annotated[int | None, Query()] = None,
+    from_date: Annotated[str | None, Query(alias="from")] = None,
+    to_date: Annotated[str | None, Query(alias="to")] = None,
+) -> OverviewJournalResponse:
+    """Журнал всех живых проектов одним списком: итоги, строки и суммы по дням.
+
+    `project_id` необязателен: без него — все живые проекты, с ним — только выбранный.
+    Несуществующий или мягко удалённый проект — `404 «Проект не найден»`, как у
+    вложенного журнала. `from`/`to` — `ГГГГ-ММ-ДД`, обе границы включительно.
+
+    `total` — сумма `projects.total_cost` по фильтру проекта и **без учёта дат**;
+    `period_total` — сумма показанных строк. Строки — обе половины журнала, собранные
+    теми же `_manual_entry`/`_shift_entry`, с `project_id` и `project_name` живого
+    проекта. Смены ищутся по всем ключам проекта, поэтому смена под старым `str(id)` не
+    теряется. Порядок строк серверный: `spent_on DESC, sort_at DESC, project_id ASC,
+    kind ASC, id DESC`. Строки удалённых проектов и смены без живого проекта не входят.
+    """
+    if project_id is not None:
+        projects = [_get_alive_project(db, project_id)]
+    else:
+        projects = list(
+            db.scalars(select(Project).where(Project.deleted_at.is_(None)).order_by(Project.id))
+        )
+    start = validate_period_date(from_date) if from_date is not None else None
+    end = validate_period_date(to_date) if to_date is not None else None
+    if start is not None and end is not None and start > end:
+        raise _reject(PERIOD_ORDER_INVALID)
+
+    projects_by_id = {project.id: project for project in projects}
+    refs: set[str] = set()
+    projects_by_ref: dict[str, Project] = {}
+    for project in projects:
+        for key in project_ref_keys(project):
+            refs.add(key)
+            projects_by_ref.setdefault(key, project)
+    expenses: list[ProjectExpense] = []
+    shifts: list[UsageShift] = []
+    if projects_by_id:
+        expenses = list(
+            db.scalars(
+                select(ProjectExpense).where(ProjectExpense.project_id.in_(list(projects_by_id)))
+            )
+        )
+        shifts = list(
+            db.scalars(
+                select(UsageShift)
+                .options(selectinload(UsageShift.sessions))
+                .where(func.lower(UsageShift.project_ref).in_(refs))
+            )
+        )
+
+    items = _overview_sorted(_overview_rows(expenses, shifts, projects_by_id, projects_by_ref))
+    if start is not None:
+        items = [entry for entry in items if entry.spent_on >= start]
+    if end is not None:
+        items = [entry for entry in items if entry.spent_on <= end]
+    period_total = sum((Decimal(entry.amount) for entry in items), Decimal(0))
+    total = sum((Decimal(str(project.total_cost)) for project in projects), Decimal(0))
+    return OverviewJournalResponse(
+        total=total,
+        period_total=period_total,
+        items=items,
+        daily=_daily_totals(items),
+    )
 
 
 @router.get(

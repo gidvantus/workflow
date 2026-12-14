@@ -13,7 +13,7 @@
 контракта проекта, и обходить её прямым `UPDATE` значило бы проверять не тот путь.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date
 from decimal import Decimal
 from typing import Any, cast
@@ -1549,3 +1549,268 @@ def test_expense_model_has_nullable_agent_code_column() -> None:
     column = ProjectExpense.__table__.columns["agent_code"]
     assert column.nullable is True
     assert cast(String, column.type).length == 50
+
+
+# ── обзор расходов всех живых проектов (#134) ──────────────────────────────
+
+
+def _overview(client: TestClient, **params: Any) -> Any:
+    """Прочитать обзор: фильтры передаются как `project_id`, `from`, `to`."""
+    return client.get("/api/expenses", params=params)
+
+
+def test_overview_returns_both_halves_with_project(machine: TestClient) -> None:
+    """Ручная запись и смена — в одном списке, у каждой свой `project_id` и имя."""
+    workflow = _create_project(machine, code="workflow", **ACCEPTANCE_PRICES)
+    other = _create_project(
+        machine,
+        name="Другой",
+        repo_url="gidvantus/other",
+        code="other",
+        **ACCEPTANCE_PRICES,
+    )
+    manual = _post(machine, other["id"], spent_on="2026-11-19")
+    shift = _post_shift(machine, project_ref="workflow")
+
+    response = _overview(machine)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    body = response.json()
+    assert [item["kind"] for item in body["items"]] == ["manual", "shift"]
+    by_kind = {item["kind"]: item for item in body["items"]}
+    assert by_kind["manual"]["id"] == manual["id"]
+    assert by_kind["manual"]["project_id"] == other["id"]
+    assert by_kind["manual"]["project_name"] == "Другой"
+    assert by_kind["shift"]["id"] == shift["shift_id"]
+    assert by_kind["shift"]["project_id"] == workflow["id"]
+    assert by_kind["shift"]["project_name"] == "Workflow"
+    assert body["total"] == "0.540000"
+    assert body["period_total"] == "0.540000"
+    assert body["daily"] == [
+        {"date": "2024-05-01", "amount": "0.270000"},
+        {"date": "2026-11-19", "amount": "0.270000"},
+    ]
+
+
+def test_overview_filters_by_project_and_keeps_shift_under_old_ref(
+    machine: TestClient,
+) -> None:
+    """Фильтр проекта оставляет его строки; смена под прежним `str(id)` не теряется."""
+    workflow = _create_project(machine, **ACCEPTANCE_PRICES)
+    other = _create_project(
+        machine,
+        name="Другой",
+        repo_url="gidvantus/other",
+        code="other",
+        **ACCEPTANCE_PRICES,
+    )
+    _post_shift(machine, project_ref=str(workflow["id"]))
+    _assign_code(machine, workflow["id"], "workflow")
+    _post(machine, other["id"], spent_on="2026-11-19")
+
+    mine = _overview(machine, project_id=workflow["id"]).json()
+    foreign = _overview(machine, project_id=other["id"]).json()
+
+    assert [item["kind"] for item in mine["items"]] == ["shift"]
+    assert mine["items"][0]["project_id"] == workflow["id"]
+    assert mine["total"] == "0.270000"
+    assert [item["kind"] for item in foreign["items"]] == ["manual"]
+    assert foreign["total"] == "0.270000"
+
+
+def test_overview_period_is_inclusive_and_daily_matches_rows(client: TestClient) -> None:
+    """Даты включительно; `period_total` и `daily` сходятся с показанными строками."""
+    _project, _, _ = _three_days(client)
+
+    body = _overview(client, **{"from": "2026-11-18", "to": "2026-11-19"}).json()
+
+    assert [item["spent_on"] for item in body["items"]] == ["2026-11-19", "2026-11-18"]
+    assert body["period_total"] == "0.540000"
+    assert sum(Decimal(item["amount"]) for item in body["items"]) == Decimal("0.540000")
+    assert body["daily"] == [
+        {"date": "2026-11-18", "amount": "0.270000"},
+        {"date": "2026-11-19", "amount": "0.270000"},
+    ]
+    assert Decimal(body["total"]) == Decimal("0.810000")
+
+
+def test_overview_total_ignores_dates_but_follows_project(client: TestClient) -> None:
+    """`total` не зависит от дат, но зависит от фильтра проекта."""
+    project = _create_project(client, **ACCEPTANCE_PRICES)
+    other = _create_project(
+        client,
+        name="Другой",
+        repo_url="gidvantus/other",
+        code="other",
+        **ACCEPTANCE_PRICES,
+    )
+    _post(client, project["id"], spent_on="2026-11-17")
+    _post(client, other["id"], spent_on="2026-11-18")
+
+    full = _overview(client).json()
+    narrowed = _overview(client, **{"from": "2026-11-20", "to": "2026-11-21"}).json()
+    one = _overview(client, project_id=other["id"]).json()
+
+    assert full["total"] == "0.540000"
+    assert narrowed["total"] == "0.540000"
+    assert narrowed["items"] == []
+    assert narrowed["period_total"] == "0.000000"
+    assert narrowed["daily"] == []
+    assert one["total"] == "0.270000"
+
+
+def test_overview_orders_rows_across_projects(client: TestClient) -> None:
+    """Порядок: день, момент — вниз; затем проект, вид и id — по правилам контракта."""
+    first = _create_project(client, **ACCEPTANCE_PRICES)
+    second = _create_project(
+        client,
+        name="Другой",
+        repo_url="gidvantus/other",
+        code="other",
+        **ACCEPTANCE_PRICES,
+    )
+    _post(client, first["id"], spent_on="2026-11-19")
+    late = _post(client, first["id"], spent_on="2026-11-19")
+    other = _post(client, second["id"], spent_on="2026-11-19")
+
+    body = _overview(client).json()
+
+    # Один день: проект с меньшим id идёт первым, внутри проекта — поздняя запись.
+    assert [(item["project_id"], item["id"]) for item in body["items"]] == [
+        (first["id"], late["id"]),
+        (first["id"], late["id"] - 1),
+        (second["id"], other["id"]),
+    ]
+
+
+def test_overview_empty_returns_zeroes_and_empty_lists(client: TestClient) -> None:
+    """Пустой обзор — нули и пустые списки, а не `404` и не `null`."""
+    _create_project(client)
+
+    response = _overview(client)
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json() == {
+        "total": "0.000000",
+        "period_total": "0.000000",
+        "items": [],
+        "daily": [],
+    }
+
+
+def test_overview_returns_404_for_deleted_or_unknown_project(client: TestClient) -> None:
+    """Удалённый и несуществующий `project_id` — `404` с текстом проекта."""
+    project = _create_project(client)
+    client.delete(f"/api/projects/{project['id']}")
+
+    deleted = _overview(client, project_id=project["id"])
+    unknown = _overview(client, project_id=999)
+
+    assert deleted.status_code == status.HTTP_404_NOT_FOUND
+    assert deleted.json()["detail"] == "Проект не найден"
+    assert unknown.status_code == status.HTTP_404_NOT_FOUND
+    assert unknown.json()["detail"] == "Проект не найден"
+
+
+@pytest.mark.parametrize("value", ["05.11.2026", "2026-11-5", "2026-02-30", "", "вчера"])
+def test_overview_bad_period_date_refuses(client: TestClient, value: str) -> None:
+    """Кривая дата обзора — тот же текст периода, что у журнала проекта."""
+    _create_project(client)
+
+    response = _overview(client, **{"from": value})
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["detail"] == api.PERIOD_DATE_INVALID
+
+
+def test_overview_from_after_to_refuses(client: TestClient) -> None:
+    """Начало позже конца — дословно «Начало периода позже конца»."""
+    _create_project(client)
+
+    response = _overview(client, **{"from": "2026-11-20", "to": "2026-11-19"})
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["detail"] == api.PERIOD_ORDER_INVALID
+
+
+def test_overview_excludes_deleted_projects_and_orphan_shifts(machine: TestClient) -> None:
+    """Строки удалённого проекта и смены без живого проекта в обзор не входят."""
+    project = _create_project(machine, code="workflow", **ACCEPTANCE_PRICES)
+    _post(machine, project["id"], spent_on="2026-11-19")
+    _post_shift(machine, project_ref="ghost")
+
+    machine.delete(f"/api/projects/{project['id']}")
+
+    body = _overview(machine).json()
+
+    assert body == {
+        "total": "0.000000",
+        "period_total": "0.000000",
+        "items": [],
+        "daily": [],
+    }
+
+
+# -- Б1: смены обзора грузятся пачкой, а не запросом на смену -------------------------
+
+
+def _count_selects(engine: Engine, action: Callable[[], None]) -> int:
+    """Сколько `SELECT` выполнил `action` — SQL-счётчик для проверки числа запросов.
+
+    Слушатель ставится на движок теста и снимается сразу после действия: считаются
+    только запросы самого действия, а не подготовка данных.
+    """
+    statements: list[str] = []
+
+    def capture(
+        connection: Connection,
+        cursor: object,
+        statement: str,
+        parameters: object,
+        context: object,
+        executemany: bool,
+    ) -> None:
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        action()
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    return len(statements)
+
+
+def test_overview_shift_sessions_are_loaded_in_constant_queries(
+    machine: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """Число запросов обзора не растёт со сменами: `selectinload` грузит сессии пачкой.
+
+    Без eager loading `_shift_entry` читал `shift.sessions` лениво — по одному `SELECT`
+    на смену, и обзор всех проектов давал `3 + N` запросов. С `selectinload` сессии
+    всех смен приходят одним запросом, поэтому счётчик на одной и на четырёх сменах
+    одинаков: 4 (проекты, ручные записи, смены, сессии) вместо 4 → 7.
+    """
+    _create_project(machine, code="workflow", **ACCEPTANCE_PRICES)
+    _post_shift(machine, project_ref="workflow", session="sess-1")
+    engine = session_factory.kw["bind"]
+    assert isinstance(engine, Engine)
+
+    def overview_once() -> None:
+        response = _overview(machine)
+        assert response.status_code == status.HTTP_200_OK, response.text
+
+    with_one = _count_selects(engine, overview_once)
+    for number in range(2, 5):
+        _post_shift(
+            machine,
+            project_ref="workflow",
+            shift_key=f"2024-05-0{number}",
+            session=f"sess-{number}",
+        )
+    with_four = _count_selects(engine, overview_once)
+
+    assert with_one == with_four == 4
+    body = _overview(machine).json()
+    assert len(body["items"]) == 4
