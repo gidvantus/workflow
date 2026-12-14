@@ -57,6 +57,19 @@ class RoleCreate(BaseModel):
     mode: Any = None
 
 
+class RoleCopy(BaseModel):
+    """Тело `POST /api/roles/{id}/copy`: новые код, название и описание копии.
+
+    Настройки агента (`prompt`, `permissions`, `steps`, `mode`) и живые скиллы исходной
+    роли копируются сервером, а не приходят в теле: человек задаёт только «шапку» копии.
+    Код обязателен и проверяется валидатором `app.api.roles` — тем же, что у `POST`.
+    """
+
+    code: str | None = None
+    title: str | None = None
+    description: str | None = None
+
+
 class RoleUpdate(BaseModel):
     """Тело `PATCH /api/roles/{id}`: любое непустое подмножество полей.
 

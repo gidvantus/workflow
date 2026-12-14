@@ -18,6 +18,11 @@
  * исчезает. Роль, стоящая в живом отделе, не удаляется — `409` с текстом, который фронт
  * показывает дословно.
  *
+ * **Копия и перенос.** `POST /api/roles/{id}/copy` заводит роль из живой исходной с
+ * настройками агента и всеми живыми скиллами; `POST /api/skills/{id}/move` переносит ту же
+ * строку скилла в другую живую роль и может задать ей новый код. Оба тела описаны типами
+ * `RoleCopyInput` и `SkillMoveInput`.
+ *
  * Тексты отказов — часть контракта: сервер присылает их в `detail`, и они показываются
  * пользователю как есть, своих формулировок фронт не придумывает.
  *
@@ -103,6 +108,13 @@ export type RoleUpdateInput = {
   mode: RoleMode;
 };
 
+/** Тело `POST /api/roles/{id}/copy`: шапка копии, остальное сервер берёт из исходной. */
+export type RoleCopyInput = {
+  code: string;
+  title: string;
+  description: string;
+};
+
 /** Тело `POST /api/roles/{id}/skills`. */
 export type SkillCreateInput = {
   code: string;
@@ -116,6 +128,13 @@ export type SkillUpdateInput = {
   title: string;
   description: string;
   sections: SkillSection[];
+};
+
+/** Тело `POST /api/skills/{id}/move`: целевая роль и, если нужно, новый код. */
+export type SkillMoveInput = {
+  role_id: number;
+  /** Не задан — код переезжает прежним; задан — новый код в целевой роли. */
+  code?: string;
 };
 
 /** Необязательная строка: `undefined` — поля нет, `""` — пустое значение. */
@@ -341,6 +360,21 @@ export async function deleteRole(id: number): Promise<void> {
   }
 }
 
+/**
+ * `POST /api/roles/{id}/copy` — `201` и новая роль: настройки агента и все живые скиллы
+ * исходной копируются сервером. Занятый код отвечает `409` `Роль с таким кодом уже есть`.
+ */
+export async function copyRole(id: number, input: RoleCopyInput): Promise<Role> {
+  const response = await send(`${ROLES_URL}/${id}/copy`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    throw new ApiError(await readDetail(response));
+  }
+  return readRoleBody(response);
+}
+
 /** `GET /api/roles/{id}/skills` — только живые скиллы роли, порядок по `id`. */
 export async function listSkills(roleId: number): Promise<Skill[]> {
   const response = await send(`${ROLES_URL}/${roleId}/skills`, { method: 'GET' });
@@ -392,4 +426,20 @@ export async function deleteSkill(id: number): Promise<void> {
   if (!response.ok) {
     throw new ApiError(await readDetail(response));
   }
+}
+
+/**
+ * `POST /api/skills/{id}/move` — `200` и та же строка скилла в другой роли: `id`,
+ * `created_at` и `sections` не меняются. Занятый код у целевой роли — `409`.
+ */
+export async function moveSkill(id: number, input: SkillMoveInput): Promise<Skill> {
+  const body = input.code === undefined ? { role_id: input.role_id } : input;
+  const response = await send(`${SKILLS_URL}/${id}/move`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new ApiError(await readDetail(response));
+  }
+  return readSkillBody(response);
 }

@@ -45,6 +45,19 @@ class SkillCreate(BaseModel):
     sections: Any = None
 
 
+class SkillMove(BaseModel):
+    """Тело `POST /api/skills/{id}/move`: целевая роль и, если нужно, новый код.
+
+    `role_id` принимается как `Any` намеренно: отсутствие, строка или `true`/`false`
+    должны получать отказ с текстом контракта («Выберите роль для переноса»), а не
+    пересказ pydantic. `code` не задан (или `null`) — код скилла остаётся прежним;
+    задан — проверяется валидатором `app.api.roles` с текстами `SKILL_CODE_*`.
+    """
+
+    role_id: Any = None
+    code: Any = None
+
+
 class SkillUpdate(BaseModel):
     """Тело `PATCH /api/skills/{id}`: `sections` заменяет массив целиком.
 

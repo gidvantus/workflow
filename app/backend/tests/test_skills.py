@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.roles import (
     NO_FIELDS_TO_UPDATE,
+    ROLE_NOT_FOUND,
     SECTION_BODY_NOT_TEXT,
     SECTION_BODY_TOO_LONG,
     SECTION_TITLE_REQUIRED,
@@ -31,6 +32,7 @@ from app.api.roles import (
     SKILL_CODE_TOO_LONG,
     SKILL_DESCRIPTION_REQUIRED,
     SKILL_DESCRIPTION_TOO_LONG,
+    SKILL_MOVE_ROLE_REQUIRED,
     SKILL_NOT_FOUND,
     SKILL_TITLE_REQUIRED,
     SKILL_TITLE_TOO_LONG,
@@ -473,3 +475,234 @@ def test_skills_are_ordered_by_id(client: TestClient) -> None:
         _create_skill(client, code=code, title=code)
 
     assert [skill["code"] for skill in _skills(client)] == ["alpha", "beta", "gamma"]
+
+
+# ── перенос скилла в другую роль ────────────────────────────────────────────
+
+OTHER_ROLE_ID = 2
+
+
+def test_move_changes_role_and_keeps_rows(client: TestClient, open_session: Session) -> None:
+    """`200`: та же строка — `id`, `created_at` и `sections` не меняются, `role_id` — да."""
+    body = _create_skill(client)
+
+    response = client.post(
+        f"{SKILLS_URL}/{body['id']}/move",
+        json={"role_id": OTHER_ROLE_ID},
+    )
+
+    assert response.status_code == 200
+    moved = response.json()
+    assert set(moved) == {
+        "id",
+        "code",
+        "title",
+        "description",
+        "sections",
+        "created_at",
+        "updated_at",
+    }
+    assert moved["id"] == body["id"]
+    assert moved["created_at"] == body["created_at"]
+    assert moved["sections"] == body["sections"]
+    assert moved["code"] == body["code"]
+    assert moved["title"] == body["title"]
+    assert moved["updated_at"] != body["updated_at"]
+
+    assert _skills(client) == []
+    assert [skill["id"] for skill in _skills(client, OTHER_ROLE_ID)] == [body["id"]]
+
+    open_session.expire_all()
+    row = open_session.get(RoleSkill, body["id"])
+    assert row is not None
+    assert row.role_id == OTHER_ROLE_ID
+
+
+def test_move_updates_skill_counts(client: TestClient) -> None:
+    """Счётчики обеих ролей в `GET /api/roles` считаются на чтении и обновляются."""
+    body = _create_skill(client)
+    assert _role(client)["skill_count"] == 1
+    assert _role(client, OTHER_ROLE_ID)["skill_count"] == 0
+    roles_before = {item["id"]: item["updated_at"] for item in client.get(ROLES_URL).json()}
+
+    client.post(f"{SKILLS_URL}/{body['id']}/move", json={"role_id": OTHER_ROLE_ID})
+
+    assert _role(client)["skill_count"] == 0
+    assert _role(client, OTHER_ROLE_ID)["skill_count"] == 1
+    # `updated_at` ролей не двигается: перенос — правка строки скилла, а не роли.
+    assert {item["id"]: item["updated_at"] for item in client.get(ROLES_URL).json()} == roles_before
+
+
+def test_move_with_new_code(client: TestClient) -> None:
+    """Заданный код проверяется и сохраняется; разделы остаются те же."""
+    body = _create_skill(client)
+
+    response = client.post(
+        f"{SKILLS_URL}/{body['id']}/move",
+        json={"role_id": OTHER_ROLE_ID, "code": "pdf-report-moved"},
+    )
+
+    assert response.status_code == 200
+    moved = response.json()
+    assert moved["code"] == "pdf-report-moved"
+    assert moved["sections"] == body["sections"]
+    assert [skill["code"] for skill in _skills(client, OTHER_ROLE_ID)] == ["pdf-report-moved"]
+
+
+def test_move_to_role_with_same_code_conflicts(client: TestClient) -> None:
+    """Тот же код у целевой роли занят: `409`, строка остаётся в исходной роли."""
+    _create_skill(client, role_id=OTHER_ROLE_ID)
+    body = _create_skill(client)
+
+    response = client.post(f"{SKILLS_URL}/{body['id']}/move", json={"role_id": OTHER_ROLE_ID})
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == SKILL_CODE_TAKEN
+    assert [skill["id"] for skill in _skills(client)] == [body["id"]]
+
+
+def test_move_with_new_code_after_conflict_passes(client: TestClient) -> None:
+    """Конфликт лечится новым кодом: тот же перенос со свежим кодом проходит."""
+    _create_skill(client, role_id=OTHER_ROLE_ID)
+    body = _create_skill(client)
+
+    response = client.post(
+        f"{SKILLS_URL}/{body['id']}/move",
+        json={"role_id": OTHER_ROLE_ID, "code": "pdf-report-other"},
+    )
+
+    assert response.status_code == 200
+    assert [skill["code"] for skill in _skills(client, OTHER_ROLE_ID)] == [
+        "pdf-report",
+        "pdf-report-other",
+    ]
+
+
+def test_move_into_code_of_deleted_skill_conflicts(client: TestClient) -> None:
+    """Код мягко удалённого скилла целевой роли занят: `409`."""
+    deleted = _create_skill(client, role_id=OTHER_ROLE_ID)
+    assert client.delete(f"{SKILLS_URL}/{deleted['id']}").status_code == 204
+    body = _create_skill(client)
+
+    response = client.post(f"{SKILLS_URL}/{body['id']}/move", json={"role_id": OTHER_ROLE_ID})
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == SKILL_CODE_TAKEN
+
+
+def test_move_to_same_role_with_same_code_changes_nothing(client: TestClient) -> None:
+    """Та же роль и тот же код — `200` без изменений: `updated_at` не двигается."""
+    body = _create_skill(client)
+
+    response = client.post(f"{SKILLS_URL}/{body['id']}/move", json={"role_id": ROLE_ID})
+
+    assert response.status_code == 200
+    assert response.json() == body
+
+
+def test_move_to_same_role_with_new_code_is_rejected(client: TestClient) -> None:
+    """Та же роль и другой код — `422 «Код скилла не меняется»`, код прежний."""
+    body = _create_skill(client)
+
+    response = client.post(
+        f"{SKILLS_URL}/{body['id']}/move",
+        json={"role_id": ROLE_ID, "code": "pdf-report-new"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == SKILL_CODE_IMMUTABLE
+    assert _skills(client)[0]["code"] == "pdf-report"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"role_id": None},
+        {"role_id": True},
+        {"role_id": False},
+        {"role_id": "2"},
+        {"role_id": 2.5},
+    ],
+)
+def test_move_without_valid_role_id_is_rejected(
+    client: TestClient,
+    payload: dict[str, Any],
+) -> None:
+    """`role_id` обязателен и только числом: иначе `422` с текстом контракта."""
+    body = _create_skill(client)
+
+    response = client.post(f"{SKILLS_URL}/{body['id']}/move", json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == SKILL_MOVE_ROLE_REQUIRED
+    assert [skill["id"] for skill in _skills(client)] == [body["id"]]
+
+
+@pytest.mark.parametrize(
+    ("code", "detail"),
+    [
+        ("", SKILL_CODE_REQUIRED),
+        ("Pdf-Report", SKILL_CODE_FORMAT),
+        ("pdf_report", SKILL_CODE_FORMAT),
+        ("a" * 65, SKILL_CODE_TOO_LONG),
+    ],
+)
+def test_move_validates_new_code(client: TestClient, code: str, detail: str) -> None:
+    """Новый код проходит те же проверки, что и создание скилла."""
+    body = _create_skill(client)
+
+    response = client.post(
+        f"{SKILLS_URL}/{body['id']}/move",
+        json={"role_id": OTHER_ROLE_ID, "code": code},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == detail
+    assert [skill["id"] for skill in _skills(client)] == [body["id"]]
+
+
+def test_move_deleted_skill_is_not_found(client: TestClient) -> None:
+    """Мягко удалённый скилл не переносится: `404`."""
+    body = _create_skill(client)
+    assert client.delete(f"{SKILLS_URL}/{body['id']}").status_code == 204
+
+    response = client.post(f"{SKILLS_URL}/{body['id']}/move", json={"role_id": OTHER_ROLE_ID})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == SKILL_NOT_FOUND
+
+
+def test_move_to_deleted_role_is_not_found(client: TestClient) -> None:
+    """Целевая роль мягко удалена: `404 Роль не найдена`."""
+    created = client.post(ROLES_URL, json={"code": "data-analyst", "title": "Дата-аналитик"}).json()
+    assert client.delete(f"{ROLES_URL}/{created['id']}").status_code == 204
+    body = _create_skill(client)
+
+    response = client.post(f"{SKILLS_URL}/{body['id']}/move", json={"role_id": created["id"]})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == ROLE_NOT_FOUND
+    assert [skill["id"] for skill in _skills(client)] == [body["id"]]
+
+
+def test_move_to_unknown_role_is_not_found(client: TestClient) -> None:
+    """Неизвестная целевая роль — `404`."""
+    body = _create_skill(client)
+
+    response = client.post(f"{SKILLS_URL}/{body['id']}/move", json={"role_id": 999})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == ROLE_NOT_FOUND
+
+
+@pytest.mark.parametrize("role_id", [2**63, -1])
+def test_move_to_out_of_range_role_is_not_found(client: TestClient, role_id: int) -> None:
+    """id вне `BIGINT` — `404`, а не `500`: до базы такое значение не доходит."""
+    body = _create_skill(client)
+
+    response = client.post(f"{SKILLS_URL}/{body['id']}/move", json={"role_id": role_id})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == ROLE_NOT_FOUND
+    assert [skill["id"] for skill in _skills(client)] == [body["id"]]

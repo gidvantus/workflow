@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.departments import ROLE_UNKNOWN
@@ -39,7 +40,7 @@ from app.api.roles import (
     ROLE_TITLE_REQUIRED,
     ROLE_TITLE_TOO_LONG,
 )
-from app.models.department import Department
+from app.models.department import Department, department_roles
 from app.models.role import DEFAULT_ROLES, Role
 
 ROLES_URL = "/api/roles"
@@ -523,3 +524,233 @@ def test_agent_defaults_match_seeded_roles() -> None:
         for permission in defaults["permissions"]:
             assert set(permission) == {"action", "resource", "effect"}
             assert permission["effect"] in {"allow", "deny"}
+
+
+# ── копирование роли ────────────────────────────────────────────────────────
+
+COPY_OF_ANALYST: dict[str, str] = {
+    "code": "analyst-copy",
+    "title": "Аналитик (копия)",
+    "description": "Копия системного аналитика",
+}
+
+
+def _agent_role(client: TestClient) -> dict[str, Any]:
+    """Роль с заполненными настройками и двумя скиллами: исходник для копии."""
+    role = _create_role(
+        client,
+        code="letter-creator",
+        title="Письма",
+        description="Собирает письмо по резюме",
+        prompt="# Письма\n\nГотовь письмо по резюме.",
+        permissions=[
+            {"action": "skill", "resource": "*", "effect": "deny"},
+            {"action": "skill", "resource": "creator-cover-letter", "effect": "allow"},
+        ],
+        steps=60,
+        mode="all",
+    )
+    for code, title in (("cover-letter", "Письмо"), ("resume-check", "Проверка резюме")):
+        response = client.post(
+            f"{ROLES_URL}/{role['id']}/skills",
+            json={
+                "code": code,
+                "title": title,
+                "description": f"Описание {code}",
+                "sections": [{"title": "Шаги", "body": f"## {code}\n\n```\nselect 1;\n```\n"}],
+            },
+        )
+        assert response.status_code == 201, response.text
+    return role
+
+
+def test_copy_of_role_without_skills(client: TestClient) -> None:
+    """Копия роли без скиллов: `201`, `skill_count` равен нулю."""
+    response = client.post(f"{ROLES_URL}/1/copy", json=COPY_OF_ANALYST)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["skill_count"] == 0
+    assert client.get(f"{ROLES_URL}/{body['id']}/skills").json() == []
+
+
+def test_copy_copies_agent_settings_and_skills(client: TestClient) -> None:
+    """`201`: новые код, название и описание, настройки и живые скиллы — из исходной."""
+    source = _agent_role(client)
+
+    response = client.post(f"{ROLES_URL}/{source['id']}/copy", json=COPY_OF_ANALYST)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert set(body) == ROLE_FIELDS
+    assert body["id"] != source["id"]
+    assert body["code"] == COPY_OF_ANALYST["code"]
+    assert body["title"] == COPY_OF_ANALYST["title"]
+    assert body["description"] == COPY_OF_ANALYST["description"]
+    assert body["prompt"] == source["prompt"]
+    assert body["permissions"] == source["permissions"]
+    assert body["steps"] == source["steps"]
+    assert body["mode"] == source["mode"]
+    assert body["skill_count"] == 2
+    assert _roles(client)[-1] == body
+
+    source_skills = client.get(f"{ROLES_URL}/{source['id']}/skills").json()
+    copy_skills = client.get(f"{ROLES_URL}/{body['id']}/skills").json()
+    assert [item["code"] for item in copy_skills] == ["cover-letter", "resume-check"]
+    assert copy_skills[0]["sections"] == source_skills[0]["sections"]
+    assert copy_skills[1]["sections"] == source_skills[1]["sections"]
+    assert [item["id"] for item in copy_skills] != [item["id"] for item in source_skills]
+    assert [item["title"] for item in copy_skills] == ["Письмо", "Проверка резюме"]
+
+
+def test_copy_does_not_change_source_role(client: TestClient) -> None:
+    """Исходная роль и её скиллы после копии те же: копия — новые строки."""
+    source = _agent_role(client)
+    source_skills = client.get(f"{ROLES_URL}/{source['id']}/skills").json()
+    source_row = next(item for item in _roles(client) if item["id"] == source["id"])
+
+    client.post(f"{ROLES_URL}/{source['id']}/copy", json=COPY_OF_ANALYST)
+
+    assert client.get(f"{ROLES_URL}/{source['id']}/skills").json() == source_skills
+    roles = _roles(client)
+    unchanged = next(item for item in roles if item["id"] == source["id"])
+    assert unchanged == source_row
+    assert len(roles) == 10 + 2
+
+
+def test_copy_skips_deleted_skills(client: TestClient) -> None:
+    """Мягко удалённый скилл не копируется: `skill_count` считает живые."""
+    source = _agent_role(client)
+    skills = client.get(f"{ROLES_URL}/{source['id']}/skills").json()
+    assert client.delete(f"/api/skills/{skills[0]['id']}").status_code == 204
+
+    body = client.post(f"{ROLES_URL}/{source['id']}/copy", json=COPY_OF_ANALYST).json()
+
+    assert body["skill_count"] == 1
+    copy_skills = client.get(f"{ROLES_URL}/{body['id']}/skills").json()
+    assert [item["code"] for item in copy_skills] == ["resume-check"]
+
+
+def test_copy_does_not_copy_departments(client: TestClient, open_session: Session) -> None:
+    """Копия не попадает в отделы: связи `department_roles` не переезжают."""
+    project_id = _project_id(client)
+    department = client.post(f"/api/projects/{project_id}/departments", json={"kind_id": 1}).json()
+    window = [{"start_time": "09:00", "end_time": "18:00"}]
+    assert (
+        client.patch(
+            f"/api/departments/{department['id']}",
+            json={"role_ids": [1], "windows": window},
+        ).status_code
+        == 200
+    )
+
+    body = client.post(f"{ROLES_URL}/1/copy", json=COPY_OF_ANALYST).json()
+
+    in_departments = open_session.execute(
+        select(department_roles.c.department_id).where(department_roles.c.role_id == body["id"])
+    ).all()
+    assert in_departments == []
+
+
+def test_copy_with_live_code_conflicts(client: TestClient) -> None:
+    """Код живой роли занят: `409`, новой строки не появляется."""
+    before = len(_roles(client))
+
+    response = client.post(
+        f"{ROLES_URL}/1/copy",
+        json={**COPY_OF_ANALYST, "code": "dev-backend"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == ROLE_CODE_TAKEN
+    assert len(_roles(client)) == before
+
+
+def test_copy_with_code_of_deleted_role_conflicts(client: TestClient) -> None:
+    """Код мягко удалённой роли занят навсегда: `409`, полуроли не остаётся."""
+    deleted = _create_role(client)
+    assert client.delete(f"{ROLES_URL}/{deleted['id']}").status_code == 204
+    before = len(_roles(client))
+
+    response = client.post(
+        f"{ROLES_URL}/1/copy",
+        json={**COPY_OF_ANALYST, "code": deleted["code"]},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == ROLE_CODE_TAKEN
+    assert len(_roles(client)) == before
+
+
+def test_copy_of_deleted_role_is_not_found(client: TestClient) -> None:
+    """Мягко удалённая исходная роль не копируется: `404`."""
+    body = _create_role(client)
+    assert client.delete(f"{ROLES_URL}/{body['id']}").status_code == 204
+
+    response = client.post(f"{ROLES_URL}/{body['id']}/copy", json=COPY_OF_ANALYST)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == ROLE_NOT_FOUND
+
+
+def test_copy_of_unknown_role_is_not_found(client: TestClient) -> None:
+    """Неизвестный `id` исходной роли — `404`."""
+    response = client.post(f"{ROLES_URL}/999/copy", json=COPY_OF_ANALYST)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == ROLE_NOT_FOUND
+
+
+@pytest.mark.parametrize("role_id", [2**63, -1])
+def test_copy_of_out_of_range_role_id_is_not_found(client: TestClient, role_id: int) -> None:
+    """id вне `BIGINT` — `404`, а не `500`: до базы такое значение не доходит."""
+    response = client.post(f"{ROLES_URL}/{role_id}/copy", json=COPY_OF_ANALYST)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == ROLE_NOT_FOUND
+    assert len(_roles(client)) == 10
+
+
+@pytest.mark.parametrize(
+    ("payload", "detail"),
+    [
+        ({"title": "Без кода"}, ROLE_CODE_REQUIRED),
+        ({"code": "", "title": "Пустой код"}, ROLE_CODE_REQUIRED),
+        ({"code": "Copy", "title": "Заглавные"}, ROLE_CODE_FORMAT),
+        ({"code": "a" * 51, "title": "Длинный код"}, ROLE_CODE_TOO_LONG),
+        ({"code": "analyst-copy"}, ROLE_TITLE_REQUIRED),
+        ({"code": "analyst-copy", "title": "  "}, ROLE_TITLE_REQUIRED),
+        ({"code": "analyst-copy", "title": "я" * 101}, ROLE_TITLE_TOO_LONG),
+        (
+            {"code": "analyst-copy", "title": "Копия", "description": "я" * 2001},
+            ROLE_DESCRIPTION_TOO_LONG,
+        ),
+    ],
+)
+def test_copy_validates_code_and_title(
+    client: TestClient,
+    payload: dict[str, str],
+    detail: str,
+) -> None:
+    """Поля копии проверяются теми же `_code`/`_required_text`/`_optional_text`."""
+    before = len(_roles(client))
+
+    response = client.post(f"{ROLES_URL}/1/copy", json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == detail
+    assert len(_roles(client)) == before
+
+
+def test_copy_trims_code_and_title(client: TestClient) -> None:
+    """Пробелы по краям кода и названия срезаются, описание пустое — допустимо."""
+    body = client.post(
+        f"{ROLES_URL}/1/copy",
+        json={"code": "  analyst-copy  ", "title": "  Аналитик (копия)  "},
+    ).json()
+
+    assert body["code"] == "analyst-copy"
+    assert body["title"] == "Аналитик (копия)"
+    assert body["description"] == ""
+    assert body["prompt"] == ""
+    assert body["skill_count"] == 0
