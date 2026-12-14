@@ -1322,6 +1322,44 @@ body {
 
 /* ---------- выбор блоков своего отдела в окне создания ---------- */
 
+/* Шапка блока: подпись и счётчик выбранных блоков одной строкой. */
+.block-options__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-bottom: 0.3125rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.block-options__title {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+/* Блоки сгруппированы по секциям страницы: выбор блока — это выбор куска будущей
+   страницы, а не список флажков. */
+.block-options__group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3125rem;
+}
+
+.block-options__group + .block-options__group {
+  margin-top: 0.4375rem;
+}
+
+/* Заголовок группы — не капс: он называет секцию будущей страницы, а не ярлык. */
+.block-options__group-title {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
 /* Блоки стоят сеткой: на широком диалоге — в две колонки, на узком схлопываются сами.
    Это те же `.checkbox`, что и в форме отдела, чтобы выбор блока читался одинаково. */
 .block-options {

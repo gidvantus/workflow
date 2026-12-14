@@ -1430,7 +1430,7 @@ api даёт «Сервер не отвечает», а пустой `paths` —
 `department-create-kind-<code>`, `department-create-submit`, `department-create-cancel`,
 `department-create-error`, `department-create-kinds-error`,
 `department-create-kinds-retry`, `department-create-kind-custom`,
-`department-create-custom-title`,
+`department-create-custom-title`, `department-create-field-count`,
 `department-create-field-enabled`, `department-create-field-schedule`,
 `department-create-field-roles`, `department-create-field-repo`,
 `department-create-field-base`, `department-create-field-workspace`,
