@@ -327,7 +327,7 @@ export default function ExpensesPage(): JSX.Element {
           </section>
         )}
 
-        {(journal.status === 'loading' || pageError !== null) && (
+        {(pageError !== null || !ready) && (
           <section className="card" aria-label="Журнал расходов">
             <div className="card__body">
               {pageError !== null ? (

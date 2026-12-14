@@ -13,7 +13,7 @@
 контракта проекта, и обходить её прямым `UPDATE` значило бы проверять не тот путь.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date
 from decimal import Decimal
 from typing import Any, cast
@@ -1749,3 +1749,68 @@ def test_overview_excludes_deleted_projects_and_orphan_shifts(machine: TestClien
         "items": [],
         "daily": [],
     }
+
+
+# -- Б1: смены обзора грузятся пачкой, а не запросом на смену -------------------------
+
+
+def _count_selects(engine: Engine, action: Callable[[], None]) -> int:
+    """Сколько `SELECT` выполнил `action` — SQL-счётчик для проверки числа запросов.
+
+    Слушатель ставится на движок теста и снимается сразу после действия: считаются
+    только запросы самого действия, а не подготовка данных.
+    """
+    statements: list[str] = []
+
+    def capture(
+        connection: Connection,
+        cursor: object,
+        statement: str,
+        parameters: object,
+        context: object,
+        executemany: bool,
+    ) -> None:
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        action()
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    return len(statements)
+
+
+def test_overview_shift_sessions_are_loaded_in_constant_queries(
+    machine: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """Число запросов обзора не растёт со сменами: `selectinload` грузит сессии пачкой.
+
+    Без eager loading `_shift_entry` читал `shift.sessions` лениво — по одному `SELECT`
+    на смену, и обзор всех проектов давал `3 + N` запросов. С `selectinload` сессии
+    всех смен приходят одним запросом, поэтому счётчик на одной и на четырёх сменах
+    одинаков: 4 (проекты, ручные записи, смены, сессии) вместо 4 → 7.
+    """
+    _create_project(machine, code="workflow", **ACCEPTANCE_PRICES)
+    _post_shift(machine, project_ref="workflow", session="sess-1")
+    engine = session_factory.kw["bind"]
+    assert isinstance(engine, Engine)
+
+    def overview_once() -> None:
+        response = _overview(machine)
+        assert response.status_code == status.HTTP_200_OK, response.text
+
+    with_one = _count_selects(engine, overview_once)
+    for number in range(2, 5):
+        _post_shift(
+            machine,
+            project_ref="workflow",
+            shift_key=f"2024-05-0{number}",
+            session=f"sess-{number}",
+        )
+    with_four = _count_selects(engine, overview_once)
+
+    assert with_one == with_four == 4
+    body = _overview(machine).json()
+    assert len(body["items"]) == 4

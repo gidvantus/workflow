@@ -352,7 +352,8 @@ export async function listOverviewExpenses(
   return { total: payload.total, period_total: payload.period_total, items, daily };
 }
 
-/** `POST /api/projects/{id}/expenses` — `201` и созданная ручная запись. */export async function createExpense(
+/** `POST /api/projects/{id}/expenses` — `201` и созданная ручная запись. */
+export async function createExpense(
   projectId: number,
   input: ExpenseInput,
 ): Promise<JournalEntry> {

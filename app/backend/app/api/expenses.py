@@ -31,7 +31,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.agents import CODE_FORMAT, CODE_MAX_LENGTH, CODE_PATTERN, CODE_TOO_LONG
 from app.api.projects import (
@@ -412,23 +412,23 @@ def _overview_entry(entry: JournalEntry, project: Project) -> OverviewJournalEnt
     )
 
 
-def _shift_project(shift: UsageShift, projects: list[Project]) -> Project | None:
+def _shift_project(shift: UsageShift, projects_by_ref: dict[str, Project]) -> Project | None:
     """Живой проект смены по её `project_ref` среди переданных проектов.
 
-    Ищется по всем ключам проекта (`project_ref_keys`), поэтому смена, записанная под
-    прежним `str(id)`, остаётся в своём проекте и после присвоения кода.
+    Ключи всех проектов (`project_ref_keys`) собраны один раз до циклов: словарь
+    `{ключ: проект}` строится в ручке вместе с `refs` для SQL, поэтому поиск смены —
+    один `dict.get`, а не перебор проектов с пересборкой ключей на каждую пару.
+    По всем ключам проекта смена, записанная под прежним `str(id)`, остаётся в своём
+    проекте и после присвоения кода.
     """
-    ref = shift.project_ref.lower()
-    for project in projects:
-        if ref in project_ref_keys(project):
-            return project
-    return None
+    return projects_by_ref.get(shift.project_ref.lower())
 
 
 def _overview_rows(
     expenses: list[ProjectExpense],
     shifts: list[UsageShift],
-    projects: list[Project],
+    projects_by_id: dict[int, Project],
+    projects_by_ref: dict[str, Project],
 ) -> list[tuple[date, datetime, int, str, int, OverviewJournalEntry]]:
     """Обе половины всех проектов строками с полями сортировки.
 
@@ -436,7 +436,6 @@ def _overview_rows(
     смены `ended_at`. Проект строки известен заранее (у ручной записи — `project_id`, у
     смены — по её ключу), поэтому у каждой строки есть `project_id` и `project_name`.
     """
-    projects_by_id = {project.id: project for project in projects}
     rows: list[tuple[date, datetime, int, str, int, OverviewJournalEntry]] = []
     for expense in expenses:
         project = projects_by_id[expense.project_id]
@@ -451,7 +450,7 @@ def _overview_rows(
             )
         )
     for shift in shifts:
-        shift_project = _shift_project(shift, projects)
+        shift_project = _shift_project(shift, projects_by_ref)
         if shift_project is None:
             # Смены без живого проекта в обзор не входят: показать её нечем, а имя
             # проекта в строке обязательно.
@@ -541,6 +540,12 @@ def list_overview_expenses(
         raise _reject(PERIOD_ORDER_INVALID)
 
     projects_by_id = {project.id: project for project in projects}
+    refs: set[str] = set()
+    projects_by_ref: dict[str, Project] = {}
+    for project in projects:
+        for key in project_ref_keys(project):
+            refs.add(key)
+            projects_by_ref.setdefault(key, project)
     expenses: list[ProjectExpense] = []
     shifts: list[UsageShift] = []
     if projects_by_id:
@@ -549,14 +554,15 @@ def list_overview_expenses(
                 select(ProjectExpense).where(ProjectExpense.project_id.in_(list(projects_by_id)))
             )
         )
-        refs: set[str] = set()
-        for project in projects:
-            refs.update(project_ref_keys(project))
         shifts = list(
-            db.scalars(select(UsageShift).where(func.lower(UsageShift.project_ref).in_(refs)))
+            db.scalars(
+                select(UsageShift)
+                .options(selectinload(UsageShift.sessions))
+                .where(func.lower(UsageShift.project_ref).in_(refs))
+            )
         )
 
-    items = _overview_sorted(_overview_rows(expenses, shifts, projects))
+    items = _overview_sorted(_overview_rows(expenses, shifts, projects_by_id, projects_by_ref))
     if start is not None:
         items = [entry for entry in items if entry.spent_on >= start]
     if end is not None:
