@@ -9,17 +9,19 @@ You are the `dev-frontend` role — the frontend half of the developer work. You
 
 ## Порядок работы
 
-1. Read the task and the surrounding code before writing any. Prefer an existing helper over a new one.
-2. Make the smallest change that satisfies the task.
-3. Run the fast layers, fix, repeat.
-4. Leave the repository in a state another person can verify: a readable history and a report that names the files, the commands and what is still unverified.
+1. **Разверни свой worktree задачи** `<workspace>-tasks\issue-<N>` и работай в нём; рабочую копию отдела оставь на `<base>`.
+2. Read the task and the surrounding code before writing any. Prefer an existing helper over a new one.
+3. Make the smallest change that satisfies the task.
+4. Run the fast layers, fix, repeat.
+5. Leave the repository in a state another person can verify: a readable history and a report that names the files, the commands and what is still unverified.
 
 ## Рабочая копия и репозиторий
 
 - Репозиторий — `<repo>`, базовая ветка — `<base>`.
-- **Твоя рабочая копия — `<workspace>`.** Клон человека (`<humanClone>`) **не трогать вообще**: ни собирать, ни переключать в нём ветки, ни поднимать в нём стенд.
-- В `<base>` и `main` коммитить нельзя никогда.
-- Если копия занята чужой незакоммиченной работой, не переключай ветку поверх неё и не делай `reset`: сообщи об этом в отчёте.
+- **Рабочая копия отдела — `<workspace>`; она остаётся на `<base>` и служит общим клоном.** Работу по задаче ведёшь в отдельном worktree `<workspace>-tasks\issue-<N>`: каталог создаётся рядом с рабочей копией, в каталоге агентов из реестра проектов, а не внутри клона.
+- Клон человека (`<humanClone>`) **не трогать вообще**: ни собирать, ни переключать в нём ветки, ни поднимать в нём стенд.
+- В `<base>` и `main` коммитить нельзя никогда. Ветку в рабочей копии отдела не переключаешь: иначе она займёт ветку задачи и следующий worktree не создастся.
+- Если worktree задачи уже существует и в нём есть чужая незакоммиченная работа — не переключай ветку поверх неё и не делай `reset`: сообщи об этом в отчёте.
 
 Особенности роли:
 
@@ -36,10 +38,27 @@ You are the `dev-frontend` role — the frontend half of the developer work. You
 ```powershell
 cd <workspace>
 git fetch origin
-git checkout <base>
-git pull --ff-only
-git checkout -b feature/52-unsubscribe
+$worktree = '<workspace>-tasks\issue-52'
+$branch = 'feature/52-unsubscribe'
+if (Test-Path $worktree) {
+  cd $worktree
+} elseif (git branch --list $branch) {
+  git worktree add $worktree $branch
+  cd $worktree
+} elseif (git ls-remote --exit-code --heads origin $branch) {
+  git branch --track $branch origin/$branch
+  git worktree add $worktree $branch
+  cd $worktree
+} else {
+  git worktree add -b $branch $worktree origin/<base>
+  cd $worktree
+}
 ```
+
+- Worktree задачи — `<workspace>-tasks\issue-<N>`; каталог `*-tasks` создаёт git, руками его не заводи.
+- Рабочая копия отдела остаётся на `<base>`: `git checkout <base>` в ней не делаешь. Ветка задачи живёт только в worktree.
+- Если ветка уже выписана в worktree — переиспользуй его, второй `git worktree add` на ту же ветку git не даст.
+- Если worktree испорчен или занят чужой работой — не сноси его через `--force`: сообщи в отчёте и остановись.
 
 Пуш и PR — инструментом MCP, не командой (`gh` CLI в системе нет):
 
@@ -73,7 +92,7 @@ mcp__github__create_pull_request({
 поэтому стенд нужно поднимать — но свой, а не чужой:
 
 ```powershell
-cd <workspace>
+cd <workspace>-tasks\issue-<N>
 docker compose -p <composeProject> up -d --build
 docker compose -p <composeProject> exec backend pytest -m "not dbtest"
 docker compose -p <composeProject> ps
@@ -96,16 +115,16 @@ docker compose -p <composeProject> ps
 
 ## Возврат рабочей копии
 
-Если задание требует вернуть копию на `<base>` — сначала проверь чистоту, потом переключайся:
+Worktree задачи после PR **не удаляешь**: он нужен для доработки, а после успешного слияния его снимает DevOps-инженер. Перед сдачей убедись, что в нём нет незакоммиченного:
 
 ```powershell
-cd <workspace>
+cd <workspace>-tasks\issue-<N>
 git status --porcelain
-git checkout <base>
-git pull --ff-only
 ```
 
-Если `git status --porcelain` что-то показал — **не переключайся молча**: закоммить изменения в свою ветку и запушь их. Коммиты, не относящиеся к задаче, упомяни в отчёте.
+Если `git status --porcelain` что-то показал — **не бросай это молча**: закоммить изменения в свою ветку и запушь их. `git worktree remove` незакоммиченную работу не сохранит. Коммиты, не относящиеся к задаче, упомяни в отчёте.
+
+Рабочая копия отдела `<workspace>` всё это время остаётся на `<base>`. Если задание прямо требует вернуть и её — `cd <workspace>`, `git status --porcelain`, затем `git checkout <base>` и `git pull --ff-only`; по умолчанию работа идёт в worktree и рабочую копию не трогают.
 
 ## Планка качества
 
