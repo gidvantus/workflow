@@ -265,6 +265,20 @@ def test_wrong_token_is_401(api_client: TestClient) -> None:
     assert response.json()["detail"] == api.TOKEN_REJECTED
 
 
+def test_non_ascii_token_is_401_not_500(api_client: TestClient) -> None:
+    """Не-ASCII байт в `X-Registry-Token` — контрактный `401`, а не `500` из сравнения."""
+    non_ascii = {"X-Registry-Token": b"\xe9"}
+    for response in (
+        api_client.get("/api/registry", headers=non_ascii),
+        api_client.put("/api/registry", json=_document(), headers=non_ascii),
+        api_client.post("/api/registry/rebuild", headers=non_ascii),
+        api_client.put("/api/registry", json=_document()),
+    ):
+        assert response.status_code == 401, response.text
+        assert response.json()["detail"] == api.TOKEN_REJECTED
+    assert _put(api_client, _document()).status_code == 200
+
+
 def test_unset_token_rejects_everyone(tokenless_client: TestClient) -> None:
     """Незаданный `REGISTRY_TOKEN` — отказ, а не «пускать всех»."""
     empty = {"X-Registry-Token": ""}

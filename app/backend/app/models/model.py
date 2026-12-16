@@ -16,7 +16,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Index, Integer, String, func, select
+from sqlalchemy import DateTime, Index, Integer, String, Text, func, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.db import Base
@@ -40,8 +40,8 @@ class Model(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(NAME_MAX_LENGTH), nullable=False)
-    provider_id: Mapped[str] = mapped_column(String(200), nullable=False)
-    model_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    provider_id: Mapped[str] = mapped_column(Text, nullable=False)
+    model_id: Mapped[str] = mapped_column(Text, nullable=False)
     variant: Mapped[str | None] = mapped_column(
         String(VARIANT_MAX_LENGTH), nullable=True, default=None
     )
@@ -69,7 +69,7 @@ def list_models(db: Session) -> list[Model]:
 
 
 def model_entry(row: Model) -> dict[str, object]:
-    """Запись справочника без `id`: форма ключа `models` документа реестра и ответа синка."""
+    """Запись справочника без `id`: форма элемента ключа `models` документа реестра."""
     return {
         "name": row.name,
         "providerID": row.provider_id,

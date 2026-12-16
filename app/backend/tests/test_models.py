@@ -217,6 +217,46 @@ def test_sync_validates_entries_and_is_atomic(
     assert [row["name"] for row in api_client.get("/api/models").json()] == ["keep"]
 
 
+def test_post_and_sync_accept_long_provider_and_model_ids(
+    api_client: TestClient,
+) -> None:
+    """`providerID`/`modelID` не ограничены длиной: длинные значения доходят до базы и читаются."""
+    long_provider = "p" * 250
+    long_model = "m" * 250
+    created = _create(api_client, name="manual-long", providerID=long_provider, modelID=long_model)
+    assert created.status_code == 201, created.text
+    assert created.json()["providerID"] == long_provider
+    assert created.json()["modelID"] == long_model
+
+    sync_provider = "s" * 250
+    sync_model = "n" * 250
+    synced = _sync(
+        api_client,
+        [{"name": "opencode/long", "providerID": sync_provider, "modelID": sync_model}],
+    )
+    assert synced.status_code == 200, synced.text
+    assert synced.json() == {"synced": 1, "skipped": []}
+
+    rows = api_client.get("/api/models").json()
+    assert [(row["name"], row["providerID"], row["modelID"], row["source"]) for row in rows] == [
+        ("manual-long", long_provider, long_model, "manual"),
+        ("opencode/long", sync_provider, sync_model, "sync"),
+    ]
+
+
+def test_sync_rejects_non_ascii_token_as_401(api_client: TestClient) -> None:
+    """Не-ASCII заголовок токена — контрактный `401`, а не `500` из `compare_digest`."""
+    payload = {"models": [{"name": "glm", "providerID": "opencode", "modelID": "glm-4.6"}]}
+    non_ascii = api_client.put(
+        "/api/models/sync", json=payload, headers={"X-Registry-Token": b"\xe9"}
+    )
+    assert non_ascii.status_code == 401
+    assert non_ascii.json()["detail"] == "Токен реестра не принят"
+
+    assert api_client.put("/api/models/sync", json=payload).status_code == 401
+    assert api_client.put("/api/models/sync", json=payload, headers=HEADERS).status_code == 200
+
+
 def test_sync_rejects_duplicate_names_in_payload(api_client: TestClient) -> None:
     response = _sync(
         api_client,

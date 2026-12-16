@@ -119,10 +119,13 @@ def require_registry_token(
 ) -> None:
     """Пускает только с токеном из окружения; незаданный токен — отказ, а не «пускать всех»."""
     expected = settings.registry_token
+    # Сравниваем байты UTF-8: `secrets.compare_digest` для `str` требует ASCII и на
+    # заголовке с не-ASCII (Starlette декодирует latin-1) падал бы `TypeError` → `500`
+    # вместо контрактного `401`. Байтовое сравнение отказывает такому токену штатно.
     if (
         not expected
         or not x_registry_token
-        or not secrets.compare_digest(expected, x_registry_token)
+        or not secrets.compare_digest(expected.encode("utf-8"), x_registry_token.encode("utf-8"))
     ):
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
@@ -683,11 +686,12 @@ def build_document(db: Session) -> dict[str, Any]:
     },
 )
 def read_registry(db: DbSession) -> dict[str, Any]:
-    """Документ v2 последней ревизии с **живым** справочником агентов.
+    """Документ v2 последней ревизии с **живыми** справочниками агентов и моделей.
 
-    Остальное возвращается ровно как сохранено; `agents` — единственный ключ, который
-    подставляется из базы: heartbeat меняется между ревизиями, и держать его в истории
-    ревизий значило бы писать строку на каждый ход диспетчера.
+    Остальное возвращается ровно как сохранено; `agents` и `models` — два ключа,
+    подставляемых из базы: heartbeat агентов меняется между ревизиями, а справочник
+    моделей правится отдельными ручками, и держать их снимок в истории значило бы
+    показывать `GET` устаревшее состояние.
     """
     return _with_live_models(db, _with_live_agents(db, _document_of(_latest(db))))
 

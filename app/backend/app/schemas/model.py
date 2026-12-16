@@ -1,11 +1,9 @@
-"""Схемы ручек `/api/models`: запись справочника, тело создания и тело синка.
+"""Схемы ответов ручек `/api/models`: запись справочника и ответ синка.
 
-Проверки полей живут в ручке (`app/api/models.py`): тексты отказов — часть контракта
-и показываются на экране дословно, поэтому порядок проверок фиксирован там, а здесь
-только форма данных.
+Тела `POST /api/models` и `PUT /api/models/sync` принимаются свободным `Body()`, а
+проверки полей и порядок текстов отказов живут в ручке (`app/api/models.py`): тексты —
+часть контракта и показываются на экране дословно. Здесь только формы ответов.
 """
-
-from typing import Any
 
 from pydantic import BaseModel
 
@@ -20,22 +18,6 @@ class ModelItem(BaseModel):
     variant: str | None
     title: str
     source: str
-
-
-class ModelCreate(BaseModel):
-    """Тело `POST /api/models`: все поля необязательны для собственных текстов отказа."""
-
-    name: Any = None
-    providerID: Any = None
-    modelID: Any = None
-    variant: Any = None
-    title: Any = None
-
-
-class ModelSync(BaseModel):
-    """Тело `PUT /api/models/sync`: массив моделей от машинного синка OpenCode."""
-
-    models: Any = None
 
 
 class ModelSyncResponse(BaseModel):
