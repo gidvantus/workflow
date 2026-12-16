@@ -24,7 +24,8 @@
 **Ступень.** `id` (строка, уникальна), `title`, `kind` (`session` — поднимается сессия
 роли, `route` — только маршрут по постановке, `auto` — только метки), `role` (`null`, код
 роли, `by-area` — резолвер `implementer()`, `by-findings` — резолвер `roleForRework()`),
-`agent` (`null` — ступень берёт диспетчер, иначе код живого агента), `when` (≥1 имя
+`agent` (`null` — ступень берёт диспетчер, иначе код живого агента), `model` (`null` —
+модель по умолчанию поллера, иначе имя записи справочника моделей), `when` (≥1 имя
 тега), `unless`, `put`, `drop` (0..14 имён), `outcomes` (0..8 условных исходов работы
 `{title, put, drop}`, пусто — «по роли»), `guard` (`null` или id стража из `GUARDS`),
 `priority` (1..999), `enabled`.
@@ -110,6 +111,7 @@ def _step(
     kind: str = "session",
     role: str | None = None,
     agent: str | None = None,
+    model: str | None = None,
     unless: tuple[str, ...] = (),
     put: tuple[str, ...] = (),
     drop: tuple[str, ...] = (),
@@ -124,6 +126,7 @@ def _step(
         "kind": kind,
         "role": role,
         "agent": agent,
+        "model": model,
         "when": list(when),
         "unless": list(unless),
         "put": list(put),

@@ -179,6 +179,7 @@ export default function StepWizardDialog({
     kind,
     role,
     agent: stepAgent,
+    model: null,
     when,
     unless,
     put,

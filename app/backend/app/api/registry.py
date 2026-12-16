@@ -61,6 +61,7 @@ from app.config import Settings, get_settings
 from app.db import get_db
 from app.models.agent import Agent
 from app.models.department import Department
+from app.models.model import list_models, model_entry
 from app.models.project import Project
 from app.models.registry import RegistryDocument
 from app.project_refs import project_ref
@@ -118,10 +119,15 @@ def require_registry_token(
 ) -> None:
     """Пускает только с токеном из окружения; незаданный токен — отказ, а не «пускать всех»."""
     expected = settings.registry_token
+    # Сравниваем исходные байты: `expected` — строка настроек (UTF-8), а заголовок
+    # Starlette декодировал latin-1, поэтому обратное кодирование latin-1 возвращает
+    # ровно сырые байты запроса. Сравнение `str` через `compare_digest` на не-ASCII
+    # падало бы `TypeError` → `500`, а кодирование заголовка в UTF-8 ломало бы
+    # контрактный токен вне latin-1, пришедший UTF-8-байтами.
     if (
         not expected
         or not x_registry_token
-        or not secrets.compare_digest(expected, x_registry_token)
+        or not secrets.compare_digest(expected.encode("utf-8"), x_registry_token.encode("latin-1"))
     ):
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
@@ -586,6 +592,21 @@ def _with_live_agents(db: Session, document: dict[str, Any]) -> dict[str, Any]:
     return {**document, "agents": _agents(db)}
 
 
+def _models(db: Session) -> list[dict[str, Any]]:
+    """Справочник моделей в форме записей `GET /api/models` без `id`: ключ `models`."""
+    return [model_entry(row) for row in list_models(db)]
+
+
+def _with_live_models(db: Session, document: dict[str, Any]) -> dict[str, Any]:
+    """Документ ревизии плюс **текущий** справочник моделей.
+
+    Модели заводятся и удаляются отдельными ручками: держать их снимок в истории
+    ревизий значило бы показывать `GET /api/registry` устаревший справочник. Ключ
+    `models` есть всегда, даже у старых ревизий без него — пустой массив.
+    """
+    return {**document, "models": _models(db)}
+
+
 def build_document(db: Session) -> dict[str, Any]:
     """Собрать документ v2 из живых строк `projects`, `departments` и `agents`.
 
@@ -616,6 +637,7 @@ def build_document(db: Session) -> dict[str, Any]:
     ручка записи вида — понадобится и публикация, как у отделов и проектов.
     """
     agents = db.scalars(select(Agent).where(Agent.deleted_at.is_(None)).order_by(Agent.code)).all()
+    models = _models(db)
     projects = db.scalars(
         select(Project).where(Project.deleted_at.is_(None)).order_by(Project.id)
     ).all()
@@ -635,6 +657,7 @@ def build_document(db: Session) -> dict[str, Any]:
     document: dict[str, Any] = {
         "version": SUPPORTED_VERSION,
         "agents": [_agent_row(agent) for agent in agents],
+        "models": models,
         "projects": [],
     }
     for project in projects:
@@ -665,13 +688,14 @@ def build_document(db: Session) -> dict[str, Any]:
     },
 )
 def read_registry(db: DbSession) -> dict[str, Any]:
-    """Документ v2 последней ревизии с **живым** справочником агентов.
+    """Документ v2 последней ревизии с **живыми** справочниками агентов и моделей.
 
-    Остальное возвращается ровно как сохранено; `agents` — единственный ключ, который
-    подставляется из базы: heartbeat меняется между ревизиями, и держать его в истории
-    ревизий значило бы писать строку на каждый ход диспетчера.
+    Остальное возвращается ровно как сохранено; `agents` и `models` — два ключа,
+    подставляемых из базы: heartbeat агентов меняется между ревизиями, а справочник
+    моделей правится отдельными ручками, и держать их снимок в истории значило бы
+    показывать `GET` устаревшее состояние.
     """
-    return _with_live_agents(db, _document_of(_latest(db)))
+    return _with_live_models(db, _with_live_agents(db, _document_of(_latest(db))))
 
 
 @router.put(

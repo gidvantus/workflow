@@ -13,7 +13,9 @@
 //   3. создаёт `Pipeline: skills` — `sync-skills.mjs` раз в 5 минут;
 //   4. создаёт `Pipeline: poller` — `poller.mjs` раз в 5 минут;
 //   5. создаёт `Pipeline: expenses` — `expenses.mjs` раз в 5 минут (пишет только
-//      прошедшие сутки: обычный тик ничего не отправляет).
+//      прошедшие сутки: обычный тик ничего не отправляет);
+//   6. создаёт `Pipeline: models` — `models.mjs` раз в 5 минут (справочник моделей
+//      локального OpenCode в веб, ручные записи не трогает).
 //
 // Запуск:
 //   node opencode/install.mjs
@@ -155,9 +157,10 @@ function plan(configDir, options) {
   const deployRoot = path.join(configDir, 'workflow')
   const poller = path.join(deployRoot, 'opencode', 'poller.mjs')
   const expenses = path.join(deployRoot, 'opencode', 'expenses.mjs')
+  const models = path.join(deployRoot, 'opencode', 'models.mjs')
   const sync = path.join(deployRoot, 'opencode', 'sync.mjs')
   const skills = path.join(deployRoot, 'opencode', 'sync-skills.mjs')
-  const missing = [poller, expenses, sync, skills].filter((file) => !fs.existsSync(file))
+  const missing = [poller, expenses, models, sync, skills].filter((file) => !fs.existsSync(file))
   if (missing.length > 0) {
     throw new Error('в рабочей копии нет ' + missing.join(', ') + ' — сначала node opencode/deploy.mjs')
   }
@@ -191,6 +194,13 @@ function plan(configDir, options) {
       trigger: { type: 'every', every: EVERY },
       action: { type: 'shell', command: commandOf(process.execPath, expenses) },
     },
+    {
+      name: 'Pipeline: models',
+      sessionTitle: 'Pipeline: models — сессия',
+      directory: configDir,
+      trigger: { type: 'every', every: EVERY },
+      action: { type: 'shell', command: commandOf(process.execPath, models) },
+    },
   ]
 }
 
@@ -219,7 +229,7 @@ async function main() {
     console.log([
       'node opencode/install.mjs [ключи]',
       '',
-      'Регистрирует `Pipeline: registry`, `Pipeline: skills`, `Pipeline: poller` и `Pipeline: expenses` в OpenCode.',
+      'Регистрирует `Pipeline: registry`, `Pipeline: skills`, `Pipeline: poller`, `Pipeline: expenses` и `Pipeline: models` в OpenCode.',
       '',
       '  --config-dir <путь>   каталог конфигурации OpenCode (по умолчанию ~/.config/opencode)',
       '  --service <путь>      service.json локального сервера OpenCode',

@@ -5743,3 +5743,185 @@ body {
     height: 104px;
   }
 }
+
+/* ---------- Модели: справочник и выбор модели на ступени процесса (#139) ---------- */
+
+.table__head--model,
+.row--model {
+  grid-template-columns: minmax(0, 1.8fr) 5.25rem minmax(0, 1.5fr) 5rem 8.5rem 6.5rem;
+}
+
+.model-runtime {
+  margin: 0;
+  min-width: 0;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-variant {
+  margin: 0;
+  min-width: 0;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-variant--none {
+  color: var(--muted);
+}
+
+.model-source {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-source--manual {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.model-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.btn--row.btn--row-danger {
+  color: var(--danger);
+}
+
+.btn--row.btn--row-danger:hover {
+  color: var(--danger);
+  background-color: var(--danger-soft);
+}
+
+.models-note {
+  margin: 0;
+  padding: 0.625rem 1.125rem;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+
+/* Выпадающий список формы: вид и поведение те же, что у поля ввода. */
+.field__select {
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: var(--ink);
+  background-color: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.field__select[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.field__select:disabled {
+  color: var(--muted);
+  background-color: var(--shell);
+  cursor: not-allowed;
+}
+
+.field__select:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.proc-step__model {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+  min-width: 0;
+  padding: 0.1875rem 0 0 0.3125rem;
+}
+
+.proc-step__model > span {
+  flex: none;
+  font-size: 0.6875rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.proc-step__model select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 1rem 0 0.1875rem;
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--ink);
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 0.3125rem;
+  cursor: pointer;
+}
+
+.proc-step__model select:hover {
+  border-color: var(--border);
+  background-color: var(--panel);
+}
+
+.proc-step__model select:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+@media (max-width: 900px) {
+  .table__head--model,
+  .row--model {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+    align-items: start;
+    padding: 0.875rem 1rem;
+  }
+
+  .row--model .model-variant--none {
+    display: none;
+  }
+
+  .row--model[data-same='true'] .row__repo {
+    display: none;
+  }
+
+  .model-actions {
+    justify-content: flex-start;
+    margin-left: -0.5rem;
+  }
+}
+
+@media (max-width: 600px) {
+  .models-note {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+  }
+
+  .proc-step__model {
+    flex-wrap: wrap;
+    gap: 0.125rem;
+    padding-top: 0.25rem;
+  }
+
+  .proc-step__model select {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+}

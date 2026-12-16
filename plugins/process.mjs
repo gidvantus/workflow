@@ -6,10 +6,11 @@
 // а диспетчер только исполняет то, что вернул матчер.
 //
 // Документ процесса: `{version, tags, steps}`. Тег — **имя метки на GitHub** (`tags` —
-// массив строк, справочник проекта). Ступень: `{id, title, kind, role, agent, when,
+// массив строк, справочник проекта). Ступень: `{id, title, kind, role, agent, model, when,
 // unless, put, drop, outcomes, guard, priority, enabled}`, где `when`/`unless`/`put`/`drop` —
 // массивы имён из `tags`, а `outcomes` — условные исходы `{title, put, drop}`. Агент
-// ступени — `step.agent` (`null` — её берёт диспетчер).
+// ступени — `step.agent` (`null` — её берёт диспетчер), модель — `step.model` (`null` —
+// модель по умолчанию среды агента, иначе имя записи справочника).
 //
 // Версия 4 убрала ключи, подписи и карту «ключ → имя». Диспетчер обязан читать и версии
 // 3, 2, 1: v3 (`tags: [{key, name, title}]`, ступени на ключах) и v2 (то же плюс агент на
@@ -159,6 +160,7 @@ function step(priority, id, title, when, extra = {}) {
     kind: extra.kind || 'session',
     role: extra.role || null,
     agent: extra.agent || null,
+    model: extra.model || null,
     when: [...when],
     unless: [...(extra.unless || [])],
     put: [...(extra.put || [])],
@@ -662,6 +664,19 @@ export function validateProcess(value, options = {}) {
     } else {
       agent = raw.agent.trim() === '' ? null : raw.agent.trim()
     }
+    // Модель ступени: `null` — модель по умолчанию среды агента, иначе имя записи
+    // справочника (`opencode/...` или `dsh/...`). Старые версии документа поля не
+    // знают — получают `null` в каноне. Существование имени и совпадение среды с
+    // агентом проверяет веб при сохранении, а исполнитель — при запуске сессии.
+    let model = null
+    if (value.version === PROCESS_VERSION && raw.model !== undefined && raw.model !== null) {
+      if (typeof raw.model !== 'string') {
+        problems.push('Нужен объект процесса с полями version, tags, steps')
+        continue
+      }
+      const trimmedModel = raw.model.trim()
+      model = trimmedModel === '' ? null : trimmedModel
+    }
     const guard = raw.guard === undefined ? null : raw.guard
     if (guard !== null) {
       if (typeof guard !== 'string' || !GUARD_IDS.includes(guard)) {
@@ -698,6 +713,7 @@ export function validateProcess(value, options = {}) {
       kind,
       role,
       agent,
+      model,
       when,
       unless,
       put,
@@ -730,6 +746,7 @@ export function digestOf(document) {
       row.kind,
       row.role,
       row.agent === undefined ? null : row.agent,
+      row.model === undefined ? null : row.model,
       row.when,
       row.unless,
       row.put,

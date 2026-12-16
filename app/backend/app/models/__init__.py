@@ -10,6 +10,7 @@ from app.models.department_kind import (
     DepartmentKind,
 )
 from app.models.expense import ProjectExpense
+from app.models.model import Model
 from app.models.project import Project
 from app.models.registry import RegistryDocument
 from app.models.role import DEFAULT_ROLES, Role
@@ -27,6 +28,7 @@ __all__ = [
     "Agent",
     "Department",
     "DepartmentKind",
+    "Model",
     "Project",
     "ProjectExpense",
     "RegistryDocument",

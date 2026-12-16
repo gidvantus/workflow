@@ -610,6 +610,7 @@ github:gidvantus/workflow#<commit>`, перезапуск DSH. Правка фа
       "kind": "session",
       "role": "code-review",
       "agent": "opencode",
+      "model": "opencode/anthropic/claude-opus-4-1",
       "when": ["for-code-review"],
       "unless": [],
       "put": [],
@@ -641,6 +642,18 @@ github:gidvantus/workflow#<commit>`, перезапуск DSH. Правка фа
 - `agent` — код живого агента справочника или `null` — «ступень берёт диспетчер». Одно
   правило владения вместо вывода из `when`-тегов; конфликта «входящие теги двух агентов»
   больше нет.
+- `model` — `null` (модель по умолчанию среды агента) или имя записи общего справочника
+  моделей (`GET /api/models`). Среда записи обязана совпадать со средой агента ступени:
+  `agent: null`/`dsh` → среда `dsh`, агент с `runtime: opencode` → `opencode`
+  (`http`-агенты сессии с моделью не запускают). Неизвестное имя — `422 «Модель ступени
+  <id> не найдена в справочнике: <name>»`, чужая среда — `422 «Модель ступени <id> не
+  подходит среде <runtime>: <name>»`. Старые версии документа и умолчания получают
+  `model: null`. Диспетчер DSH при выбранной модели `runtime: "dsh"` передаёт её в новую
+  сессию `agentOptions: {provider, model, reasoningEffort?}` (вариант → `reasoningEffort`),
+  а в переиспользуемом диалоге — в `sessionController.selectModel`; неизвестное имя или
+  модель чужой среды — ошибка тика без создания/продолжения сессии. Поллер OpenCode для
+  `runtime: "opencode"` передаёт `model: {providerID: provider, id: model, variant?}`;
+  пустой `model` — прежнее поведение исполнителя.
 - `kind`: `session` — сессия роли, `route` — маршрут по постановке без сессии, `auto` —
   только метки.
 - `role`: `null`, код роли из справочника, `by-area` (половина работы по метке `area:*`)

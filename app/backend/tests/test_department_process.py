@@ -49,6 +49,8 @@ from app.schemas.process import (
     STEP_GUARD_UNKNOWN,
     STEP_ID_DUPLICATE,
     STEP_KIND_UNKNOWN,
+    STEP_MODEL_RUNTIME,
+    STEP_MODEL_UNKNOWN,
     STEP_NO_WHEN,
     STEP_PRIORITY_INVALID,
     STEP_ROLE_UNKNOWN,
@@ -72,8 +74,9 @@ DEVELOPMENT_KIND_ID = 1
 # `by-findings`) в справочнике не живут — они правила выбора, а не роли.
 ROLE_CODES = [code for code, _ in DEFAULT_ROLES]
 
-# Живые агенты для проверки ступени: диспетчер, два гостя и выключенный агент.
-AGENT_CODES = ["dsh", "opencode", "verify-ci", "off"]
+# Живые агенты для проверки ступени: диспетчер, гость OpenCode, http-агент и выключенный.
+# Среда агента задаёт среду ступени для проверки выбранной модели.
+AGENT_RUNTIMES = {"dsh": "dsh", "opencode": "opencode", "verify-ci": "http", "off": "http"}
 
 # Ключи тегов версий 1–3 в том порядке, в котором они лежали в старом документе.
 LEGACY_KEYS = [
@@ -432,6 +435,7 @@ def test_default_tags_are_names_in_contract_order() -> None:
     assert document["version"] == PROCESS_VERSION
     assert PROCESS_VERSION == 4
     assert all(step["agent"] is None for step in document["steps"])
+    assert all(step["model"] is None for step in document["steps"])
 
 
 def test_guards_catalogue_is_fixed() -> None:
@@ -459,7 +463,7 @@ def test_guards_catalogue_is_fixed() -> None:
 def test_defaults_pass_their_own_validation_unchanged() -> None:
     """Документ по умолчанию — уже канонический: проверка не двигает и не теряет ключей."""
     document = default_process()
-    assert validate_process_document(document, ROLE_CODES, AGENT_CODES) == document
+    assert validate_process_document(document, ROLE_CODES, AGENT_RUNTIMES) == document
 
 
 def test_defaults_do_not_leak_between_calls() -> None:
@@ -504,7 +508,7 @@ def test_step_without_outcomes_is_canonical_empty() -> None:
     """Ступень без поля `outcomes` сохраняется с пустым массивом, а не без ключа."""
     document = default_process()
     _step(document, "review").pop("outcomes")
-    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    saved = validate_process_document(document, ROLE_CODES, AGENT_RUNTIMES)
     assert _step(saved, "review")["outcomes"] == []
     assert "outcomes" in _step(saved, "review")
 
@@ -550,6 +554,7 @@ def test_get_converts_v1_document_to_v4(
     assert body["version"] == 4
     assert body["tags"] == list(LEGACY_NAMES.values())
     assert all(step["agent"] is None for step in body["steps"])
+    assert all(step["model"] is None for step in body["steps"])
     assert _step(body, "review")["when"] == [LEGACY_NAMES["review"]]
 
 
@@ -794,6 +799,7 @@ def test_put_normalizes_document(client: TestClient, department_id: int) -> None
         "kind",
         "role",
         "agent",
+        "model",
         "when",
         "unless",
         "put",
@@ -871,13 +877,112 @@ def test_put_hides_deleted_department(client: TestClient, department_id: int) ->
     assert client.put(_process_url(department_id), json=default_process()).status_code == 404
 
 
+def test_get_normalizes_v4_document_without_model(
+    client: TestClient,
+    department_id: int,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """Старый v4 без `model` читается с `model: null` у каждой ступени."""
+    with session_factory() as session:
+        department = session.get(Department, department_id)
+        assert department is not None
+        legacy_v4 = default_process()
+        for step in legacy_v4["steps"]:
+            step.pop("model")
+        department.process = legacy_v4
+        session.commit()
+
+    body = client.get(_process_url(department_id)).json()["document"]
+    assert body["version"] == 4
+    assert all(step["model"] is None for step in body["steps"])
+
+
+def test_put_saves_step_model_and_rejects_unknown(client: TestClient, department_id: int) -> None:
+    """`model` ступени — имя записи справочника; неизвестное имя — `422` текстом контракта."""
+    created = client.post(
+        "/api/models",
+        json={
+            "name": "claude-opus-fast",
+            "runtime": "dsh",
+            "provider": "anthropic",
+            "model": "claude-opus-4-1",
+            "variant": "fast",
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    document = default_process()
+    _step(document, "review")["model"] = "claude-opus-fast"
+    _step(document, "merge").pop("model")
+    response = client.put(_process_url(department_id), json=document)
+    assert response.status_code == 200, response.text
+    saved = response.json()["document"]
+    assert _step(saved, "review")["model"] == "claude-opus-fast"
+    assert _step(saved, "merge")["model"] is None
+    assert all(
+        step["model"] is None for step in saved["steps"] if step["id"] not in ("review", "merge")
+    )
+    assert _step(client.get(_process_url(department_id)).json()["document"], "review")["model"] == (
+        "claude-opus-fast"
+    )
+
+    broken = default_process()
+    _step(broken, "merge")["model"] = "нет-такой"
+    failed = client.put(_process_url(department_id), json=broken)
+    assert failed.status_code == 422
+    assert failed.json()["detail"] == STEP_MODEL_UNKNOWN.format(id="merge", name="нет-такой")
+
+
+def test_put_rejects_step_model_of_other_runtime(client: TestClient, department_id: int) -> None:
+    """Модель ступени обязана совпадать со средой агента ступени (`null`/dsh → `dsh`)."""
+    agent = client.post(
+        "/api/agents", json={"code": "opencode", "title": "OpenCode", "runtime": "opencode"}
+    )
+    assert agent.status_code == 201, agent.text
+    for name, runtime in (("dsh-model", "dsh"), ("oc-model", "opencode")):
+        created = client.post(
+            "/api/models",
+            json={
+                "name": name,
+                "runtime": runtime,
+                "provider": "p",
+                "model": "m",
+            },
+        )
+        assert created.status_code == 201, created.text
+
+    # Ступень OpenCode с dsh-моделью — отказ.
+    document = default_process()
+    _step(document, "review").update({"agent": "opencode", "model": "dsh-model"})
+    response = client.put(_process_url(department_id), json=document)
+    assert response.status_code == 422
+    assert response.json()["detail"] == STEP_MODEL_RUNTIME.format(
+        id="review", runtime="opencode", name="dsh-model"
+    )
+
+    # Ступень диспетчера (agent null) с opencode-моделью — отказ.
+    other = default_process()
+    _step(other, "review")["model"] = "oc-model"
+    mismatch = client.put(_process_url(department_id), json=other)
+    assert mismatch.status_code == 422
+    assert mismatch.json()["detail"] == STEP_MODEL_RUNTIME.format(
+        id="review", runtime="dsh", name="oc-model"
+    )
+
+    # Подходящая модель среды сохраняется.
+    _step(other, "review")["model"] = "dsh-model"
+    matching = client.put(_process_url(department_id), json=other)
+    assert matching.status_code == 200, matching.text
+    assert _step(matching.json()["document"], "review")["model"] == "dsh-model"
+
+
 # --- PUT: таблица отказов --------------------------------------------------
 
 
 def _rejects(document: Any) -> str:
     """Текст отказа на документе: `ProcessError` из чистой проверки."""
     with pytest.raises(ProcessError) as caught:
-        validate_process_document(document, ROLE_CODES, AGENT_CODES)
+        validate_process_document(document, ROLE_CODES, AGENT_RUNTIMES)
     return str(caught.value)
 
 
@@ -1031,7 +1136,7 @@ def test_outcome_title_length_counts_code_points(count: int) -> None:
     document = default_process()
     title = "😀" * count
     _step(document, "review")["outcomes"] = [{"title": title, "put": [], "drop": []}]
-    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    saved = validate_process_document(document, ROLE_CODES, AGENT_RUNTIMES)
     assert _step(saved, "review")["outcomes"] == [{"title": title, "put": [], "drop": []}]
 
 
@@ -1054,7 +1159,7 @@ def test_accepts_outcome_title_at_max_length() -> None:
     document = default_process()
     title = "я" * OUTCOME_TITLE_MAX_LENGTH
     _step(document, "review")["outcomes"] = [{"title": title, "put": [], "drop": []}]
-    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    saved = validate_process_document(document, ROLE_CODES, AGENT_RUNTIMES)
     assert _step(saved, "review")["outcomes"] == [{"title": title, "put": [], "drop": []}]
 
 
@@ -1079,7 +1184,7 @@ def test_accepts_eight_outcomes() -> None:
     document = default_process()
     outcomes = [{"title": f"O{index}", "put": [], "drop": []} for index in range(OUTCOME_MAX)]
     _step(document, "review")["outcomes"] = outcomes
-    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    saved = validate_process_document(document, ROLE_CODES, AGENT_RUNTIMES)
     assert _step(saved, "review")["outcomes"] == outcomes
 
 
@@ -1123,7 +1228,7 @@ def test_accepts_outcome_with_no_labels() -> None:
     """Пустые `put` и `drop` вместе — исход «ничего не менять»."""
     document = default_process()
     _step(document, "review")["outcomes"] = [{"title": "BLOCKED", "put": [], "drop": []}]
-    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    saved = validate_process_document(document, ROLE_CODES, AGENT_RUNTIMES)
     assert _step(saved, "review")["outcomes"] == [{"title": "BLOCKED", "put": [], "drop": []}]
 
 
@@ -1133,7 +1238,7 @@ def test_outcomes_do_not_change_step_selection() -> None:
     _step(document, "review")["outcomes"] = [
         {"title": "SHIP", "put": ["ready-for-test"], "drop": ["for-code-review"]},
     ]
-    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    saved = validate_process_document(document, ROLE_CODES, AGENT_RUNTIMES)
     before = _step(default_process(), "review")
     after = _step(saved, "review")
     for field in ("when", "unless", "put", "drop", "guard", "role", "agent"):
@@ -1144,14 +1249,14 @@ def test_accepts_step_with_any_when_tags() -> None:
     """Входящие теги не задают владельца: конфликта «двух агентов» нет."""
     document = default_process()
     _step(document, "review")["when"] = ["for-code-review", "ready-for-test"]
-    saved = validate_process_document(document, ROLE_CODES, AGENT_CODES)
+    saved = validate_process_document(document, ROLE_CODES, AGENT_RUNTIMES)
     assert _step(saved, "review")["when"] == ["for-code-review", "ready-for-test"]
     assert _step(saved, "review")["agent"] is None
 
 
 def test_converts_v2_agent_on_tag_to_step_agent() -> None:
     """v2 → v4: агент ступени — единственный код тега не `dsh` среди её `when`."""
-    saved = validate_process_document(_v2_document(), ROLE_CODES, AGENT_CODES)
+    saved = validate_process_document(_v2_document(), ROLE_CODES, AGENT_RUNTIMES)
     assert saved["version"] == 4
     assert saved["tags"] == list(LEGACY_NAMES.values())
     by_id = {step["id"]: step for step in saved["steps"]}
@@ -1163,14 +1268,14 @@ def test_converts_v2_agent_on_tag_to_step_agent() -> None:
 
 def test_v2_dsh_tag_does_not_give_agent() -> None:
     """Тег, отданный диспетчеру, ступень не отбирает: `dsh` — не владелец."""
-    saved = validate_process_document(_v2_document(agent_code="dsh"), ROLE_CODES, AGENT_CODES)
+    saved = validate_process_document(_v2_document(agent_code="dsh"), ROLE_CODES, AGENT_RUNTIMES)
     assert {step["agent"] for step in saved["steps"]} == {None}
 
 
 def test_v3_conversion_keeps_step_agent() -> None:
     """v3 → v4: агент уже на ступени и переживает замену ключей именами."""
     saved = validate_process_document(
-        _v3_document(review_agent="opencode"), ROLE_CODES, AGENT_CODES
+        _v3_document(review_agent="opencode"), ROLE_CODES, AGENT_RUNTIMES
     )
     assert saved["version"] == 4
     assert _step(saved, "review")["agent"] == "opencode"

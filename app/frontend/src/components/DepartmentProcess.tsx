@@ -29,6 +29,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { listAgents, type Agent } from '../api/agents';
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
+import { listModels, type Model } from '../api/models';
 import {
   getProcess,
   saveProcess,
@@ -53,6 +54,7 @@ type ProcessState =
       roles: string[];
       guards: ProcessGuard[];
       agents: Agent[];
+      models: Model[];
     }
   | { status: 'error'; text: string };
 
@@ -325,7 +327,11 @@ export default function DepartmentProcess({
     setState({ status: 'loading' });
     setError(null);
     try {
-      const [body, agents] = await Promise.all([getProcess(departmentId), listAgents()]);
+      const [body, agents, models] = await Promise.all([
+        getProcess(departmentId),
+        listAgents(),
+        listModels(),
+      ]);
       // Своего процесса нет — форма заполняется умолчаниями: пустой список не даёт
       // человеку ничего, а умолчания — это то, что отдел исполняет прямо сейчас.
       const shown = body.document ?? body.defaults;
@@ -336,6 +342,7 @@ export default function DepartmentProcess({
         roles: body.roles,
         guards: body.guards,
         agents,
+        models,
       });
       // Сохранённый документ — «Сохранено», а не «не сохранено»: ревизию `GET` не отдаёт,
       // поэтому номер остаётся неизвестным до первого сохранения.
@@ -367,7 +374,8 @@ export default function DepartmentProcess({
       setSaved({ kind: 'saved', revision: body.revision > 0 ? body.revision : null });
       onProcessSaved?.();
     } catch (failure) {
-      // Отказ висит до следующего сохранения, введённое не сбрасывается.
+      // Отказ сохранения — документ не сохранён: статус «Не сохранено», введённое не сбрасывается.
+      setSaved({ kind: 'dirty' });
       setError(failure instanceof ApiError ? failure.message : UNREACHABLE_TEXT);
     } finally {
       setSaving(false);
@@ -511,7 +519,7 @@ export default function DepartmentProcess({
     return <></>;
   }
 
-  const { roles, guards, agents } = state;
+  const { roles, guards, agents, models } = state;
   const roleOptions: ProcessStepRole[] = [null, ...roles, 'by-area', 'by-findings'];
   const agentOptions = agents.filter((agent) => agent.code !== 'dsh');
   const used = usedTags(document);
@@ -582,6 +590,19 @@ export default function DepartmentProcess({
             const agentColor = (step.agent === null ? dispatcher?.color : agent?.color) ?? 'slate';
             const agentTitle = step.agent === null ? 'Диспетчер' : (agent?.title ?? step.agent);
             const agentCode = step.agent ?? 'dsh';
+            // Среда ступени: `null`/`dsh` — диспетчер DSH, иначе среда агента. Ступень
+            // выбирает только модели своей среды; сохранённое чужое значение показывается
+            // неактивной опцией «не подходит среде».
+            const stepRuntime =
+              step.agent === null || step.agent === 'dsh'
+                ? 'dsh'
+                : (agent?.runtime ?? 'dsh');
+            const compatibleModels = models.filter((model) => model.runtime === stepRuntime);
+            const savedModel =
+              step.model === null ? null : (models.find((model) => model.name === step.model) ?? null);
+            const savedModelMissing = step.model !== null && savedModel === null;
+            const savedModelOtherRuntime =
+              savedModel !== null && savedModel.runtime !== stepRuntime;
             return (
               <li
                 className={!step.enabled ? 'proc-step proc-step--off' : 'proc-step'}
@@ -683,6 +704,42 @@ export default function DepartmentProcess({
                       ))}
                     </select>
                   </span>
+                  <label className="proc-step__model">
+                    <span>Модель</span>
+                    <select
+                      data-testid="process-step-model"
+                      aria-label={`Модель ступени «${step.title}»`}
+                      value={step.model ?? ''}
+                      onChange={(event) =>
+                        edit(
+                          withStep(document, index, {
+                            model: event.target.value === '' ? null : event.target.value,
+                          }),
+                        )
+                      }
+                    >
+                      <option value="" data-testid="process-step-model-none">
+                        — по умолчанию —
+                      </option>
+                      {compatibleModels.map((model) => (
+                        <option key={model.id} value={model.name}>
+                          {model.title === model.name
+                            ? model.name
+                            : `${model.title} — ${model.name}`}
+                        </option>
+                      ))}
+                      {savedModelMissing && step.model !== null && (
+                        <option value={step.model} disabled>
+                          {`${step.model} — нет в справочнике`}
+                        </option>
+                      )}
+                      {savedModelOtherRuntime && step.model !== null && (
+                        <option value={step.model} disabled>
+                          {`${step.model} — не подходит среде`}
+                        </option>
+                      )}
+                    </select>
+                  </label>
                 </span>
 
                 <span className="proc-step__extra">

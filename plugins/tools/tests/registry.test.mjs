@@ -442,6 +442,67 @@ check(
   2,
 )
 
+console.log('\n=== модели на верхнем уровне документа ===')
+const withModels = good()
+withModels.models = [
+  { name: 'opencode/opencode/glm-4.6', runtime: 'opencode', provider: 'opencode', model: 'glm-4.6', title: 'GLM-4.6', source: 'sync' },
+  { name: 'dsh/anthropic/claude', runtime: 'dsh', provider: 'anthropic', model: 'claude', variant: 'high', source: 'manual' },
+  { name: 'no-runtime', provider: 'p', model: 'm' },
+]
+const parsedModels = registry.parseRegistry(withModels)
+check(
+  'модели нормализованы, отсортированы по name и без негодных',
+  parsedModels.document.models,
+  [
+    {
+      name: 'dsh/anthropic/claude',
+      runtime: 'dsh',
+      provider: 'anthropic',
+      model: 'claude',
+      variant: 'high',
+      title: 'dsh/anthropic/claude',
+      source: 'manual',
+    },
+    {
+      name: 'opencode/opencode/glm-4.6',
+      runtime: 'opencode',
+      provider: 'opencode',
+      model: 'glm-4.6',
+      variant: null,
+      title: 'GLM-4.6',
+      source: 'sync',
+    },
+  ],
+)
+check('старый документ без ключа — моделей нет', registry.parseRegistry(good()).document.models, [])
+check(
+  'overlay не теряет models при склейке с кешем',
+  registry.overlay(parsedModels.document, good()).document.models.length,
+  2,
+)
+const projectModels = registry.projectFields(
+  parsedModels.document.projects[0],
+  parsedModels.document.agents,
+  parsedModels.document.models,
+)
+check(
+  'projectFields пробрасывает модели проекта рядом с агентами',
+  projectModels.models.map((model) => model.name),
+  ['dsh/anthropic/claude', 'opencode/opencode/glm-4.6'],
+)
+check('projectFields без справочника — models пустой', registry.projectFields(good().projects[0]).models, [])
+const withStepModel = good()
+withStepModel.projects[0].departments[0].process = {
+  version: 4,
+  tags: ['ready-for-dev'],
+  steps: [{ id: 'dev', model: 'dsh/anthropic/claude', when: ['ready-for-dev'] }],
+}
+check(
+  'steps[].model доезжает до projects.json',
+  registry.parseRegistry(withStepModel).document.projects[0].departments[0].process.steps[0].model,
+  'dsh/anthropic/claude',
+)
+
 fs.rmSync(sandbox, { recursive: true, force: true })
 console.log('')
 console.log(failures === 0 ? 'ВСЕ ПРОВЕРКИ ПРОШЛИ' : 'ПРОВАЛЕНО ПРОВЕРОК: ' + failures)

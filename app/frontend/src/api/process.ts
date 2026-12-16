@@ -58,6 +58,12 @@ export type ProcessStep = {
   role: ProcessStepRole;
   /** Код агента, который берёт ступень; `null` — ступень берёт диспетчер (`dsh`). */
   agent: string | null;
+  /**
+   * Имя записи справочника моделей (`GET /api/models`); `null` — модель по умолчанию
+   * среды агента ступени (OpenCode или DSH). Справочник грузит экран отдельно, вместе
+   * с ролями и агентами.
+   */
+  model: string | null;
   /** Входящие метки: все должны стоять (не пусто — у ступени без входа нет смысла). */
   when: string[];
   /** Исключающие метки: ни одной не должно стоять. */
@@ -149,6 +155,7 @@ function readSteps(value: unknown): ProcessStep[] {
     kind: (step.kind === 'route' || step.kind === 'auto' ? step.kind : 'session') as ProcessStepKind,
     role: step.role === null || step.role === undefined ? null : String(step.role),
     agent: typeof step.agent === 'string' && step.agent !== '' ? step.agent : null,
+    model: typeof step.model === 'string' && step.model.trim() !== '' ? step.model.trim() : null,
     when: readTagNames(step.when),
     unless: readTagNames(step.unless),
     put: readTagNames(step.put),

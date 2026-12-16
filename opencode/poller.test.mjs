@@ -27,6 +27,7 @@ import {
   stopResidueGuard,
   deployedRevision,
   pollerDepartments,
+  stepModelOf,
   dispatcherTitle,
   readState,
   writeState,
@@ -1166,6 +1167,189 @@ test('тик: запуск не пишет в GitHub метки, коммент�
   } finally {
     process.env.USERPROFILE = savedUser
     process.env.HOME = savedHome
+    globalThis.fetch = originalFetch
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+function modelRegistry(root, stepModel) {
+  const process = opencodeProcess()
+  process.steps[0].model = stepModel
+  return {
+    projects: [{
+      id: 'p',
+      departments: [{
+        kind: 'development', title: 'Разработка', repo: 'o/a',
+        workspace: fakeWorkspace(root, 'a'), process,
+      }],
+    }],
+    models: [{
+      name: 'opencode/anthropic/claude-opus-4-1',
+      runtime: 'opencode',
+      provider: 'anthropic',
+      model: 'claude-opus-4-1',
+      variant: 'fast',
+      title: 'Claude Opus 4.1',
+      source: 'manual',
+    }],
+  }
+}
+
+test('модель ступени: выбранная из справочника уходит в дочернюю сессию с variant', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-model-'))
+  const originalFetch = globalThis.fetch
+  const savedUser = process.env.USERPROFILE
+  const savedHome = process.env.HOME
+  const journal = []
+  try {
+    const configDir = path.join(root, 'config')
+    writeAgentProfiles(configDir, ['dev-backend'])
+    const home = fakeServiceHome(root)
+    process.env.USERPROFILE = home
+    process.env.HOME = home
+    globalThis.fetch = routedFetch(journal)
+
+    const registry = path.join(root, 'projects.json')
+    fs.writeFileSync(registry, JSON.stringify(modelRegistry(root, 'opencode/anthropic/claude-opus-4-1')))
+    const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir, force: true })
+
+    assert.equal(summary.errors, 0)
+    assert.equal(summary.projects[0].status, 'dispatched')
+    const sessions = journal.filter((call) =>
+      call.url === 'http://service.test/api/session' && call.method === 'POST')
+    const child = sessions.find((call) => call.body && call.body.parentID)
+    assert.deepEqual(child.body.model, {
+      providerID: 'anthropic',
+      id: 'claude-opus-4-1',
+      variant: 'fast',
+    })
+    const parent = sessions.find((call) => call.body && !call.body.parentID)
+    assert.deepEqual(parent.body.model, { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'low' })
+  } finally {
+    process.env.USERPROFILE = savedUser
+    process.env.HOME = savedHome
+    globalThis.fetch = originalFetch
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('модель ступени: неизвестное имя — ошибка тика без запуска сессии', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-model-unknown-'))
+  const originalFetch = globalThis.fetch
+  const savedUser = process.env.USERPROFILE
+  const savedHome = process.env.HOME
+  const journal = []
+  try {
+    const configDir = path.join(root, 'config')
+    writeAgentProfiles(configDir, ['dev-backend'])
+    const home = fakeServiceHome(root)
+    process.env.USERPROFILE = home
+    process.env.HOME = home
+    globalThis.fetch = routedFetch(journal)
+
+    const registry = path.join(root, 'projects.json')
+    fs.writeFileSync(registry, JSON.stringify(modelRegistry(root, 'нет-такой')))
+    const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir, force: true })
+
+    assert.equal(summary.errors, 1)
+    assert.equal(summary.projects[0].status, 'error')
+    assert.match(summary.projects[0].note, /не найдена в справочнике: нет-такой/)
+    assert.equal(journal.filter((call) => call.url.startsWith('http://service.test')).length, 0)
+  } finally {
+    process.env.USERPROFILE = savedUser
+    process.env.HOME = savedHome
+    globalThis.fetch = originalFetch
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('модель ступени: модель DSH — ошибка тика без запуска сессии OpenCode', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-model-dsh-'))
+  const originalFetch = globalThis.fetch
+  const savedUser = process.env.USERPROFILE
+  const savedHome = process.env.HOME
+  const journal = []
+  try {
+    const configDir = path.join(root, 'config')
+    writeAgentProfiles(configDir, ['dev-backend'])
+    const home = fakeServiceHome(root)
+    process.env.USERPROFILE = home
+    process.env.HOME = home
+    globalThis.fetch = routedFetch(journal)
+
+    const registry = path.join(root, 'projects.json')
+    const document = modelRegistry(root, 'dsh/anthropic/claude')
+    document.models.push({
+      name: 'dsh/anthropic/claude',
+      runtime: 'dsh',
+      provider: 'anthropic',
+      model: 'claude',
+      variant: null,
+      title: 'Claude DSH',
+      source: 'sync',
+    })
+    fs.writeFileSync(registry, JSON.stringify(document))
+    const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir, force: true })
+
+    assert.equal(summary.errors, 1)
+    assert.equal(summary.projects[0].status, 'error')
+    assert.match(summary.projects[0].note, /не подходит среде opencode: dsh\/anthropic\/claude/)
+    assert.equal(journal.filter((call) => call.url.startsWith('http://service.test')).length, 0)
+  } finally {
+    process.env.USERPROFILE = savedUser
+    process.env.HOME = savedHome
+    globalThis.fetch = originalFetch
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('модель ступени: пустая/отсутствующая — прежний modelOf()', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-model-default-'))
+  const originalFetch = globalThis.fetch
+  const savedUser = process.env.USERPROFILE
+  const savedHome = process.env.HOME
+  const savedModel = process.env.PIPELINE_MODEL
+  const savedVariant = process.env.PIPELINE_MODEL_VARIANT
+  const journal = []
+  try {
+    delete process.env.PIPELINE_MODEL
+    delete process.env.PIPELINE_MODEL_VARIANT
+    const configDir = path.join(root, 'config')
+    writeAgentProfiles(configDir, ['dev-backend'])
+    const home = fakeServiceHome(root)
+    process.env.USERPROFILE = home
+    process.env.HOME = home
+    globalThis.fetch = routedFetch(journal)
+
+    const registry = path.join(root, 'projects.json')
+    const document = modelRegistry(root, '')
+    delete document.projects[0].departments[0].process.steps[0].model
+    fs.writeFileSync(registry, JSON.stringify(document))
+    const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir, force: true })
+
+    assert.equal(summary.errors, 0)
+    assert.equal(summary.projects[0].status, 'dispatched')
+    const child = journal.find((call) =>
+      call.url === 'http://service.test/api/session' && call.method === 'POST' && call.body && call.body.parentID)
+    assert.deepEqual(child.body.model, { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'low' })
+
+    // Старый projects.json без верхнеуровневого models не ломает запуск.
+    const oldRegistry = JSON.parse(fs.readFileSync(registry, 'utf8'))
+    delete oldRegistry.models
+    fs.writeFileSync(registry, JSON.stringify(oldRegistry))
+    assert.deepEqual(stepModelOf({ id: 's', model: 'x' }, oldRegistry.models).error, 'Модель ступени s не найдена в справочнике: x')
+    assert.equal(stepModelOf({ id: 's', model: null }, undefined).model, null)
+    assert.deepEqual(
+      stepModelOf({ id: 's', model: 'opencode/p/m' }, [{ name: 'opencode/p/m', runtime: 'opencode', provider: 'p', model: 'm', variant: null }]).model,
+      { providerID: 'p', id: 'm' },
+    )
+  } finally {
+    process.env.USERPROFILE = savedUser
+    process.env.HOME = savedHome
+    if (savedModel === undefined) delete process.env.PIPELINE_MODEL
+    else process.env.PIPELINE_MODEL = savedModel
+    if (savedVariant === undefined) delete process.env.PIPELINE_MODEL_VARIANT
+    else process.env.PIPELINE_MODEL_VARIANT = savedVariant
     globalThis.fetch = originalFetch
     fs.rmSync(root, { recursive: true, force: true })
   }
