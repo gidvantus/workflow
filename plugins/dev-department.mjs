@@ -689,7 +689,11 @@ function projectRow(registry, id, shared) {
   // Поля проекта в прежней внутренней форме собирает `registry.mjs`: форма записи
   // отдела — его достояние. Здесь добавляется только то, что принадлежит
   // диспетчеру: расписание, лимиты и собранные проблемы.
-  const fields = projectFields(project, registry.document ? registry.document.agents : undefined)
+  const fields = projectFields(
+    project,
+    registry.document ? registry.document.agents : undefined,
+    registry.document ? registry.document.models : undefined,
+  )
   const problems = []
   if (found.problem) problems.push(id + ': ' + found.problem)
 
@@ -1508,6 +1512,16 @@ export default {
       }
     }
 
+    // Сервис LLM спрашивается на каждом вызове, а не в `inject`: как и `sessionQuery`,
+    // он необязателен — без него синк моделей DSH пропускается, а тик идёт дальше.
+    const llmOf = () => {
+      try {
+        return ctx.get('llm') || null
+      } catch (error) {
+        return null
+      }
+    }
+
     const missing = []
     if (!timer) missing.push('timer')
     if (!tools) missing.push('tools')
@@ -1582,6 +1596,16 @@ export default {
         code: null,
         state: null,
         issue_number: null,
+        error: null,
+      },
+      // Синк каталога моделей DSH в веб: `ok: null` — попытки в этом процессе ещё не было.
+      modelsSync: {
+        ok: null,
+        at: null,
+        attemptedAt: null,
+        runtime: 'dsh',
+        synced: 0,
+        skipped: [],
         error: null,
       },
     }
@@ -2968,17 +2992,29 @@ export default {
     // Ход отдела: heartbeat `busy` ставится до подъёма сессии, `idle` — после того как
     // ход закончился. `finally` держит `idle` и на отказе сессии: висящий `busy` врал бы
     // человеку, что отдел всё ещё работает над тикетом.
-    async function startSession(project, presetId, prompt, issue) {
+    async function startSession(project, presetId, prompt, issue, stepModel) {
       const number = issue && Number.isInteger(issue.number) ? issue.number : null
       if (number !== null) await reportAgentStatus(DISPATCHER_AGENT_CODE, 'busy', number)
       try {
-        return await startSessionWork(project, presetId, prompt, issue)
+        return await startSessionWork(project, presetId, prompt, issue, stepModel)
       } finally {
         if (number !== null) await reportAgentStatus(DISPATCHER_AGENT_CODE, 'idle', null)
       }
     }
 
-    async function startSessionWork(project, presetId, prompt, issue) {
+    // Параметры модели DSH для `agentOptions`/`selectModel`: провайдер и модель записи
+    // справочника, вариант становится `reasoningEffort`. `null`/отсутствие — сессия
+    // работает на модели по умолчанию, как раньше.
+    function dshModelOptions(stepModel) {
+      if (!stepModel) return null
+      const options = { provider: stepModel.provider, model: stepModel.model }
+      if (typeof stepModel.variant === 'string' && stepModel.variant.trim() !== '') {
+        options.reasoningEffort = stepModel.variant.trim()
+      }
+      return options
+    }
+
+    async function startSessionWork(project, presetId, prompt, issue, stepModel) {
       const key = dialogKey(project, presetId, issue.number)
       const known = state.dialogs[key]
       const knownId = known && known.session
@@ -2987,6 +3023,21 @@ export default {
         // проекту сейчас. Иначе подпроцесс-слой сессии привязан к переехавшему или
         // удалённому каталогу, и роль молча теряет `pwsh` и ripgrep.
         if (dialogWorkspaceFits(known, project.workspace)) {
+          // Выбранная модель переключается у живой сессии до первого сообщения;
+          // без метода — явная ошибка, а не тихий откат и не новая сессия.
+          if (stepModel) {
+            if (typeof sessionController.selectModel !== 'function') {
+              throw new Error('sessionController.selectModel недоступен: модель диалога не переключить')
+            }
+            try {
+              await sessionController.selectModel(Object.assign(
+                { sessionId: knownId },
+                dshModelOptions(stepModel),
+              ))
+            } catch (error) {
+              throw new Error('переключение модели диалога ' + knownId + ': ' + messageOf(error))
+            }
+          }
           // Продолжаем тот же диалог, а не начинаем с нуля. Запись книги — на обоих
           // путях и до первого хода: возврат в доработку тоже расходует токены.
           try {
@@ -3009,11 +3060,14 @@ export default {
       }
       const workspace = await projectWorkspace(project)
       const sessionId = newSessionId()
-      await agents.create({
+      const createOptions = {
         sessionId,
         meta: { cwd: workspace.path, agentPreset: presetId },
         setup: async (agentCtx) => { await agentPresets.mount(agentCtx, presetId) },
-      })
+      }
+      const modelOptions = dshModelOptions(stepModel)
+      if (modelOptions) createOptions.agentOptions = modelOptions
+      await agents.create(createOptions)
       await workspace.attachSession(sessionId)
       // Явный заголовок закрепляется: автоматический, сгенерированный по первому
       // сообщению, его уже не перезапишет.
@@ -3558,7 +3612,7 @@ export default {
     // комментарий идёт доказательство. Непустой возврат значит «ревьюер не
     // позван»; null — звать как раньше (fail-open: нет чеклиста, нет прошлого
     // круга, формат не распознан, сеть).
-    async function reviewChecklistGate(project, issue, head, st) {
+    async function reviewChecklistGate(project, issue, head, st, stepModel) {
       const L = PIPELINE_TAGS
       const hadRound = (st.rework[issue.number] || 0) > 0 || !!st.reviewedHead[issue.number]
       const pr = head.pr
@@ -3643,7 +3697,7 @@ export default {
       // Маршрута нет ни по половинам, ни по метке — повторный круг снимет тикет
       // штатным путём: это тот же случай, что у пустых замечаний в dispatch().
       if (!target) return dropUnroutableRework(project, issue)
-      return startImplementer(project, issue, target, 'rework')
+      return startImplementer(project, issue, target, 'rework', stepModel)
     }
 
     // «Смотреть нечего» — ревьюеру нет ревизии. Причин три, ветка одна: PR по
@@ -3729,7 +3783,7 @@ export default {
     // задаёт только роль, маршрут доработки и переходы меток, а лимиты, счётчики,
     // следы и запуск сессии общие.
 
-    async function startImplementer(project, issue, role, kind) {
+    async function startImplementer(project, issue, role, kind, stepModel) {
       const st = projectState(project.id)
       const L = PIPELINE_TAGS
       // Ревьюер написал BLOCKED — проверять ему было нечего. Такой возврат
@@ -3799,11 +3853,60 @@ export default {
         }
       }
       const prompt = implementerPrompt(project, issue, kind, dialogReusable(project, role, issue.number), role, findingPaths, findings.source)
-      const sessionId = await startSession(project, role, prompt, issue)
+      const sessionId = await startSession(project, role, prompt, issue, stepModel)
       st.session = { role: role, issue: issue.number, title: issue.title, sessionId, startedAt: new Date().toISOString() }
       st.run.sessions = (st.run.sessions || 0) + 1
       return { action: 'dispatched', project: project.id, role: role, issue: issue.number, sessionId }
     }
+    // Среда ступени для выбора модели: `null` и `dsh` — диспетчер DSH, остальные —
+    // среда живого агента из справочника (`opencode`/`http`).
+    function stepRuntimeOf(step, projectAgents) {
+      const code = step && typeof step.agent === 'string' ? step.agent.trim() : ''
+      if (code === '' || code === DISPATCHER_AGENT_CODE) return 'dsh'
+      const agent = (projectAgents || []).find((item) => item && item.code === code)
+      return agent && typeof agent.runtime === 'string' && agent.runtime !== '' ? agent.runtime : 'dsh'
+    }
+
+    // Выбранная модель DSH для ступени: ищется по точному имени в справочнике
+    // `project.models`, обязана быть среды `dsh`. Неизвестное имя или чужой рантайм —
+    // явная ошибка без создания/продолжения сессии и без отката на модель по умолчанию.
+    function resolveStepModel(project, step) {
+      const name = step && typeof step.model === 'string' ? step.model.trim() : ''
+      if (name === '') return { model: null, error: null }
+      const models = Array.isArray(project.models) ? project.models : []
+      const entry = models.find((row) =>
+        row && typeof row.name === 'string' && row.name.trim() === name)
+      const runtime = stepRuntimeOf(step, project.agents)
+      if (!entry) {
+        return {
+          model: null,
+          error: 'Модель ступени ' + step.id + ' не найдена в справочнике: ' + name,
+        }
+      }
+      if (entry.runtime !== 'dsh' || runtime !== 'dsh') {
+        return {
+          model: null,
+          error: 'Модель ступени ' + step.id + ' не подходит среде ' + runtime + ': ' + name,
+        }
+      }
+      const provider = typeof entry.provider === 'string' ? entry.provider.trim() : ''
+      const model = typeof entry.model === 'string' ? entry.model.trim() : ''
+      if (!provider || !model) {
+        return {
+          model: null,
+          error: 'Модель ступени ' + step.id + ' не найдена в справочнике: ' + name,
+        }
+      }
+      return {
+        model: {
+          provider,
+          model,
+          variant: typeof entry.variant === 'string' ? entry.variant : null,
+        },
+        error: null,
+      }
+    }
+
     // Исполнение одной ступени процесса: роль, стражи и переходы меток берутся из
     // строки таблицы, а работа с GitHub, счётчиками и сессиями остаётся здесь.
     async function dispatch(project, decision) {
@@ -3850,6 +3953,14 @@ export default {
         const settled = await settleAlreadyMerged(project, [issue])
         if (settled) return settled
       }
+      // Модель ступени проверяется до любых изменений меток и счётчиков: неизвестное
+      // имя или модель чужой среды — ошибка тика без создания/продолжения сессии.
+      const chosenModel = resolveStepModel(project, step)
+      if (chosenModel.error) {
+        state.lastError = chosenModel.error
+        return { action: 'error', project: project.id, issue: issue.number, message: chosenModel.error }
+      }
+      const stepModel = chosenModel.model
       // Ревизия, на которой сейчас выдаётся ревью. Записывается в reviewedHead
       // только после того, как сессия ревьюера создана: упавшее создание сессии
       // не должно превращаться в «ветка не менялась» на следующем тике.
@@ -3901,13 +4012,13 @@ export default {
           // Круг без коммита не считается доработкой: возвращаем счётчик назад,
           // чтобы пустые круги не съедали бюджет задачи.
           st.rework[issue.number] = Math.max(0, (st.rework[issue.number] || 0) - 1)
-          return startImplementer(project, issue, owner, 'rework')
+          return startImplementer(project, issue, owner, 'rework', stepModel)
         }
         if (head.kind === 'sha') {
           // Чеклист прошлого круга проверяется ДО создания сессии: незакрытый
           // пункт — не повод звать ревьюера, а отмеченный пункт без изменения
           // файла — не исправленный пункт.
-          const gate = await reviewChecklistGate(project, issue, head, st)
+          const gate = await reviewChecklistGate(project, issue, head, st, stepModel)
           if (gate) return gate
           reviewSha = head.sha
         }
@@ -3944,7 +4055,7 @@ export default {
       if (role === 'design') {
         const repeat = dialogReusable(project, 'design', issue.number)
         await applyStepLabels(project, issue, step)
-        const sessionId = await startSession(project, 'design', mockupPrompt(project, issue, repeat), issue)
+        const sessionId = await startSession(project, 'design', mockupPrompt(project, issue, repeat), issue, stepModel)
         st.session = { role: 'design', issue: issue.number, title: issue.title, sessionId, startedAt: new Date().toISOString() }
         st.run.sessions = (st.run.sessions || 0) + 1
         return { action: 'dispatched', project: project.id, role: 'design', stage: 'mockup', issue: issue.number, sessionId }
@@ -3952,11 +4063,11 @@ export default {
       // Выдача задачи разработчику — ступень сессии исполнителя: роль, маршрут
       // доработки и переходы меток берутся из строки процесса.
       if (role === 'dev-fullstack' || role === 'dev-backend' || role === 'dev-frontend') {
-        return startImplementer(project, issue, role, kind)
+        return startImplementer(project, issue, role, kind, stepModel)
       }
 
       if (role === 'devops-delivery') {
-        const sessionId = await startSession(project, 'devops-delivery', mergePrompt(project, issue, dialogReusable(project, 'devops-delivery', issue.number)), issue)
+        const sessionId = await startSession(project, 'devops-delivery', mergePrompt(project, issue, dialogReusable(project, 'devops-delivery', issue.number)), issue, stepModel)
         st.session = { role: 'devops-delivery', issue: issue.number, title: issue.title, sessionId, startedAt: new Date().toISOString() }
         st.run.sessions = (st.run.sessions || 0) + 1
         return { action: 'dispatched', project: project.id, role: 'devops-delivery', issue: issue.number, sessionId }
@@ -3965,7 +4076,7 @@ export default {
       if (role === 'code-review') {
         // История тикета и признак «тот же диалог» считаются по отдельности:
         // ротация диалога не отменяет того, что круг ревью уже не первый.
-        const sessionId = await startSession(project, 'code-review', reviewPrompt(project, issue, !!existingDialog(project, 'code-review', issue.number), dialogReusable(project, 'code-review', issue.number)), issue)
+        const sessionId = await startSession(project, 'code-review', reviewPrompt(project, issue, !!existingDialog(project, 'code-review', issue.number), dialogReusable(project, 'code-review', issue.number)), issue, stepModel)
         // Сессия создана — только теперь ревизия считается показанной ревьюеру;
         // новый коммит обнуляет накопленные пустые круги.
         if (reviewSha) {
@@ -3979,7 +4090,7 @@ export default {
         return { action: 'dispatched', project: project.id, role: 'code-review', issue: issue.number, sessionId }
       }
 
-      const sessionId = await startSession(project, 'tester', testerPrompt(project, issue, !!existingDialog(project, 'tester', issue.number), dialogReusable(project, 'tester', issue.number)), issue)
+      const sessionId = await startSession(project, 'tester', testerPrompt(project, issue, !!existingDialog(project, 'tester', issue.number), dialogReusable(project, 'tester', issue.number)), issue, stepModel)
       st.session = { role: 'tester', issue: issue.number, title: issue.title, sessionId, startedAt: new Date().toISOString() }
       st.run.sessions = (st.run.sessions || 0) + 1
       return { action: 'dispatched', project: project.id, role: 'tester', issue: issue.number, sessionId }
@@ -4386,6 +4497,149 @@ export default {
       return { ok: true, changed: written.changed, revision: registrySync.revision, localKeys: merged.localKeys }
     }
 
+    // ── синк каталога моделей DSH в веб ────────────────────────────────────
+    // Раз в 5 минут (не чаще) диспетчер собирает каталог из живого сервиса DSH:
+    // `ctx.llm.listProviders()` и `ctx.llm.listModels(provider.id)`. Снимок уходит
+    // в `PUT /api/models/sync` с `runtime: 'dsh'` и токеном реестра; веб заменяет
+    // только синхронизированные записи среды `dsh` и не трогает ручные и OpenCode.
+    // Ошибка синка не срывает тик: причина остаётся в `state.modelsSync` и `lastError`.
+    const MODELS_SYNC_MS = 5 * 60 * 1000
+    const MODELS_SYNC_TIMEOUT_MS = 10 * 1000
+
+    async function collectDshModels() {
+      const llm = llmOf()
+      if (!llm) return { skipped: 'сервис llm недоступен' }
+      if (typeof llm.listProviders !== 'function' || typeof llm.listModels !== 'function') {
+        throw new Error('сервис llm без listProviders/listModels')
+      }
+      const providers = await llm.listProviders()
+      if (!Array.isArray(providers)) throw new Error('llm.listProviders: ответ не массив провайдеров')
+      const models = []
+      const seen = new Set()
+      for (const provider of providers) {
+        if (!provider || typeof provider.id !== 'string' || provider.id.trim() === '') continue
+        const providerId = provider.id.trim()
+        const listed = await llm.listModels(providerId)
+        if (!Array.isArray(listed)) {
+          throw new Error('llm.listModels(' + providerId + '): ответ не массив моделей')
+        }
+        for (const model of listed) {
+          if (!model || typeof model.id !== 'string' || model.id.trim() === '') continue
+          const modelId = model.id.trim()
+          const name = 'dsh/' + providerId + '/' + modelId
+          if (seen.has(name)) continue
+          seen.add(name)
+          const title = typeof model.name === 'string' && model.name.trim() !== ''
+            ? model.name.trim()
+            : name
+          models.push({
+            name,
+            runtime: 'dsh',
+            provider: providerId,
+            model: modelId,
+            variant: null,
+            title,
+          })
+        }
+      }
+      return { models }
+    }
+
+    function putModelsSync(url, token, payload) {
+      return new Promise((resolve, reject) => {
+        let target
+        try {
+          target = new URL(url)
+        } catch (error) {
+          reject(new Error('адрес синка моделей не разобран: ' + url))
+          return
+        }
+        const transport = target.protocol === 'https:' ? https : http
+        const body = JSON.stringify(payload)
+        const headers = {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body),
+        }
+        if (token) headers['X-Registry-Token'] = token
+        const request = transport.request(target, { method: 'PUT', headers }, (response) => {
+          let text = ''
+          response.setEncoding('utf8')
+          response.on('data', (chunk) => { text += chunk })
+          response.on('end', () => resolve({ status: response.statusCode, body: text }))
+        })
+        request.setTimeout(MODELS_SYNC_TIMEOUT_MS, () => request.destroy(new Error('таймаут ответа')))
+        request.on('error', reject)
+        request.write(body)
+        request.end()
+      })
+    }
+
+    async function syncModelsFromApi(options) {
+      const opts = options || {}
+      const settings = config.values.registry
+      if (!settings || !settings.apiUrl) return { skipped: 'адрес реестра не задан' }
+      const attemptedAt = Date.now()
+      if (!opts.force && state.modelsSync.attemptedAt !== null
+        && attemptedAt - state.modelsSync.attemptedAt < MODELS_SYNC_MS) {
+        return { skipped: 'рано: модели DSH синхронизируются раз в ' + Math.round(MODELS_SYNC_MS / 60000) + ' мин' }
+      }
+      const base = presetsApiBase(settings.apiUrl)
+      if (!base) {
+        state.modelsSync.ok = false
+        state.modelsSync.error = 'модели DSH: адрес API не разобран: ' + settings.apiUrl
+        return { error: state.modelsSync.error }
+      }
+      let collected
+      try {
+        collected = await collectDshModels()
+      } catch (error) {
+        state.modelsSync.ok = false
+        state.modelsSync.error = 'модели DSH: ' + messageOf(error)
+        return { error: state.modelsSync.error }
+      }
+      if (collected.skipped) return { skipped: collected.skipped }
+      state.modelsSync.attemptedAt = attemptedAt
+      let response
+      try {
+        response = await putModelsSync(base + '/api/models/sync', settings.token, {
+          runtime: 'dsh',
+          models: collected.models,
+        })
+      } catch (error) {
+        state.modelsSync.ok = false
+        state.modelsSync.error = 'модели DSH: ' + messageOf(error)
+        return { error: state.modelsSync.error }
+      }
+      if (response.status !== 200) {
+        let detail = ''
+        try {
+          const parsed = JSON.parse(response.body)
+          if (parsed && typeof parsed.detail === 'string') detail = parsed.detail
+        } catch (error) {
+          detail = ''
+        }
+        state.modelsSync.ok = false
+        state.modelsSync.error = 'модели DSH: ' + (response.status === 401
+          ? 'токен реестра не принят'
+          : 'веб ответил кодом ' + response.status + (detail ? ' — ' + detail : ''))
+        return { error: state.modelsSync.error }
+      }
+      let result = {}
+      try {
+        result = JSON.parse(response.body) || {}
+      } catch (error) {
+        result = {}
+      }
+      state.modelsSync.ok = true
+      state.modelsSync.error = null
+      state.modelsSync.at = new Date().toISOString()
+      state.modelsSync.runtime = 'dsh'
+      state.modelsSync.synced = Number.isInteger(result.synced) ? result.synced : collected.models.length
+      state.modelsSync.skipped = Array.isArray(result.skipped) ? result.skipped : []
+      return { ok: true, synced: state.modelsSync.synced, skipped: state.modelsSync.skipped }
+    }
+
     // ── раскладка пресетов ролей из веба ───────────────────────────────────
     //
     // Раскладка при загрузке плагина ставит ПАКЕТ (`deployPresets`): до первого
@@ -4592,6 +4846,16 @@ export default {
       // Кеш реестра обновляется до чтения проектов: тик должен работать на том
       // документе, который только что пришёл из веба.
       await syncRegistryFromApi({ force: !!opts.forceRegistry })
+
+      // Каталог моделей DSH обновляется не чаще раза в 5 минут; сбой не срывает тик
+      // и остаётся в состоянии рядом с `registrySync`.
+      try {
+        await syncModelsFromApi()
+      } catch (error) {
+        state.modelsSync.ok = false
+        state.modelsSync.error = 'модели DSH: ' + messageOf(error)
+      }
+      if (state.modelsSync.error) state.lastError = state.modelsSync.error
 
       // Роли и скиллы правятся в вебе, а читаются из `~/.dsh/.agent-presets`,
       // поэтому раскладка сверяется с базой до первого хода проекта: иначе агент
@@ -4895,9 +5159,19 @@ export default {
             lost: registrySync.lost,
             error: registrySync.error,
           },
-          // Heartbeat диспетчера: `ok: null` — записей в этом процессе ещё не было.
-          // Отказ виден рядом с `registrySync`/`presetsSync` и остаётся в `lastError`,
-          // но ход из-за него не срывается.
+          // Синк каталога моделей DSH: `ok: null` — попыток в этом процессе ещё не было.
+          // Отказ остаётся здесь и в `lastError`, но ход из-за него не срывается.
+          modelsSync: {
+            ok: state.modelsSync.ok,
+            at: state.modelsSync.at,
+            attemptedAt: state.modelsSync.attemptedAt === null
+              ? null
+              : new Date(state.modelsSync.attemptedAt).toISOString(),
+            runtime: state.modelsSync.runtime,
+            synced: state.modelsSync.synced,
+            skipped: state.modelsSync.skipped,
+            error: state.modelsSync.error,
+          },
           agentSync: {
             ok: state.agentSync.ok,
             at: state.agentSync.at,

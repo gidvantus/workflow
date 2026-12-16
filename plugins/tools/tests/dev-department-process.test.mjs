@@ -807,6 +807,22 @@ const digestBase = proc.digestOf(proc.defaultProcess())
 const digestEdited = proc.defaultProcess()
 digestEdited.steps.find((row) => row.id === 'review').outcomes[0].put = [N.dev]
 check('отпечаток меняется при правке исхода', proc.digestOf(digestEdited) !== digestBase, true)
+
+console.log('\n=== модель ступени в каноне и дайджесте ===')
+const withModel = proc.defaultProcess()
+withModel.steps.find((row) => row.id === 'review').model = 'dsh/anthropic/claude'
+const checkedModel = proc.validateProcess(withModel)
+check('model ступени сохраняется в каноне', checkedModel.document && checkedModel.document.steps.find((row) => row.id === 'review').model, 'dsh/anthropic/claude')
+check('model ступени меняет отпечаток', proc.digestOf(withModel) !== digestBase, true)
+check('model null у умолчаний', proc.defaultProcess().steps.every((row) => row.model === null), true)
+const oldWithoutModel = proc.defaultProcess()
+for (const step of oldWithoutModel.steps) delete step.model
+const checkedOld = proc.validateProcess(oldWithoutModel)
+check('старый документ без model получает null', checkedOld.document && checkedOld.document.steps.every((row) => row.model === null), true)
+const badModel = proc.defaultProcess()
+badModel.steps[0].model = 42
+check('model не строка — отказ формы', proc.validateProcess(badModel).document, null)
+check('конверсия v3 даёт model null', fromV3.document.steps.every((row) => row.model === null), true)
 const reorderedDocument = proc.defaultProcess()
 reorderedDocument.steps = reorderedDocument.steps.map((row) => ({
   enabled: row.enabled,
@@ -856,15 +872,11 @@ function sortedDeep(value) {
   return value
 }
 const pythonDocument = pythonDefaults.status === 0 ? JSON.parse(pythonDefaults.stdout) : null
-// Python-канон v4 несёт `steps[].model` (имя справочника моделей для поллера OpenCode);
-// DSH-диспетчер это поле не читает и в своей копии умолчаний не держит, поэтому
-// сверяем тела без него — с проверкой, что в Python оно ровно `null`.
 check(
   'Python-умолчания: у каждой ступени model = null',
   pythonDocument && pythonDocument.steps.map((step) => step.model),
   pythonDocument && pythonDocument.steps.map(() => null),
 )
-if (pythonDocument) for (const step of pythonDocument.steps) delete step.model
 check(
   'JS и Python умолчания совпадают',
   sortedDeep(proc.defaultProcess()),

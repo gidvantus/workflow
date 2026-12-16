@@ -2,17 +2,18 @@
 
 Справочник один на всё приложение: ручные записи (`source=manual`) заводит и удаляет
 человек, синхронизированные (`source=sync`) — только машинная ручка
-`PUT /api/models/sync` с заголовком `X-Registry-Token`. Синк заменяет свои записи
-целиком в одной транзакции: тело проверяется до изменений, поэтому ошибка не трогает
-справочник; имена, занятые ручными записями, синк не перетирает и возвращает в
-`skipped`.
+`PUT /api/models/sync` с заголовком `X-Registry-Token`. У записи есть среда запуска
+`runtime` (`opencode` или `dsh`); синк приносит массив своего рантайма и заменяет
+только записи `source=sync` этого рантайма в одной транзакции. Тело проверяется до
+изменений, поэтому ошибка не трогает справочник; имена, занятые ручными записями или
+записями другого рантайма, не перетираются и возвращаются в `skipped`.
 
-**Порядок проверок** фиксирован — имя, провайдер, идентификатор, вариант, название —
-и тексты отказов взяты дословно из таблицы контракта: экран показывает `detail` как
-есть и своих формулировок не сочиняет.
+**Порядок проверок** фиксирован — имя, среда, провайдер, идентификатор, вариант,
+название — и тексты отказов взяты дословно из таблицы контракта: экран показывает
+`detail` как есть и своих формулировок не сочиняет.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
@@ -23,7 +24,9 @@ from sqlalchemy.orm import Session
 from app.api.registry import require_registry_token
 from app.db import get_db
 from app.models.model import (
+    MODEL_RUNTIMES,
     NAME_MAX_LENGTH,
+    RUNTIME_OPENCODE,
     SOURCE_MANUAL,
     SOURCE_SYNC,
     TITLE_MAX_LENGTH,
@@ -41,15 +44,17 @@ DbSession = Annotated[Session, Depends(get_db)]
 # Тексты отказов — часть контракта: человек и фронт видят их дословно.
 NAME_REQUIRED = "Укажите имя модели"
 NAME_TOO_LONG = "Имя модели длиннее 120 символов"
+RUNTIME_REQUIRED = "Укажите среду модели: opencode или dsh"
 PROVIDER_REQUIRED = "Укажите провайдера модели"
-MODEL_ID_REQUIRED = "Укажите идентификатор модели"
+MODEL_REQUIRED = "Укажите идентификатор модели"
 VARIANT_TOO_LONG = "Вариант модели длиннее 80 символов"
 TITLE_TOO_LONG = "Название модели длиннее 120 символов"
+SYNC_BODY_INVALID = "Тело синхронизации: нужен массив models"
 SYNC_DUPLICATE = "Имя модели повторяется в синхронизации: {name}"
 NAME_TAKEN = "Модель с таким именем уже есть"
 SYNC_MODEL_UNDELETABLE = "Синхронизированную модель удаляет синхронизация"
 MODEL_NOT_FOUND = "Модель не найдена"
-BODY_INVALID = "Нужен объект модели с полями name, providerID, modelID"
+BODY_INVALID = "Нужен объект модели с полями name, runtime, provider, model"
 
 
 def _reject(detail: str) -> HTTPException:
@@ -62,8 +67,20 @@ def _text(raw: Any) -> str:
     return raw.strip() if isinstance(raw, str) else ""
 
 
-def _parse_entry(raw: Any) -> dict[str, Any]:
-    """Одна запись из тела `POST` или элемента `PUT /api/models/sync`."""
+def _runtime(raw: Any) -> str:
+    """Среда запуска модели: обязательна и только `opencode` или `dsh`."""
+    value = _text(raw)
+    if not value or value not in MODEL_RUNTIMES:
+        raise _reject(RUNTIME_REQUIRED)
+    return value
+
+
+def _parse_entry(raw: Any, runtime: str | None = None) -> dict[str, Any]:
+    """Одна запись из тела `POST` или элемента `PUT /api/models/sync`.
+
+    У синка среда задана сверху (`runtime` тела) и применяется ко всем записям:
+    поля `runtime` у элемента нет. У `POST` среда берётся из самой записи.
+    """
     if not isinstance(raw, dict):
         raise _reject(BODY_INVALID)
     name = _text(raw.get("name"))
@@ -71,12 +88,13 @@ def _parse_entry(raw: Any) -> dict[str, Any]:
         raise _reject(NAME_REQUIRED)
     if len(name) > NAME_MAX_LENGTH:
         raise _reject(NAME_TOO_LONG)
-    provider_id = _text(raw.get("providerID"))
-    if not provider_id:
+    entry_runtime = runtime if runtime is not None else _runtime(raw.get("runtime"))
+    provider = _text(raw.get("provider"))
+    if not provider:
         raise _reject(PROVIDER_REQUIRED)
-    model_id = _text(raw.get("modelID"))
-    if not model_id:
-        raise _reject(MODEL_ID_REQUIRED)
+    model = _text(raw.get("model"))
+    if not model:
+        raise _reject(MODEL_REQUIRED)
     variant = _text(raw.get("variant")) or None
     if variant is not None and len(variant) > VARIANT_MAX_LENGTH:
         raise _reject(VARIANT_TOO_LONG)
@@ -85,35 +103,40 @@ def _parse_entry(raw: Any) -> dict[str, Any]:
         raise _reject(TITLE_TOO_LONG)
     return {
         "name": name,
-        "provider_id": provider_id,
-        "model_id": model_id,
+        "runtime": entry_runtime,
+        "provider": provider,
+        "model": model,
         "variant": variant,
         "title": title,
     }
 
 
-def _parse_sync(payload: Any) -> list[dict[str, Any]]:
+def _parse_sync(payload: Any) -> tuple[str, list[dict[str, Any]]]:
     """Проверить всё тело синка до любых изменений в базе."""
-    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
-        raise _reject(BODY_INVALID)
+    if not isinstance(payload, dict):
+        raise _reject(RUNTIME_REQUIRED)
+    runtime = _runtime(payload.get("runtime"))
+    if not isinstance(payload.get("models"), list):
+        raise _reject(SYNC_BODY_INVALID)
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     for raw in payload["models"]:
-        entry = _parse_entry(raw)
+        entry = _parse_entry(raw, runtime)
         name = entry["name"]
         if name in seen:
             raise _reject(SYNC_DUPLICATE.format(name=name))
         seen.add(name)
         entries.append(entry)
-    return entries
+    return runtime, entries
 
 
 def _entry_model(entry: dict[str, Any], source: str) -> Model:
     """Строка `models` из проверенной записи."""
     return Model(
         name=entry["name"],
-        provider_id=entry["provider_id"],
-        model_id=entry["model_id"],
+        runtime=entry["runtime"],
+        provider=entry["provider"],
+        model=entry["model"],
         variant=entry["variant"],
         title=entry["title"],
         source=source,
@@ -179,7 +202,7 @@ def delete_model(model_id: int, db: DbSession) -> Response:
 @router.put(
     "/sync",
     response_model=ModelSyncResponse,
-    summary="Синхронизировать модели OpenCode",
+    summary="Синхронизировать модели рантайма",
     dependencies=[Depends(require_registry_token)],
     responses={
         status.HTTP_401_UNAUTHORIZED: {"description": "Нет токена: «Токен реестра не принят»."},
@@ -189,29 +212,65 @@ def delete_model(model_id: int, db: DbSession) -> Response:
     },
 )
 def sync_models(db: DbSession, payload: Annotated[Any, Body()] = None) -> dict[str, Any]:
-    """Заменить записи `source=sync` целиком, не трогая ручные.
+    """Заменить записи `source=sync` указанного рантайма, не трогая остальные.
 
     Всё тело проверяется до первого изменения; удаление и вставка идут одной
-    транзакцией. Имена, занятые ручными записями, не перетираются и возвращаются
-    в `skipped` в порядке присланного списка.
+    транзакцией. Ручные записи и записи других рантаймов остаются; имена, занятые
+    ими, не перетираются и возвращаются в `skipped` в порядке присланного списка.
     """
-    entries = _parse_sync(payload)
-    manual_names: set[str] = set(
-        db.scalars(select(Model.name).where(Model.source == SOURCE_MANUAL)).all()
+    runtime, entries = _parse_sync(payload)
+    blocked_names: set[str] = set(
+        db.scalars(
+            select(Model.name).where(~((Model.source == SOURCE_SYNC) & (Model.runtime == runtime)))
+        ).all()
     )
-    db.execute(delete(Model).where(Model.source == SOURCE_SYNC))
+    db.execute(delete(Model).where(Model.source == SOURCE_SYNC, Model.runtime == runtime))
     synced = 0
     skipped: list[str] = []
     for entry in entries:
-        if entry["name"] in manual_names:
+        if entry["name"] in blocked_names:
             skipped.append(str(entry["name"]))
             continue
         db.add(_entry_model(entry, SOURCE_SYNC))
         synced += 1
     db.commit()
-    return {"synced": synced, "skipped": skipped}
+    return {"runtime": runtime, "synced": synced, "skipped": skipped}
 
 
-def model_names(db: Session) -> Sequence[str]:
+def model_runtimes(db: Session) -> Mapping[str, str]:
+    """Карта «имя модели → среда запуска»: по ней процесс проверяет `model` ступени."""
+    return {
+        name: runtime
+        for name, runtime in db.execute(select(Model.name, Model.runtime)).all()
+        if name
+    }
+
+
+def model_names(db: Session) -> list[str]:
     """Имена всех моделей справочника: ими ограничен `model` ступени процесса."""
     return [name for name in db.scalars(select(Model.name).order_by(Model.name)) if name]
+
+
+__all__ = [
+    "BODY_INVALID",
+    "MODEL_NOT_FOUND",
+    "MODEL_REQUIRED",
+    "NAME_REQUIRED",
+    "NAME_TAKEN",
+    "NAME_TOO_LONG",
+    "PROVIDER_REQUIRED",
+    "RUNTIME_OPENCODE",
+    "RUNTIME_REQUIRED",
+    "SYNC_BODY_INVALID",
+    "SYNC_DUPLICATE",
+    "SYNC_MODEL_UNDELETABLE",
+    "TITLE_TOO_LONG",
+    "VARIANT_TOO_LONG",
+    "create_model",
+    "delete_model",
+    "list_models_route",
+    "model_names",
+    "model_runtimes",
+    "router",
+    "sync_models",
+]

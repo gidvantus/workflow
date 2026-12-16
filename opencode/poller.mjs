@@ -892,30 +892,38 @@ function modelOf() {
  *
  * Пустое/отсутствующее `step.model` — `{ model: null, error: null }`: поллер берёт
  * прежнюю модель по умолчанию через `modelOf()`. Непустое имя ищется точно в
- * `document.models`; не найдено — `error`, и тик завершается ошибкой без запуска
- * сессии, молчаливого отката на модель по умолчанию нет.
+ * `document.models`; запись обязана быть среды `opencode` (`runtime`), иначе — ошибка
+ * без запуска сессии и без молчаливого отката на модель по умолчанию. Для OpenCode
+ * запись превращается в `{providerID: provider, id: model, variant?}`.
  */
 export function stepModelOf(step, models) {
   const name = step && typeof step.model === 'string' ? step.model.trim() : ''
   if (name === '') return { name: null, model: null, error: null }
+  const stepId = step && step.id !== undefined && step.id !== null ? String(step.id) : ''
   const list = Array.isArray(models) ? models : []
   const entry = list.find((row) =>
     row && typeof row === 'object' && typeof row.name === 'string' && row.name.trim() === name)
-  const stepId = step && step.id !== undefined && step.id !== null ? String(step.id) : ''
   if (!entry) {
     return {
       name,
       model: null,
-      error: 'модель ступени «' + stepId + '» не найдена в справочнике: ' + name,
+      error: 'Модель ступени ' + stepId + ' не найдена в справочнике: ' + name,
     }
   }
-  const providerID = typeof entry.providerID === 'string' ? entry.providerID.trim() : ''
-  const modelID = typeof entry.modelID === 'string' ? entry.modelID.trim() : ''
+  if (entry.runtime !== 'opencode') {
+    return {
+      name,
+      model: null,
+      error: 'Модель ступени ' + stepId + ' не подходит среде opencode: ' + name,
+    }
+  }
+  const providerID = typeof entry.provider === 'string' ? entry.provider.trim() : ''
+  const modelID = typeof entry.model === 'string' ? entry.model.trim() : ''
   if (!providerID || !modelID) {
     return {
       name,
       model: null,
-      error: 'модель ступени «' + stepId + '» в справочнике без провайдера или идентификатора: ' + name,
+      error: 'Модель ступени ' + stepId + ' не найдена в справочнике: ' + name,
     }
   }
   const model = { providerID, id: modelID }

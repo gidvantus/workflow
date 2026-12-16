@@ -32,6 +32,26 @@ const TOKEN = 'secret-registry-token'
 // значит, файл обязан измениться. Ключи бота и портов веб не знает.
 const webDocument = (repo) => ({
   version: 2,
+  models: [
+    {
+      name: 'dsh/anthropic/claude',
+      runtime: 'dsh',
+      provider: 'anthropic',
+      model: 'claude',
+      variant: null,
+      title: 'Claude DSH',
+      source: 'sync',
+    },
+    {
+      name: 'opencode/opencode/glm-4.6',
+      runtime: 'opencode',
+      provider: 'opencode',
+      model: 'glm-4.6',
+      variant: null,
+      title: 'GLM-4.6',
+      source: 'sync',
+    },
+  ],
   projects: [
     {
       id: 'vahta',
@@ -177,6 +197,10 @@ check('порт остался локальным', [cacheDepartment().frontendP
 check('бот остался локальным', cacheDepartment().telegram, { token: 'bot-token', chatId: 1 })
 check('areas остались локальными', cacheDepartment().areas, { backend: ['backend/'], frontend: ['frontend/'] })
 check('default остался локальным', readCache().default, 'vahta')
+check('модели из веба доехали до кеша', readCache().models.map((model) => model.name), [
+  'dsh/anthropic/claude',
+  'opencode/opencode/glm-4.6',
+])
 check('синхронизация отмечена удачной', status.registrySync.ok, true)
 check('ревизия — короткий отпечаток', /^[0-9a-f]{12}$/.test(status.registrySync.revision), true)
 check('локальные ключи названы в статусе', status.registrySync.localKeys.includes('vahta.departments[development].telegram'), true)

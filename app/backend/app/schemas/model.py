@@ -9,19 +9,21 @@ from pydantic import BaseModel
 
 
 class ModelItem(BaseModel):
-    """Строка `GET /api/models`: запись справочника и её источник."""
+    """Строка `GET /api/models`: запись справочника, её среда и источник."""
 
     id: int
     name: str
-    providerID: str
-    modelID: str
+    runtime: str
+    provider: str
+    model: str
     variant: str | None
     title: str
     source: str
 
 
 class ModelSyncResponse(BaseModel):
-    """Ответ синка: сколько записей легло в справочник и какие имена заняты ручными."""
+    """Ответ синка: рантайм, сколько записей легло и какие имена заняты чужими."""
 
+    runtime: str
     synced: int
     skipped: list[str]

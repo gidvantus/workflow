@@ -1184,9 +1184,10 @@ function modelRegistry(root, stepModel) {
       }],
     }],
     models: [{
-      name: 'claude-opus-fast',
-      providerID: 'anthropic',
-      modelID: 'claude-opus-4-1',
+      name: 'opencode/anthropic/claude-opus-4-1',
+      runtime: 'opencode',
+      provider: 'anthropic',
+      model: 'claude-opus-4-1',
       variant: 'fast',
       title: 'Claude Opus 4.1',
       source: 'manual',
@@ -1209,7 +1210,7 @@ test('модель ступени: выбранная из справочник�
     globalThis.fetch = routedFetch(journal)
 
     const registry = path.join(root, 'projects.json')
-    fs.writeFileSync(registry, JSON.stringify(modelRegistry(root, 'claude-opus-fast')))
+    fs.writeFileSync(registry, JSON.stringify(modelRegistry(root, 'opencode/anthropic/claude-opus-4-1')))
     const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir, force: true })
 
     assert.equal(summary.errors, 0)
@@ -1262,6 +1263,46 @@ test('модель ступени: неизвестное имя — ошибк�
   }
 })
 
+test('модель ступени: модель DSH — ошибка тика без запуска сессии OpenCode', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-model-dsh-'))
+  const originalFetch = globalThis.fetch
+  const savedUser = process.env.USERPROFILE
+  const savedHome = process.env.HOME
+  const journal = []
+  try {
+    const configDir = path.join(root, 'config')
+    writeAgentProfiles(configDir, ['dev-backend'])
+    const home = fakeServiceHome(root)
+    process.env.USERPROFILE = home
+    process.env.HOME = home
+    globalThis.fetch = routedFetch(journal)
+
+    const registry = path.join(root, 'projects.json')
+    const document = modelRegistry(root, 'dsh/anthropic/claude')
+    document.models.push({
+      name: 'dsh/anthropic/claude',
+      runtime: 'dsh',
+      provider: 'anthropic',
+      model: 'claude',
+      variant: null,
+      title: 'Claude DSH',
+      source: 'sync',
+    })
+    fs.writeFileSync(registry, JSON.stringify(document))
+    const summary = await tick({ registry, state: path.join(root, 'poller.json'), configDir, force: true })
+
+    assert.equal(summary.errors, 1)
+    assert.equal(summary.projects[0].status, 'error')
+    assert.match(summary.projects[0].note, /не подходит среде opencode: dsh\/anthropic\/claude/)
+    assert.equal(journal.filter((call) => call.url.startsWith('http://service.test')).length, 0)
+  } finally {
+    process.env.USERPROFILE = savedUser
+    process.env.HOME = savedHome
+    globalThis.fetch = originalFetch
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('модель ступени: пустая/отсутствующая — прежний modelOf()', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-tick-model-default-'))
   const originalFetch = globalThis.fetch
@@ -1296,8 +1337,12 @@ test('модель ступени: пустая/отсутствующая — �
     const oldRegistry = JSON.parse(fs.readFileSync(registry, 'utf8'))
     delete oldRegistry.models
     fs.writeFileSync(registry, JSON.stringify(oldRegistry))
-    assert.deepEqual(stepModelOf({ id: 's', model: 'x' }, oldRegistry.models).error, 'модель ступени «s» не найдена в справочнике: x')
+    assert.deepEqual(stepModelOf({ id: 's', model: 'x' }, oldRegistry.models).error, 'Модель ступени s не найдена в справочнике: x')
     assert.equal(stepModelOf({ id: 's', model: null }, undefined).model, null)
+    assert.deepEqual(
+      stepModelOf({ id: 's', model: 'opencode/p/m' }, [{ name: 'opencode/p/m', runtime: 'opencode', provider: 'p', model: 'm', variant: null }]).model,
+      { providerID: 'p', id: 'm' },
+    )
   } finally {
     process.env.USERPROFILE = savedUser
     process.env.HOME = savedHome

@@ -9,8 +9,8 @@
 // возвращает в `skipped`.
 //
 // Отбор моделей: только `enabled !== false` и `type === 'chat'`. Имя записи —
-// `providerID/modelID`; подпись — название модели OpenCode или само имя; вариант
-// всегда `null` (варианты в отдельные записи не разворачиваются).
+// `opencode/<providerID>/<modelID>`; среда — `opencode`, провайдер и модель —
+// из OpenCode, подпись — название модели или имя; вариант всегда `null`.
 //
 // Запуск:
 //   node opencode/models.mjs
@@ -124,9 +124,16 @@ export function toSyncModel(raw) {
   const rawId = raw.modelID !== undefined ? raw.modelID : raw.id
   const modelID = typeof rawId === 'string' ? rawId.trim() : ''
   if (!providerID || !modelID) return null
-  const name = providerID + '/' + modelID
+  const name = 'opencode/' + providerID + '/' + modelID
   const title = typeof raw.name === 'string' && raw.name.trim() !== '' ? raw.name.trim() : name
-  return { name, providerID, modelID, variant: null, title }
+  return {
+    name,
+    runtime: 'opencode',
+    provider: providerID,
+    model: modelID,
+    variant: null,
+    title,
+  }
 }
 
 /** Снимок справочника из ответа `GET /api/model`: отобрать годные и убрать повторы имён. */
@@ -210,7 +217,7 @@ async function runSync(options) {
     const response = await requestJson(result.syncUrl, {
       method: 'PUT',
       headers,
-      body: JSON.stringify({ models }),
+      body: JSON.stringify({ runtime: 'opencode', models }),
     })
     if (!response.ok) {
       const detail = response.body && typeof response.body.detail === 'string'

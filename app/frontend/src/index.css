@@ -5748,7 +5748,19 @@ body {
 
 .table__head--model,
 .row--model {
-  grid-template-columns: minmax(0, 1.9fr) minmax(0, 1.6fr) 5.5rem 8.5rem 6.5rem;
+  grid-template-columns: minmax(0, 1.8fr) 5.25rem minmax(0, 1.5fr) 5rem 8.5rem 6.5rem;
+}
+
+.model-runtime {
+  margin: 0;
+  min-width: 0;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .model-variant {
@@ -5803,6 +5815,34 @@ body {
   line-height: 1.5;
   color: var(--muted);
   border-top: 1px solid var(--line);
+}
+
+/* Выпадающий список формы: вид и поведение те же, что у поля ввода. */
+.field__select {
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: var(--ink);
+  background-color: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.field__select[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.field__select:disabled {
+  color: var(--muted);
+  background-color: var(--shell);
+  cursor: not-allowed;
+}
+
+.field__select:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
 .proc-step__model {

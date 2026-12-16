@@ -1,9 +1,10 @@
-"""Справочник моделей: таблица `models` с уникальным именем.
+"""Справочник моделей: таблица `models` с уникальным именем и средой запуска.
 
 Ревизия аддитивная: существующие таблицы и процессы не меняются. Запись хранит
-имя для ступени процесса (`name`, уникально), провайдера и идентификатор для
-OpenCode (`provider_id`, `model_id`), необязательный вариант (`variant`), подпись
-(`title`) и источник (`source`: `sync` — пришла синхронизация, `manual` — заведена
+имя для ступени процесса (`name`, уникально), среду запуска (`runtime`: `opencode`
+или `dsh`), провайдера и идентификатор (`provider`, `model` — `Text` без
+произвольного предела длины), необязательный вариант (`variant`), подпись (`title`)
+и источник (`source`: `sync` — пришла синхронизация рантайма, `manual` — заведена
 человеком). `downgrade` снимает таблицу **с содержимым**: ручные модели придётся
 завести снова, а сохранённые процессы с `steps[].model` после отката не пройдут
 проверку ссылки на справочник — это названная потеря, а не тихая.
@@ -32,8 +33,9 @@ def upgrade() -> None:
         "models",
         sa.Column("id", sa.Integer(), primary_key=True),
         sa.Column("name", sa.String(120), nullable=False),
-        sa.Column("provider_id", sa.Text(), nullable=False),
-        sa.Column("model_id", sa.Text(), nullable=False),
+        sa.Column("runtime", sa.String(20), nullable=False, server_default="opencode"),
+        sa.Column("provider", sa.Text(), nullable=False),
+        sa.Column("model", sa.Text(), nullable=False),
         sa.Column("variant", sa.String(80), nullable=True),
         sa.Column("title", sa.String(120), nullable=False),
         sa.Column("source", sa.String(20), nullable=False, server_default="manual"),

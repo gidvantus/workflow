@@ -1,19 +1,33 @@
 /**
  * Клиент раздела «Модели»: общий справочник моделей для ступеней процесса.
  *
- * Запись справочника одна на всё приложение: `source: 'sync'` приходит из OpenCode
- * машинной синхронизацией, `source: 'manual'` заводит и удаляет человек. Фронт
- * показывает список, создаёт ручные записи и удаляет их; синк из UI не запускается.
+ * Запись справочника одна на всё приложение и несёт среду запуска (`runtime`):
+ * `opencode` — локальный OpenCode, `dsh` — диспетчер DSH. `source: 'sync'` приходит
+ * из синхронизации своего рантайма, `source: 'manual'` заводит и удаляет человек.
+ * Фронт показывает список, создаёт ручные записи и удаляет их; синк из UI не
+ * запускается.
  *
- * Тело `POST` — только `name`, `providerID`, `modelID`, `variant`, `title`: источник
- * и id назначает сервер. Тексты отказов приходят в `detail` и показываются дословно.
+ * Тело `POST` — только `name`, `runtime`, `provider`, `model`, `variant`, `title`:
+ * источник и id назначает сервер. Тексты отказов приходят в `detail` и показываются
+ * дословно.
  */
 
 import { ApiError, UNREACHABLE_TEXT, isRecord, readDetail, readJson, send } from './http';
 
 const MODELS_URL = '/api/models';
 
-/** Источник записи справочника: из OpenCode или заведена вручную. */
+/** Среда запуска модели: локальный OpenCode или диспетчер DSH. */
+export type ModelRuntime = 'opencode' | 'dsh';
+
+export const MODEL_RUNTIMES: ModelRuntime[] = ['opencode', 'dsh'];
+
+/** Подписи сред для окна «Новая модель» и подсказок. */
+export const MODEL_RUNTIME_TITLES: Record<ModelRuntime, string> = {
+  opencode: 'opencode — OpenCode',
+  dsh: 'dsh — DSH',
+};
+
+/** Источник записи справочника: из синка рантайма или заведена вручную. */
 export type ModelSource = 'sync' | 'manual';
 
 /** Запись справочника в ответах `/api/models`. */
@@ -21,10 +35,12 @@ export type Model = {
   id: number;
   /** Имя записи: его выбирает ступень процесса (`steps[].model`). */
   name: string;
-  /** Провайдер OpenCode. */
-  providerID: string;
+  /** Среда запуска: модель ступени обязана совпадать со средой её агента. */
+  runtime: ModelRuntime;
+  /** Провайдер среды. */
+  provider: string;
   /** Идентификатор модели у провайдера. */
-  modelID: string;
+  model: string;
   /** Необязательный вариант (`high`, `fast`); `null` — без варианта. */
   variant: string | null;
   /** Подпись для экрана; при пустом названии равно имени. */
@@ -35,11 +51,16 @@ export type Model = {
 /** Тело `POST /api/models`: только поля записи, без id и источника. */
 export type ModelCreateInput = {
   name: string;
-  providerID: string;
-  modelID: string;
+  runtime: ModelRuntime;
+  provider: string;
+  model: string;
   variant?: string;
   title?: string;
 };
+
+function readRuntime(value: unknown): ModelRuntime | null {
+  return value === 'opencode' || value === 'dsh' ? value : null;
+}
 
 function readSource(value: unknown): ModelSource {
   return value === 'sync' ? 'sync' : 'manual';
@@ -49,20 +70,23 @@ function readModel(payload: unknown): Model | null {
   if (!isRecord(payload)) {
     return null;
   }
-  const { id, name, providerID, modelID, variant, title } = payload;
+  const { id, name, provider, model, variant, title } = payload;
+  const runtime = readRuntime(payload.runtime);
   if (
     typeof id !== 'number' ||
     typeof name !== 'string' ||
-    typeof providerID !== 'string' ||
-    typeof modelID !== 'string'
+    typeof provider !== 'string' ||
+    typeof model !== 'string' ||
+    runtime === null
   ) {
     return null;
   }
   return {
     id,
     name,
-    providerID,
-    modelID,
+    runtime,
+    provider,
+    model,
     variant: typeof variant === 'string' && variant !== '' ? variant : null,
     title: typeof title === 'string' && title !== '' ? title : name,
     source: readSource(payload.source),

@@ -183,10 +183,12 @@ node opencode/sync.mjs --config-dir D:\opencode-config
 OpenCode) просто не прикрепляются.
 
 **Модель ступени.** Если у ступени задано `model` (имя записи справочника
-`models` верхнего уровня `projects.json`), поллер ищет её там и передаёт
-дочерней сессии `model: {providerID, id: modelID}` (плюс `variant`, если задан).
-Неизвестное имя — `status: "error"` с заметкой «не найдена в справочнике» и без
-запуска сессии: молчаливого отката на модель по умолчанию нет. Пустое или
+`models` верхнего уровня `projects.json`), поллер ищет её там, требует
+`runtime === "opencode"` и передаёт дочерней сессии
+`model: {providerID: provider, id: model, variant?}` (плюс `variant`, если задан).
+Неизвестное имя — `status: "error"` с заметкой «не найдена в справочнике», модель
+другого рантайма (например DSH) — «не подходит среде opencode»; в обоих случаях
+сессия не запускается и молчаливого отката на модель по умолчанию нет. Пустое или
 отсутствующее `model` — прежнее поведение (`DEFAULT_MODEL`/`PIPELINE_MODEL`
 через `modelOf()`); сессия диспетчера всегда берёт модель по умолчанию.
 
@@ -333,10 +335,15 @@ DSH). Адрес сервера OpenCode — `~/.local/state/opencode/service.js
 `--service`) и отправляет снимок в `PUT <origin>/api/models/sync` с заголовком
 `X-Registry-Token`. Адрес и токен веба — те же, что у `sync.mjs` (`resolveSettings`).
 Берутся только модели с `enabled !== false` и `type === 'chat'`; имя записи —
-`providerID/modelID`, подпись — название модели OpenCode или само имя, вариант всегда
-`null` (варианты в отдельные записи не разворачиваются). Синк заменяет только записи
-`source=sync`; ручные записи веба остаются, а имена, занятые ими, сервер возвращает в
-`skipped`. Повторный запуск при том же ответе OpenCode идемпотентен.
+`opencode/<providerID>/<modelID>`, среда — `runtime: "opencode"`, провайдер и модель —
+`provider`/`model`, подпись — название модели OpenCode или само имя, вариант всегда
+`null` (варианты в отдельные записи не разворачиваются). Тело синка —
+`{runtime: "opencode", models: [...]}`. Синк заменяет только записи `source=sync`
+среды `opencode`; ручные записи и записи DSH веба остаются, а имена, занятые ими,
+сервер возвращает в `skipped`. Повторный запуск при том же ответе OpenCode
+идемпотентен. Каталог DSH синхронизирует сам диспетчер (`plugins/dev-department.mjs`)
+через `ctx.llm.listProviders()/listModels()` с `runtime: "dsh"` и именами
+`dsh/<provider>/<model>` — не чаще раза в 5 минут.
 
 ```bash
 node opencode/models.mjs                  # один синк

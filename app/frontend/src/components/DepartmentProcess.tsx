@@ -374,7 +374,8 @@ export default function DepartmentProcess({
       setSaved({ kind: 'saved', revision: body.revision > 0 ? body.revision : null });
       onProcessSaved?.();
     } catch (failure) {
-      // Отказ висит до следующего сохранения, введённое не сбрасывается.
+      // Отказ сохранения — документ не сохранён: статус «Не сохранено», введённое не сбрасывается.
+      setSaved({ kind: 'dirty' });
       setError(failure instanceof ApiError ? failure.message : UNREACHABLE_TEXT);
     } finally {
       setSaving(false);
@@ -589,6 +590,19 @@ export default function DepartmentProcess({
             const agentColor = (step.agent === null ? dispatcher?.color : agent?.color) ?? 'slate';
             const agentTitle = step.agent === null ? 'Диспетчер' : (agent?.title ?? step.agent);
             const agentCode = step.agent ?? 'dsh';
+            // Среда ступени: `null`/`dsh` — диспетчер DSH, иначе среда агента. Ступень
+            // выбирает только модели своей среды; сохранённое чужое значение показывается
+            // неактивной опцией «не подходит среде».
+            const stepRuntime =
+              step.agent === null || step.agent === 'dsh'
+                ? 'dsh'
+                : (agent?.runtime ?? 'dsh');
+            const compatibleModels = models.filter((model) => model.runtime === stepRuntime);
+            const savedModel =
+              step.model === null ? null : (models.find((model) => model.name === step.model) ?? null);
+            const savedModelMissing = step.model !== null && savedModel === null;
+            const savedModelOtherRuntime =
+              savedModel !== null && savedModel.runtime !== stepRuntime;
             return (
               <li
                 className={!step.enabled ? 'proc-step proc-step--off' : 'proc-step'}
@@ -690,40 +704,42 @@ export default function DepartmentProcess({
                       ))}
                     </select>
                   </span>
-                  {step.kind === 'session' && (
-                    <label className="proc-step__model">
-                      <span>Модель</span>
-                      <select
-                        data-testid="process-step-model"
-                        aria-label={`Модель ступени «${step.title}»`}
-                        value={step.model ?? ''}
-                        onChange={(event) =>
-                          edit(
-                            withStep(document, index, {
-                              model: event.target.value === '' ? null : event.target.value,
-                            }),
-                          )
-                        }
-                      >
-                        <option value="" data-testid="process-step-model-none">
-                          — по умолчанию —
+                  <label className="proc-step__model">
+                    <span>Модель</span>
+                    <select
+                      data-testid="process-step-model"
+                      aria-label={`Модель ступени «${step.title}»`}
+                      value={step.model ?? ''}
+                      onChange={(event) =>
+                        edit(
+                          withStep(document, index, {
+                            model: event.target.value === '' ? null : event.target.value,
+                          }),
+                        )
+                      }
+                    >
+                      <option value="" data-testid="process-step-model-none">
+                        — по умолчанию —
+                      </option>
+                      {compatibleModels.map((model) => (
+                        <option key={model.id} value={model.name}>
+                          {model.title === model.name
+                            ? model.name
+                            : `${model.title} — ${model.name}`}
                         </option>
-                        {models.map((model) => (
-                          <option key={model.id} value={model.name}>
-                            {model.title === model.name
-                              ? model.name
-                              : `${model.title} — ${model.name}`}
-                          </option>
-                        ))}
-                        {step.model !== null &&
-                          !models.some((model) => model.name === step.model) && (
-                            <option value={step.model} disabled>
-                              {`${step.model} — нет в справочнике`}
-                            </option>
-                          )}
-                      </select>
-                    </label>
-                  )}
+                      ))}
+                      {savedModelMissing && step.model !== null && (
+                        <option value={step.model} disabled>
+                          {`${step.model} — нет в справочнике`}
+                        </option>
+                      )}
+                      {savedModelOtherRuntime && step.model !== null && (
+                        <option value={step.model} disabled>
+                          {`${step.model} — не подходит среде`}
+                        </option>
+                      )}
+                    </select>
+                  </label>
                 </span>
 
                 <span className="proc-step__extra">

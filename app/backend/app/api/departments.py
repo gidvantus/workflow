@@ -57,7 +57,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.models import model_names
+from app.api.models import model_runtimes
 from app.api.projects import PROJECT_NOT_FOUND, _get_alive_project
 from app.api.registry import (
     PUBLISH_REFUSED,
@@ -375,16 +375,17 @@ def _role_codes(db: Session) -> list[str]:
     return [code for code in db.scalars(statement) if code]
 
 
-def _process_agent_codes(db: Session) -> list[str]:
-    """Коды живых агентов: ими ограничен `agent` ступени.
+def _process_agent_runtimes(db: Session) -> dict[str, str]:
+    """Карта «код живого агента → среда запуска»: ею ограничен `agent` ступени.
 
     Агент с удалённой или несуществующей строкой не принимается: ступень молча ждала бы
     гостя, которого нет. Включённость здесь не проверяется — выключенный агент допустим
     кодом ступени, но ступень в этом случае остаётся за диспетчером (правило плагина).
-    Порядок — по `id`, как у `GET /api/agents`.
+    Среда агента задаёт среду ступени для проверки модели (`opencode`/`http`, у
+    `null`/`dsh` — `dsh`). Порядок — по `id`, как у `GET /api/agents`.
     """
     agents = db.scalars(select(Agent).where(Agent.deleted_at.is_(None)).order_by(Agent.id)).all()
-    return [agent.code for agent in agents if agent.code]
+    return {agent.code: agent.runtime for agent in agents if agent.code}
 
 
 @router.get(
@@ -660,7 +661,7 @@ def save_process(
     department = _get_alive_department(db, department_id)
     try:
         document = validate_process_document(
-            payload, _role_codes(db), _process_agent_codes(db), model_names(db)
+            payload, _role_codes(db), _process_agent_runtimes(db), model_runtimes(db)
         )
     except ProcessError as error:
         raise _reject(str(error)) from None

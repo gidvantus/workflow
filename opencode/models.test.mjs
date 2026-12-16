@@ -125,21 +125,25 @@ check('успех', result.json.ok, true)
 check('получено моделей после фильтра и дедупликации', result.json.fetched, 2)
 check('запрос к сервису был', serviceRequests > 0, true)
 check('запрос к вебу один', webRequests.length, 1)
+check('среда синка в теле', webRequests[0].body.runtime, 'opencode')
 check('путь веба и метод', [webRequests[0].method, webRequests[0].url], ['PUT', '/api/models/sync'])
 check('токен реестра передан', webRequests[0].headers['x-registry-token'], TOKEN)
 check('тело синка', webRequests[0].body, {
+  runtime: 'opencode',
   models: [
     {
-      name: 'anthropic/claude-opus-4-1',
-      providerID: 'anthropic',
-      modelID: 'claude-opus-4-1',
+      name: 'opencode/anthropic/claude-opus-4-1',
+      runtime: 'opencode',
+      provider: 'anthropic',
+      model: 'claude-opus-4-1',
       variant: null,
       title: 'Claude Opus 4.1',
     },
     {
-      name: 'opencode/glm-4.6',
-      providerID: 'opencode',
-      modelID: 'glm-4.6',
+      name: 'opencode/opencode/glm-4.6',
+      runtime: 'opencode',
+      provider: 'opencode',
+      model: 'glm-4.6',
       variant: null,
       title: 'GLM-4.6',
     },
@@ -168,8 +172,8 @@ result = await run([...baseArgs, '--dry-run'])
 check('код возврата 0', result.status, 0)
 check('предпросмотр', result.json.dryRun, true)
 check('модели названы', result.json.models.map((model) => model.name), [
-  'anthropic/claude-opus-4-1',
-  'opencode/glm-4.6',
+  'opencode/anthropic/claude-opus-4-1',
+  'opencode/opencode/glm-4.6',
 ])
 check('в веб ничего не отправлено', webRequests.length, beforeDry)
 

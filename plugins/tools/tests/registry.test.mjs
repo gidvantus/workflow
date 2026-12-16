@@ -445,9 +445,9 @@ check(
 console.log('\n=== модели на верхнем уровне документа ===')
 const withModels = good()
 withModels.models = [
-  { name: 'opencode/glm-4.6', providerID: 'opencode', modelID: 'glm-4.6', title: 'GLM-4.6', source: 'sync' },
-  { name: 'claude-opus-fast', providerID: 'anthropic', modelID: 'claude-opus-4-1', variant: 'fast', source: 'manual' },
-  { name: 'no-provider', modelID: 'x' },
+  { name: 'opencode/opencode/glm-4.6', runtime: 'opencode', provider: 'opencode', model: 'glm-4.6', title: 'GLM-4.6', source: 'sync' },
+  { name: 'dsh/anthropic/claude', runtime: 'dsh', provider: 'anthropic', model: 'claude', variant: 'high', source: 'manual' },
+  { name: 'no-runtime', provider: 'p', model: 'm' },
 ]
 const parsedModels = registry.parseRegistry(withModels)
 check(
@@ -455,17 +455,19 @@ check(
   parsedModels.document.models,
   [
     {
-      name: 'claude-opus-fast',
-      providerID: 'anthropic',
-      modelID: 'claude-opus-4-1',
-      variant: 'fast',
-      title: 'claude-opus-fast',
+      name: 'dsh/anthropic/claude',
+      runtime: 'dsh',
+      provider: 'anthropic',
+      model: 'claude',
+      variant: 'high',
+      title: 'dsh/anthropic/claude',
       source: 'manual',
     },
     {
-      name: 'opencode/glm-4.6',
-      providerID: 'opencode',
-      modelID: 'glm-4.6',
+      name: 'opencode/opencode/glm-4.6',
+      runtime: 'opencode',
+      provider: 'opencode',
+      model: 'glm-4.6',
       variant: null,
       title: 'GLM-4.6',
       source: 'sync',
@@ -478,16 +480,27 @@ check(
   registry.overlay(parsedModels.document, good()).document.models.length,
   2,
 )
+const projectModels = registry.projectFields(
+  parsedModels.document.projects[0],
+  parsedModels.document.agents,
+  parsedModels.document.models,
+)
+check(
+  'projectFields пробрасывает модели проекта рядом с агентами',
+  projectModels.models.map((model) => model.name),
+  ['dsh/anthropic/claude', 'opencode/opencode/glm-4.6'],
+)
+check('projectFields без справочника — models пустой', registry.projectFields(good().projects[0]).models, [])
 const withStepModel = good()
 withStepModel.projects[0].departments[0].process = {
   version: 4,
   tags: ['ready-for-dev'],
-  steps: [{ id: 'dev', model: 'claude-opus-fast', when: ['ready-for-dev'] }],
+  steps: [{ id: 'dev', model: 'dsh/anthropic/claude', when: ['ready-for-dev'] }],
 }
 check(
   'steps[].model доезжает до projects.json',
   registry.parseRegistry(withStepModel).document.projects[0].departments[0].process.steps[0].model,
-  'claude-opus-fast',
+  'dsh/anthropic/claude',
 )
 
 fs.rmSync(sandbox, { recursive: true, force: true })

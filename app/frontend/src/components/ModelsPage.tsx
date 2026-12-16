@@ -80,7 +80,7 @@ export default function ModelsPage(): JSX.Element {
           <div>
             <h1 className="page-head__title">Модели</h1>
             <p className="page-head__sub">
-              Модели для ступеней процесса: записи из локального OpenCode и ручные.
+              Модели для ступеней процесса: записи из OpenCode и DSH и ручные.
             </p>
           </div>
           <button
@@ -99,7 +99,7 @@ export default function ModelsPage(): JSX.Element {
             <span className="card__meta">
               {models === null
                 ? ''
-                : `${modelsCount(models.length)} · ${syncCount} из OpenCode, ${manualCount} вручную`}
+                : `${modelsCount(models.length)} · ${syncCount} из синхронизации, ${manualCount} вручную`}
             </span>
           </div>
 
@@ -135,8 +135,8 @@ export default function ModelsPage(): JSX.Element {
                 Пока нет моделей
               </p>
               <p className="state__hint">
-                Синхронизация принесёт модели локального OpenCode в течение 5 минут. Вручную
-                заводят модель с нужным вариантом или названием — кнопкой „Добавить модель“.
+                Синхронизация принесёт модели OpenCode и DSH в течение 5 минут. Вручную заводят
+                модель с нужным вариантом или названием — кнопкой „Добавить модель“.
               </p>
             </div>
           )}
@@ -145,6 +145,7 @@ export default function ModelsPage(): JSX.Element {
             <>
               <div className="table__head table__head--model" role="presentation">
                 <span>Модель</span>
+                <span>Среда</span>
                 <span>Провайдер / модель</span>
                 <span>Вариант</span>
                 <span>Источник</span>
@@ -152,7 +153,7 @@ export default function ModelsPage(): JSX.Element {
               </div>
               <ul className="table__body" data-testid="models-list">
                 {models.map((model) => {
-                  const providerModel = `${model.providerID}/${model.modelID}`;
+                  const providerModel = `${model.provider}/${model.model}`;
                   return (
                     <li
                       className="row row--model"
@@ -165,6 +166,9 @@ export default function ModelsPage(): JSX.Element {
                         <p className="row__name">{model.title}</p>
                         <p className="row__code">{model.name}</p>
                       </div>
+                      <p className="model-runtime" data-testid="model-row-runtime">
+                        {model.runtime}
+                      </p>
                       <p className="row__repo">{providerModel}</p>
                       <p
                         className={
@@ -202,8 +206,9 @@ export default function ModelsPage(): JSX.Element {
                 })}
               </ul>
               <p className="models-note">
-                Синхронизация обновляет только записи из OpenCode; ручные она не трогает. Удалить
-                можно только ручную модель — синхронизированная уйдёт, когда пропадёт в OpenCode.
+                Синхронизация обновляет только записи своего рантайма — из OpenCode или из DSH;
+                ручные она не трогает. Удалить можно только ручную модель — синхронизированная
+                уйдёт, когда пропадёт в своём рантайме.
               </p>
             </>
           )}

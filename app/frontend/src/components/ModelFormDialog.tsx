@@ -1,35 +1,45 @@
 /**
  * Окно «Новая модель»: добавление ручной записи справочника.
  *
- * Поля — ровно те, что принимает `POST /api/models`: имя, провайдер, идентификатор,
- * вариант и название. Обязательные (`name`, `providerID`, `modelID`) проверяются до
- * отправки текстами контракта; пустые вариант и название в тело не попадают.
- * Отказ сервера (`409` дубль имени, `422` поля) показывается из `detail` дословно.
- * Пока запрос в полёте, все поля и обе кнопки выключены.
+ * Поля — ровно те, что принимает `POST /api/models`: имя, среда запуска (`opencode`
+ * или `dsh`), провайдер, идентификатор модели, вариант и название. Обязательные
+ * (`name`, `runtime`, `provider`, `model`) проверяются до отправки текстами контракта;
+ * пустые вариант и название в тело не попадают. Отказ сервера (`409` дубль имени,
+ * `422` поля) показывается из `detail` дословно. Пока запрос в полёте, все поля и
+ * обе кнопки выключены.
  */
 
 import { useId, useState, type FormEvent } from 'react';
 
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
-import { createModel, type Model } from '../api/models';
+import {
+  MODEL_RUNTIMES,
+  MODEL_RUNTIME_TITLES,
+  createModel,
+  type Model,
+  type ModelRuntime,
+} from '../api/models';
 import Dialog from './Dialog';
 
 const NAME_MAX_LENGTH = 120;
 const VARIANT_MAX_LENGTH = 80;
 const TITLE_MAX_LENGTH = 120;
 
-type InvalidField = 'name' | 'providerID' | 'modelID' | 'variant' | 'title' | null;
+type InvalidField = 'name' | 'runtime' | 'provider' | 'model' | 'variant' | 'title' | null;
 
 function invalidFieldFor(text: string): InvalidField {
   const lower = text.toLowerCase();
   if (lower.includes('имя') || lower.includes('имен')) {
     return 'name';
   }
+  if (lower.includes('сред')) {
+    return 'runtime';
+  }
   if (lower.includes('провайдер')) {
-    return 'providerID';
+    return 'provider';
   }
   if (lower.includes('идентификатор')) {
-    return 'modelID';
+    return 'model';
   }
   if (lower.includes('вариант')) {
     return 'variant';
@@ -49,8 +59,9 @@ type ModelFormDialogProps = {
 export default function ModelFormDialog({ onClose, onSaved }: ModelFormDialogProps): JSX.Element {
   const formId = useId();
   const [name, setName] = useState('');
-  const [providerID, setProviderID] = useState('');
-  const [modelID, setModelID] = useState('');
+  const [runtime, setRuntime] = useState<ModelRuntime>('opencode');
+  const [provider, setProvider] = useState('');
+  const [model, setModel] = useState('');
   const [variant, setVariant] = useState('');
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
@@ -64,8 +75,8 @@ export default function ModelFormDialog({ onClose, onSaved }: ModelFormDialogPro
       return;
     }
     const trimmedName = name.trim();
-    const trimmedProvider = providerID.trim();
-    const trimmedModel = modelID.trim();
+    const trimmedProvider = provider.trim();
+    const trimmedModel = model.trim();
     if (trimmedName === '') {
       setErrorText('Укажите имя модели');
       return;
@@ -85,8 +96,9 @@ export default function ModelFormDialog({ onClose, onSaved }: ModelFormDialogPro
       const trimmedTitle = title.trim();
       const saved = await createModel({
         name: trimmedName,
-        providerID: trimmedProvider,
-        modelID: trimmedModel,
+        runtime,
+        provider: trimmedProvider,
+        model: trimmedModel,
         ...(trimmedVariant !== '' ? { variant: trimmedVariant } : {}),
         ...(trimmedTitle !== '' ? { title: trimmedTitle } : {}),
       });
@@ -146,7 +158,32 @@ export default function ModelFormDialog({ onClose, onSaved }: ModelFormDialogPro
             data-testid="model-form-name"
           />
           <span className="field__hint">
-            Имя, по которому модель выбирается на ступени процесса; уникально в справочнике.
+            Уникальное имя записи. Им модель выбирается на ступени процесса.
+          </span>
+        </div>
+
+        <div className="field">
+          <label className="field__label" htmlFor={`${formId}-runtime`}>
+            Среда
+          </label>
+          <select
+            className="field__select"
+            id={`${formId}-runtime`}
+            value={runtime}
+            disabled={busy}
+            aria-invalid={invalidField === 'runtime'}
+            onChange={(event) => setRuntime(event.target.value as ModelRuntime)}
+            data-testid="model-form-runtime"
+          >
+            {MODEL_RUNTIMES.map((option) => (
+              <option key={option} value={option}>
+                {MODEL_RUNTIME_TITLES[option]}
+              </option>
+            ))}
+          </select>
+          <span className="field__hint">
+            Кто запускает модель: OpenCode или DSH. Ступень сможет выбрать только модели среды
+            своего агента.
           </span>
         </div>
 
@@ -160,12 +197,16 @@ export default function ModelFormDialog({ onClose, onSaved }: ModelFormDialogPro
             type="text"
             autoComplete="off"
             required
-            value={providerID}
+            value={provider}
             disabled={busy}
-            aria-invalid={invalidField === 'providerID'}
-            onChange={(event) => setProviderID(event.target.value)}
+            aria-invalid={invalidField === 'provider'}
+            onChange={(event) => setProvider(event.target.value)}
             data-testid="model-form-provider"
           />
+          <span className="field__hint">
+            Провайдер модели в выбранной среде — providerID в OpenCode или id провайдера в DSH,
+            например anthropic.
+          </span>
         </div>
 
         <div className="field field--machine">
@@ -178,12 +219,16 @@ export default function ModelFormDialog({ onClose, onSaved }: ModelFormDialogPro
             type="text"
             autoComplete="off"
             required
-            value={modelID}
+            value={model}
             disabled={busy}
-            aria-invalid={invalidField === 'modelID'}
-            onChange={(event) => setModelID(event.target.value)}
+            aria-invalid={invalidField === 'model'}
+            onChange={(event) => setModel(event.target.value)}
             data-testid="model-form-model"
           />
+          <span className="field__hint">
+            Идентификатор модели в выбранной среде — modelID в OpenCode или id модели в DSH,
+            например claude-sonnet-4-5.
+          </span>
         </div>
 
         <div className="field field--machine">
@@ -202,7 +247,7 @@ export default function ModelFormDialog({ onClose, onSaved }: ModelFormDialogPro
             onChange={(event) => setVariant(event.target.value)}
             data-testid="model-form-variant"
           />
-          <span className="field__hint">Необязательно: например fast или high.</span>
+          <span className="field__hint">Необязательно. Пусто — вариант модели по умолчанию.</span>
         </div>
 
         <div className="field">
@@ -221,7 +266,9 @@ export default function ModelFormDialog({ onClose, onSaved }: ModelFormDialogPro
             onChange={(event) => setTitle(event.target.value)}
             data-testid="model-form-title"
           />
-          <span className="field__hint">Подпись для экрана; пусто — берётся имя модели.</span>
+          <span className="field__hint">
+            Необязательно. Пусто — в списке показывается имя модели.
+          </span>
         </div>
       </form>
 

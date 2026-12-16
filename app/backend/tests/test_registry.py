@@ -290,7 +290,10 @@ def test_non_latin1_unicode_token_is_accepted(client: TestClient) -> None:
 
         synced = client.put(
             "/api/models/sync",
-            json={"models": [{"name": "glm", "providerID": "opencode", "modelID": "glm-4.6"}]},
+            json={
+                "runtime": "opencode",
+                "models": [{"name": "glm", "provider": "opencode", "model": "glm-4.6"}],
+            },
             headers=raw_header,
         )
         assert synced.status_code == 200, synced.text
@@ -1181,8 +1184,9 @@ def test_rebuild_and_get_include_live_models(
         "/api/models",
         json={
             "name": "claude-opus-fast",
-            "providerID": "anthropic",
-            "modelID": "claude-opus-4-1",
+            "runtime": "opencode",
+            "provider": "anthropic",
+            "model": "claude-opus-4-1",
             "variant": "fast",
             "title": "Claude Opus 4.1",
         },
@@ -1191,8 +1195,9 @@ def test_rebuild_and_get_include_live_models(
     expected = [
         {
             "name": "claude-opus-fast",
-            "providerID": "anthropic",
-            "modelID": "claude-opus-4-1",
+            "runtime": "opencode",
+            "provider": "anthropic",
+            "model": "claude-opus-4-1",
             "variant": "fast",
             "title": "Claude Opus 4.1",
             "source": "manual",
@@ -1212,8 +1217,9 @@ def test_rebuild_and_get_include_live_models(
             "/api/models",
             json={
                 "name": "glm",
-                "providerID": "opencode",
-                "modelID": "glm-4.6",
+                "runtime": "dsh",
+                "provider": "opencode",
+                "model": "glm-4.6",
                 "title": "GLM-4.6",
             },
         ).status_code

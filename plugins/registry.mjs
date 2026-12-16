@@ -109,14 +109,14 @@ export function agentsOf(raw) {
 }
 
 /**
- * Справочник моделей верхнего уровня `models`: `[{name, providerID, modelID, variant,
+ * Справочник моделей верхнего уровня `models`: `[{name, runtime, provider, model, variant,
  * title, source}]`. Ключ приходит из API (`GET /api/registry`) и живёт рядом с
  * `agents` и `projects`; старый кеш без ключа читается как «моделей нет». Негодные
- * записи (без имени, провайдера или идентификатора) отбрасываются, а не роняют
- * документ: без справочника поллер работает по прежней модели по умолчанию.
+ * записи (без имени, среды `opencode`/`dsh`, провайдера или модели) отбрасываются, а не
+ * роняют документ: без справочника исполнители работают по прежней модели по умолчанию.
  *
  * @param {unknown} raw
- * @returns {Array<{name: string, providerID: string, modelID: string, variant: string|null, title: string, source: 'sync'|'manual'}>}
+ * @returns {Array<{name: string, runtime: 'opencode'|'dsh', provider: string, model: string, variant: string|null, title: string, source: 'sync'|'manual'}>}
  */
 export function modelsOf(raw) {
   if (!Array.isArray(raw)) return []
@@ -125,14 +125,16 @@ export function modelsOf(raw) {
     if (
       !isObject(entry) ||
       !nonEmptyString(entry.name) ||
-      !nonEmptyString(entry.providerID) ||
-      !nonEmptyString(entry.modelID)
+      (entry.runtime !== 'opencode' && entry.runtime !== 'dsh') ||
+      !nonEmptyString(entry.provider) ||
+      !nonEmptyString(entry.model)
     ) continue
     const name = entry.name.trim()
     models.push({
       name,
-      providerID: entry.providerID.trim(),
-      modelID: entry.modelID.trim(),
+      runtime: entry.runtime,
+      provider: entry.provider.trim(),
+      model: entry.model.trim(),
       variant: nonEmptyString(entry.variant) ? entry.variant.trim() : null,
       title: nonEmptyString(entry.title) ? entry.title.trim() : name,
       source: entry.source === 'sync' ? 'sync' : 'manual',
@@ -382,7 +384,7 @@ export const DEFAULT_API_PORT = 8001
  * Расписание, лимиты и `enabled` сюда не входят: их разбирает диспетчер, потому
  * что «ЧЧ:ММ» → минуты и запасные значения из общего конфига — его дело.
  */
-export function projectFields(project, documentAgents) {
+export function projectFields(project, documentAgents, documentModels) {
   const department = developmentOf(project).department || {}
   const workspace = String(department.workspace || '')
   return {
@@ -411,6 +413,10 @@ export function projectFields(project, documentAgents) {
     // внутри процесса, но сам справочник общий. Копия на проект нужна, чтобы матчер
     // ступеней видел включённость агента и последний heartbeat.
     agents: Array.isArray(documentAgents) ? clone(documentAgents) : [],
+    // Справочник моделей — тоже верхний уровень: ступень выбирает модель по имени, а
+    // среда запуска сверяется с агентом ступени. Копия на проект нужна диспетчеру DSH
+    // и поллеру OpenCode: они читают `projects.json` и ищут модель в своём проекте.
+    models: Array.isArray(documentModels) ? clone(documentModels) : [],
   }
 }
 
