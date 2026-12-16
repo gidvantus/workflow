@@ -60,6 +60,10 @@ const webServer = http.createServer((request, response) => {
       send(404, { detail: 'Реестр ещё не собран' })
       return
     }
+    if (request.method === 'GET' && request.url === '/api/presets') {
+      send(200, { revision: 'rev-test', roles: [] })
+      return
+    }
     send(404, { detail: 'нет' })
   })
 })
@@ -198,6 +202,8 @@ let llmCatalog = {
   providers: [{ id: 'anthropic', name: 'Anthropic' }],
   models: { anthropic: [{ id: 'claude', name: 'Claude Sonnet' }] },
 }
+let llmFailure = null
+const llmCalls = { providers: 0, models: 0 }
 const agents = {
   async create(options) {
     created.push(options.sessionId)
@@ -257,8 +263,16 @@ const services = {
   permissionPresets: { set() {}, current: () => 'workspace-write' },
   sessionTitle: { rename() {} },
   llm: {
-    async listProviders() { return llmCatalog.providers },
-    async listModels(providerId) { return llmCatalog.models[providerId] || [] },
+    async listProviders() {
+      llmCalls.providers += 1
+      if (llmFailure === 'listProviders') throw new Error('llm недоступен: listProviders')
+      return llmCatalog.providers
+    },
+    async listModels(providerId) {
+      llmCalls.models += 1
+      if (llmFailure === 'listModels') throw new Error('llm недоступен: listModels')
+      return llmCatalog.models[providerId] || []
+    },
   },
 }
 
@@ -410,6 +424,33 @@ const noLlmStatus = await noLlmApp.status()
 check('тик без llm не упал', noLlmTick.raw.action, 'tick')
 check('синк не отправлялся', modelSyncs.length, beforeNoLlm)
 check('ok остался null', noLlmStatus.modelsSync.ok, null)
+
+console.log('\n=== ошибка llm занимает окно 5 минут: тик не дёргает llm каждый раз ===')
+advance(6 * 60 * 1000)
+resetRuntime()
+writeProject(null)
+llmFailure = 'listModels'
+llmCalls.providers = 0
+llmCalls.models = 0
+const failingApp = await boot()
+const failingTick = await failingApp.tick()
+let failingStatus = await failingApp.status()
+check('тик при ошибке llm не упал', failingTick.raw.action, 'tick')
+check('ошибка синка в состоянии', failingStatus.modelsSync.ok, false)
+includes('причина в modelsSync', failingStatus.modelsSync.error, 'llm недоступен: listModels')
+includes('и в lastError', failingStatus.lastError, 'модели DSH: llm недоступен: listModels')
+check('llm.listProviders спрошен один раз', llmCalls.providers, 1)
+check('llm.listModels спрошен один раз', llmCalls.models, 1)
+await failingApp.tick()
+check('повторный тик в окне 5 минут не дёргает listProviders', llmCalls.providers, 1)
+check('повторный тик в окне 5 минут не дёргает listModels', llmCalls.models, 1)
+failingStatus = await failingApp.status()
+check('ошибка остаётся в состоянии', failingStatus.modelsSync.ok, false)
+advance(5 * 60 * 1000 + 1000)
+await failingApp.tick()
+check('после 5 минут listProviders спрошен снова', llmCalls.providers, 2)
+check('после 5 минут listModels спрошен снова', llmCalls.models, 2)
+llmFailure = null
 
 console.log('\n=== выбранная DSH-модель уходит в новую сессию (agentOptions) ===')
 advance(6 * 60 * 1000)

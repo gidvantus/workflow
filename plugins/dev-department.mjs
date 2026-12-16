@@ -4586,6 +4586,7 @@ export default {
       }
       const base = presetsApiBase(settings.apiUrl)
       if (!base) {
+        state.modelsSync.attemptedAt = attemptedAt
         state.modelsSync.ok = false
         state.modelsSync.error = 'модели DSH: адрес API не разобран: ' + settings.apiUrl
         return { error: state.modelsSync.error }
@@ -4594,6 +4595,9 @@ export default {
       try {
         collected = await collectDshModels()
       } catch (error) {
+        // Неудачная попытка тоже занимает окно 5 минут: сломанный `llm` не должен
+        // дёргаться и писать `lastError` на каждом минутном тике.
+        state.modelsSync.attemptedAt = attemptedAt
         state.modelsSync.ok = false
         state.modelsSync.error = 'модели DSH: ' + messageOf(error)
         return { error: state.modelsSync.error }

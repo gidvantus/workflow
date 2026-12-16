@@ -26,7 +26,6 @@ from app.db import get_db
 from app.models.model import (
     MODEL_RUNTIMES,
     NAME_MAX_LENGTH,
-    RUNTIME_OPENCODE,
     SOURCE_MANUAL,
     SOURCE_SYNC,
     TITLE_MAX_LENGTH,
@@ -244,33 +243,3 @@ def model_runtimes(db: Session) -> Mapping[str, str]:
         for name, runtime in db.execute(select(Model.name, Model.runtime)).all()
         if name
     }
-
-
-def model_names(db: Session) -> list[str]:
-    """Имена всех моделей справочника: ими ограничен `model` ступени процесса."""
-    return [name for name in db.scalars(select(Model.name).order_by(Model.name)) if name]
-
-
-__all__ = [
-    "BODY_INVALID",
-    "MODEL_NOT_FOUND",
-    "MODEL_REQUIRED",
-    "NAME_REQUIRED",
-    "NAME_TAKEN",
-    "NAME_TOO_LONG",
-    "PROVIDER_REQUIRED",
-    "RUNTIME_OPENCODE",
-    "RUNTIME_REQUIRED",
-    "SYNC_BODY_INVALID",
-    "SYNC_DUPLICATE",
-    "SYNC_MODEL_UNDELETABLE",
-    "TITLE_TOO_LONG",
-    "VARIANT_TOO_LONG",
-    "create_model",
-    "delete_model",
-    "list_models_route",
-    "model_names",
-    "model_runtimes",
-    "router",
-    "sync_models",
-]
