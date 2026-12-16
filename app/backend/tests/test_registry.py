@@ -279,6 +279,37 @@ def test_non_ascii_token_is_401_not_500(api_client: TestClient) -> None:
     assert _put(api_client, _document()).status_code == 200
 
 
+def test_non_latin1_unicode_token_is_accepted(client: TestClient) -> None:
+    """Токен вне latin-1 (кириллица) принимается: UTF-8-байты заголовка сравниваются с токеном."""
+    token = "токен"
+    main.app.dependency_overrides[get_settings] = lambda: _settings(token)
+    raw_header = [(b"x-registry-token", token.encode("utf-8"))]
+    try:
+        stored = client.put("/api/registry", json=_document(), headers=raw_header)
+        assert stored.status_code == 200, stored.text
+
+        synced = client.put(
+            "/api/models/sync",
+            json={"models": [{"name": "glm", "providerID": "opencode", "modelID": "glm-4.6"}]},
+            headers=raw_header,
+        )
+        assert synced.status_code == 200, synced.text
+
+        # Чужая кириллица и не-ASCII байт по-прежнему отказ.
+        wrong = client.put(
+            "/api/registry",
+            json=_document(),
+            headers=[(b"x-registry-token", "другой".encode())],
+        )
+        assert wrong.status_code == 401
+        assert wrong.json()["detail"] == api.TOKEN_REJECTED
+        byte = client.put("/api/registry", json=_document(), headers={"X-Registry-Token": b"\xe9"})
+        assert byte.status_code == 401
+        assert byte.json()["detail"] == api.TOKEN_REJECTED
+    finally:
+        main.app.dependency_overrides.pop(get_settings, None)
+
+
 def test_unset_token_rejects_everyone(tokenless_client: TestClient) -> None:
     """Незаданный `REGISTRY_TOKEN` — отказ, а не «пускать всех»."""
     empty = {"X-Registry-Token": ""}

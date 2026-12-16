@@ -119,13 +119,15 @@ def require_registry_token(
 ) -> None:
     """Пускает только с токеном из окружения; незаданный токен — отказ, а не «пускать всех»."""
     expected = settings.registry_token
-    # Сравниваем байты UTF-8: `secrets.compare_digest` для `str` требует ASCII и на
-    # заголовке с не-ASCII (Starlette декодирует latin-1) падал бы `TypeError` → `500`
-    # вместо контрактного `401`. Байтовое сравнение отказывает такому токену штатно.
+    # Сравниваем исходные байты: `expected` — строка настроек (UTF-8), а заголовок
+    # Starlette декодировал latin-1, поэтому обратное кодирование latin-1 возвращает
+    # ровно сырые байты запроса. Сравнение `str` через `compare_digest` на не-ASCII
+    # падало бы `TypeError` → `500`, а кодирование заголовка в UTF-8 ломало бы
+    # контрактный токен вне latin-1, пришедший UTF-8-байтами.
     if (
         not expected
         or not x_registry_token
-        or not secrets.compare_digest(expected.encode("utf-8"), x_registry_token.encode("utf-8"))
+        or not secrets.compare_digest(expected.encode("utf-8"), x_registry_token.encode("latin-1"))
     ):
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
