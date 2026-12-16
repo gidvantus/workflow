@@ -442,6 +442,54 @@ check(
   2,
 )
 
+console.log('\n=== модели на верхнем уровне документа ===')
+const withModels = good()
+withModels.models = [
+  { name: 'opencode/glm-4.6', providerID: 'opencode', modelID: 'glm-4.6', title: 'GLM-4.6', source: 'sync' },
+  { name: 'claude-opus-fast', providerID: 'anthropic', modelID: 'claude-opus-4-1', variant: 'fast', source: 'manual' },
+  { name: 'no-provider', modelID: 'x' },
+]
+const parsedModels = registry.parseRegistry(withModels)
+check(
+  'модели нормализованы, отсортированы по name и без негодных',
+  parsedModels.document.models,
+  [
+    {
+      name: 'claude-opus-fast',
+      providerID: 'anthropic',
+      modelID: 'claude-opus-4-1',
+      variant: 'fast',
+      title: 'claude-opus-fast',
+      source: 'manual',
+    },
+    {
+      name: 'opencode/glm-4.6',
+      providerID: 'opencode',
+      modelID: 'glm-4.6',
+      variant: null,
+      title: 'GLM-4.6',
+      source: 'sync',
+    },
+  ],
+)
+check('старый документ без ключа — моделей нет', registry.parseRegistry(good()).document.models, [])
+check(
+  'overlay не теряет models при склейке с кешем',
+  registry.overlay(parsedModels.document, good()).document.models.length,
+  2,
+)
+const withStepModel = good()
+withStepModel.projects[0].departments[0].process = {
+  version: 4,
+  tags: ['ready-for-dev'],
+  steps: [{ id: 'dev', model: 'claude-opus-fast', when: ['ready-for-dev'] }],
+}
+check(
+  'steps[].model доезжает до projects.json',
+  registry.parseRegistry(withStepModel).document.projects[0].departments[0].process.steps[0].model,
+  'claude-opus-fast',
+)
+
 fs.rmSync(sandbox, { recursive: true, force: true })
 console.log('')
 console.log(failures === 0 ? 'ВСЕ ПРОВЕРКИ ПРОШЛИ' : 'ПРОВАЛЕНО ПРОВЕРОК: ' + failures)

@@ -61,6 +61,7 @@ from app.config import Settings, get_settings
 from app.db import get_db
 from app.models.agent import Agent
 from app.models.department import Department
+from app.models.model import list_models, model_entry
 from app.models.project import Project
 from app.models.registry import RegistryDocument
 from app.project_refs import project_ref
@@ -586,6 +587,21 @@ def _with_live_agents(db: Session, document: dict[str, Any]) -> dict[str, Any]:
     return {**document, "agents": _agents(db)}
 
 
+def _models(db: Session) -> list[dict[str, Any]]:
+    """Справочник моделей в форме записей `GET /api/models` без `id`: ключ `models`."""
+    return [model_entry(row) for row in list_models(db)]
+
+
+def _with_live_models(db: Session, document: dict[str, Any]) -> dict[str, Any]:
+    """Документ ревизии плюс **текущий** справочник моделей.
+
+    Модели заводятся и удаляются отдельными ручками: держать их снимок в истории
+    ревизий значило бы показывать `GET /api/registry` устаревший справочник. Ключ
+    `models` есть всегда, даже у старых ревизий без него — пустой массив.
+    """
+    return {**document, "models": _models(db)}
+
+
 def build_document(db: Session) -> dict[str, Any]:
     """Собрать документ v2 из живых строк `projects`, `departments` и `agents`.
 
@@ -616,6 +632,7 @@ def build_document(db: Session) -> dict[str, Any]:
     ручка записи вида — понадобится и публикация, как у отделов и проектов.
     """
     agents = db.scalars(select(Agent).where(Agent.deleted_at.is_(None)).order_by(Agent.code)).all()
+    models = _models(db)
     projects = db.scalars(
         select(Project).where(Project.deleted_at.is_(None)).order_by(Project.id)
     ).all()
@@ -635,6 +652,7 @@ def build_document(db: Session) -> dict[str, Any]:
     document: dict[str, Any] = {
         "version": SUPPORTED_VERSION,
         "agents": [_agent_row(agent) for agent in agents],
+        "models": models,
         "projects": [],
     }
     for project in projects:
@@ -671,7 +689,7 @@ def read_registry(db: DbSession) -> dict[str, Any]:
     подставляется из базы: heartbeat меняется между ревизиями, и держать его в истории
     ревизий значило бы писать строку на каждый ход диспетчера.
     """
-    return _with_live_agents(db, _document_of(_latest(db)))
+    return _with_live_models(db, _with_live_agents(db, _document_of(_latest(db))))
 
 
 @router.put(

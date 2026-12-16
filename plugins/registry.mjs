@@ -108,6 +108,39 @@ export function agentsOf(raw) {
   return agents.sort((left, right) => (left.code < right.code ? -1 : left.code > right.code ? 1 : 0))
 }
 
+/**
+ * Справочник моделей верхнего уровня `models`: `[{name, providerID, modelID, variant,
+ * title, source}]`. Ключ приходит из API (`GET /api/registry`) и живёт рядом с
+ * `agents` и `projects`; старый кеш без ключа читается как «моделей нет». Негодные
+ * записи (без имени, провайдера или идентификатора) отбрасываются, а не роняют
+ * документ: без справочника поллер работает по прежней модели по умолчанию.
+ *
+ * @param {unknown} raw
+ * @returns {Array<{name: string, providerID: string, modelID: string, variant: string|null, title: string, source: 'sync'|'manual'}>}
+ */
+export function modelsOf(raw) {
+  if (!Array.isArray(raw)) return []
+  const models = []
+  for (const entry of raw) {
+    if (
+      !isObject(entry) ||
+      !nonEmptyString(entry.name) ||
+      !nonEmptyString(entry.providerID) ||
+      !nonEmptyString(entry.modelID)
+    ) continue
+    const name = entry.name.trim()
+    models.push({
+      name,
+      providerID: entry.providerID.trim(),
+      modelID: entry.modelID.trim(),
+      variant: nonEmptyString(entry.variant) ? entry.variant.trim() : null,
+      title: nonEmptyString(entry.title) ? entry.title.trim() : name,
+      source: entry.source === 'sync' ? 'sync' : 'manual',
+    })
+  }
+  return models.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+}
+
 // Копия документа: реестр — обычный JSON, а склейка не должна править ни
 // прочитанный файл, ни ответ API.
 function clone(value) {
@@ -225,6 +258,9 @@ export function parseRegistry(raw, at = 'projects.json') {
   // он есть в документе API, поэтому локальные ключи его не вытесняют. Старый кеш без
   // ключа читается как «агентов нет».
   document.agents = agentsOf(raw.agents)
+  // Справочник моделей живёт на верхнем уровне рядом с `agents` и переживает
+  // overlay-склейку: старый кеш без ключа читается как «моделей нет».
+  document.models = modelsOf(raw.models)
   if (!nonEmptyString(document.default)) delete document.default
   else document.default = document.default.trim()
 

@@ -10,6 +10,8 @@
 GitHub, ступень хранит имена напрямую. `tags` — справочник имён проекта: в нём могут быть
 неиспользуемые имена, но имя ступени обязано в нём быть. Агент живёт на ступени
 (`steps[].agent`): `null` — «ступень берёт диспетчер», иначе код живого агента.
+Модель ступени (`steps[].model`) — `null` (модель поллера по умолчанию) или имя записи
+общего справочника моделей.
 
 **Конверсия старых версий.** v3 (`tags: [{key, name, title}]`) и v2 (то же плюс `agent`
 на теге) переводятся по карте «ключ → имя»: `title` и агент на теге отбрасываются, ступень
@@ -71,6 +73,7 @@ SHAPE_INVALID = "Нужен объект процесса с полями versio
 TAG_NAME_EMPTY = "Имя тега пустое"
 TAG_NAME_DUPLICATE = "Имена тегов повторяются: «{name}»"
 STEP_AGENT_UNKNOWN = "Агент ступени «{id}» не найден: «{code}»"
+STEP_MODEL_UNKNOWN = "Модель ступени {id} не найдена в справочнике: {name}"
 STEP_NO_WHEN = "У ступени «{id}» нет входящих тегов"
 STEP_ID_DUPLICATE = "Дублируется id ступени: «{id}»"
 STEP_TAG_UNKNOWN = "Неизвестный тег в ступени «{id}»: «{tag}»"
@@ -380,6 +383,7 @@ def _convert_legacy_document(value: dict[str, Any], version: int) -> dict[str, A
                 [key for key in when if isinstance(key, str)] if isinstance(when, list) else []
             )
             out["agent"] = _step_agent_from_tags(when_keys, tag_agents)
+        out["model"] = None
         converted.append(out)
     return {"version": PROCESS_VERSION, "tags": names, "steps": converted}
 
@@ -395,6 +399,16 @@ def to_process_v4(value: Any) -> dict[str, Any] | None:
         return None
     version = value.get("version")
     if version == PROCESS_VERSION:
+        # Старые документы v4, сохранённые до поля `model`, читаются как `model: null`:
+        # канон v4 всегда несёт это поле у каждой ступени.
+        steps = value.get("steps")
+        if isinstance(steps, list):
+            canonical = dict(value)
+            canonical["steps"] = [
+                {**step, "model": step.get("model")} if isinstance(step, dict) else step
+                for step in steps
+            ]
+            return canonical
         return value
     if version in (V1_PROCESS_VERSION, LEGACY_PROCESS_VERSION, V3_PROCESS_VERSION):
         return _convert_legacy_document(value, version)
@@ -407,6 +421,7 @@ def _step(
     seen: set[str],
     agent_codes: Sequence[str],
     tags: Sequence[str],
+    model_names: Sequence[str],
 ) -> dict[str, Any]:
     """Одна ступень: проверки в порядке таблицы отказов и канонический вид."""
     if not isinstance(raw, dict):
@@ -433,6 +448,13 @@ def _step(
             agent = None
         elif agent not in agent_codes:
             raise _reject(STEP_AGENT_UNKNOWN.format(id=step_id, code=agent))
+    model = raw.get("model")
+    if model is not None:
+        if not isinstance(model, str):
+            raise _reject(SHAPE_INVALID)
+        model = model.strip() or None
+        if model is not None and model not in model_names:
+            raise _reject(STEP_MODEL_UNKNOWN.format(id=step_id, name=model))
     guard = raw.get("guard")
     if guard is not None:
         if not isinstance(guard, str):
@@ -465,6 +487,7 @@ def _step(
         "kind": kind,
         "role": role,
         "agent": agent,
+        "model": model,
         "when": when,
         "unless": unless,
         "put": put,
@@ -480,6 +503,7 @@ def validate_process_document(
     value: Any,
     role_codes: Sequence[str],
     agent_codes: Sequence[str],
+    model_names: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Проверить документ процесса и вернуть его каноническим в версии 4.
 
@@ -489,6 +513,8 @@ def validate_process_document(
     `role_codes` — коды живых ролей справочника: ими ограничен `role` ступени.
     Исключение — резолверы `by-area` и `by-findings`: они не роли, а правила выбора.
     `agent_codes` — коды живых агентов: ими ограничен `agent` ступени.
+    `model_names` — имена справочника моделей: ими ограничен `model` ступени; `null` и
+    отсутствие поля значат «модель поллера по умолчанию».
     """
     if not isinstance(value, dict):
         raise _reject(SHAPE_INVALID)
@@ -512,5 +538,5 @@ def validate_process_document(
     tags = _tags(raw_tags)
     roles = list(role_codes) + list(ROLE_RESOLVERS)
     seen: set[str] = set()
-    steps = [_step(raw, roles, seen, agent_codes, tags) for raw in raw_steps]
+    steps = [_step(raw, roles, seen, agent_codes, tags, model_names) for raw in raw_steps]
     return {"version": PROCESS_VERSION, "tags": tags, "steps": steps}

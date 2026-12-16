@@ -146,6 +146,7 @@ export function insertStep(document: ProcessDocument, input: InsertStepInput): I
     kind: input.kind,
     role: input.role,
     agent: input.agent,
+    model: null,
     when: [...input.when],
     unless: [...input.unless],
     put: [...input.put],

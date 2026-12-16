@@ -29,6 +29,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { listAgents, type Agent } from '../api/agents';
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
+import { listModels, type Model } from '../api/models';
 import {
   getProcess,
   saveProcess,
@@ -53,6 +54,7 @@ type ProcessState =
       roles: string[];
       guards: ProcessGuard[];
       agents: Agent[];
+      models: Model[];
     }
   | { status: 'error'; text: string };
 
@@ -325,7 +327,11 @@ export default function DepartmentProcess({
     setState({ status: 'loading' });
     setError(null);
     try {
-      const [body, agents] = await Promise.all([getProcess(departmentId), listAgents()]);
+      const [body, agents, models] = await Promise.all([
+        getProcess(departmentId),
+        listAgents(),
+        listModels(),
+      ]);
       // Своего процесса нет — форма заполняется умолчаниями: пустой список не даёт
       // человеку ничего, а умолчания — это то, что отдел исполняет прямо сейчас.
       const shown = body.document ?? body.defaults;
@@ -336,6 +342,7 @@ export default function DepartmentProcess({
         roles: body.roles,
         guards: body.guards,
         agents,
+        models,
       });
       // Сохранённый документ — «Сохранено», а не «не сохранено»: ревизию `GET` не отдаёт,
       // поэтому номер остаётся неизвестным до первого сохранения.
@@ -511,7 +518,7 @@ export default function DepartmentProcess({
     return <></>;
   }
 
-  const { roles, guards, agents } = state;
+  const { roles, guards, agents, models } = state;
   const roleOptions: ProcessStepRole[] = [null, ...roles, 'by-area', 'by-findings'];
   const agentOptions = agents.filter((agent) => agent.code !== 'dsh');
   const used = usedTags(document);
@@ -683,6 +690,40 @@ export default function DepartmentProcess({
                       ))}
                     </select>
                   </span>
+                  {step.kind === 'session' && (
+                    <label className="proc-step__model">
+                      <span>Модель</span>
+                      <select
+                        data-testid="process-step-model"
+                        aria-label={`Модель ступени «${step.title}»`}
+                        value={step.model ?? ''}
+                        onChange={(event) =>
+                          edit(
+                            withStep(document, index, {
+                              model: event.target.value === '' ? null : event.target.value,
+                            }),
+                          )
+                        }
+                      >
+                        <option value="" data-testid="process-step-model-none">
+                          — по умолчанию —
+                        </option>
+                        {models.map((model) => (
+                          <option key={model.id} value={model.name}>
+                            {model.title === model.name
+                              ? model.name
+                              : `${model.title} — ${model.name}`}
+                          </option>
+                        ))}
+                        {step.model !== null &&
+                          !models.some((model) => model.name === step.model) && (
+                            <option value={step.model} disabled>
+                              {`${step.model} — нет в справочнике`}
+                            </option>
+                          )}
+                      </select>
+                    </label>
+                  )}
                 </span>
 
                 <span className="proc-step__extra">

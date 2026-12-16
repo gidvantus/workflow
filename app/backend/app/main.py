@@ -9,6 +9,7 @@ from app.api import (
     department_kinds,
     departments,
     expenses,
+    models,
     presets,
     projects,
     registry,
@@ -72,7 +73,10 @@ def create_app() -> FastAPI:
             "и скилла неизменяем. Справочник агентов конвейера — `/api/agents`: список и "
             "создание по `/api/agents`, правка и мягкое удаление по id, машинный heartbeat "
             "по `PUT /api/agents/{code}/status` с заголовком `X-Registry-Token`. Агент "
-            "выбирается на ступени процесса отдела. Для harness есть машинные "
+            "выбирается на ступени процесса отдела. Справочник моделей — `/api/models`: "
+            "ручные записи создаются и удаляются по `/api/models`, машинный синк "
+            "`PUT /api/models/sync` с `X-Registry-Token` заменяет только синхронизированные "
+            "записи. Модель выбирается на ступени процесса отдела. Для harness есть машинные "
             "ручки `/api/presets`: манифест "
             "живых ролей с ревизиями, документ роли и его сохранение; все три требуют "
             "заголовок `X-Registry-Token`. "
@@ -97,6 +101,7 @@ def create_app() -> FastAPI:
     application.include_router(roles.router)
     application.include_router(roles.skills_router)
     application.include_router(agents.router)
+    application.include_router(models.router)
     application.include_router(department_kinds.router)
     application.include_router(tasks.router)
     application.include_router(expenses.router)

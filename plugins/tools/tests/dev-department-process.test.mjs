@@ -855,10 +855,20 @@ function sortedDeep(value) {
   }
   return value
 }
+const pythonDocument = pythonDefaults.status === 0 ? JSON.parse(pythonDefaults.stdout) : null
+// Python-канон v4 несёт `steps[].model` (имя справочника моделей для поллера OpenCode);
+// DSH-диспетчер это поле не читает и в своей копии умолчаний не держит, поэтому
+// сверяем тела без него — с проверкой, что в Python оно ровно `null`.
+check(
+  'Python-умолчания: у каждой ступени model = null',
+  pythonDocument && pythonDocument.steps.map((step) => step.model),
+  pythonDocument && pythonDocument.steps.map(() => null),
+)
+if (pythonDocument) for (const step of pythonDocument.steps) delete step.model
 check(
   'JS и Python умолчания совпадают',
   sortedDeep(proc.defaultProcess()),
-  sortedDeep(pythonDefaults.status === 0 ? JSON.parse(pythonDefaults.stdout) : null),
+  sortedDeep(pythonDocument),
 )
 
 console.log('\n=== паритет валидации названий исхода с Python ===')

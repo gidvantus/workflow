@@ -20,11 +20,13 @@
 - `poller.test.mjs` — проверки решений поллера (окно, метки, выбор, история вердиктов, остановка);
 - `expenses.mjs` — суточный расход сессий OpenCode в журнал проекта;
 - `expenses.test.mjs` — проверки календаря, разложения токенов и записи в журнал;
+- `models.mjs` — синхронизация справочника моделей локального OpenCode в веб;
+- `models.test.mjs` — проверки отбора моделей, отправки синка и кодов возврата;
 - `plugins/attach-image/` — инструмент `attach_image` для OpenCode (перенос из DSH);
 - `attach-image.test.mjs` — проверки загрузки картинки без сети;
 - `deploy.mjs` — раскладка кода в рабочую копию OpenCode и глобальные плагины;
 - `install.mjs` — регистрация автоматизаций `Pipeline: registry`, `Pipeline: skills`,
-  `Pipeline: poller` и `Pipeline: expenses`;
+  `Pipeline: poller`, `Pipeline: expenses` и `Pipeline: models`;
 - `README.md` — этот файл.
 
 ## Зачем
@@ -79,6 +81,8 @@ node opencode/sync.mjs --config-dir D:\opencode-config
   только `status` (он меняется на каждом тике), а `code`, `title`, `runtime` и `enabled`
   остаются. Гость отличает «я выключен» от «я владелец ступени», а файл не переписывается
   впустую из-за `seen_at`.
+- Справочник моделей (`models`) и поле `process.steps[].model` едут в `projects.json`
+  как есть; старый кеш без `models` читается поллером как «моделей нет».
 - Запись атомарная, только при изменении содержимого. Предыдущая версия
   остаётся в `projects.json.bak`.
 - Ошибка сети, `401`, `404`, битый JSON и документ не v2 файл не трогают:
@@ -178,6 +182,14 @@ node opencode/sync.mjs --config-dir D:\opencode-config
 запускает задачу и называет путь в ошибке; неразложенные скиллы (встроенные
 OpenCode) просто не прикрепляются.
 
+**Модель ступени.** Если у ступени задано `model` (имя записи справочника
+`models` верхнего уровня `projects.json`), поллер ищет её там и передаёт
+дочерней сессии `model: {providerID, id: modelID}` (плюс `variant`, если задан).
+Неизвестное имя — `status: "error"` с заметкой «не найдена в справочнике» и без
+запуска сессии: молчаливого отката на модель по умолчанию нет. Пустое или
+отсутствующее `model` — прежнее поведение (`DEFAULT_MODEL`/`PIPELINE_MODEL`
+через `modelOf()`); сессия диспетчера всегда берёт модель по умолчанию.
+
 Если у отдела процесса нет, поллер репозиторий не трогает: «опкод не выбран ни
 в одной ступени» — это и есть сигнал, что отдел обслуживает другой исполнитель.
 DSH-диспетчер (`plugins/dev-department.mjs`) при этом по-прежнему обслуживает
@@ -222,7 +234,7 @@ DSH-диспетчер (`plugins/dev-department.mjs`) при этом по-пр�
 
 ```bash
 node opencode/deploy.mjs          # разложить код в <config>/workflow и <config>/plugins
-node opencode/install.mjs         # зарегистрировать Pipeline: registry, skills, poller и expenses
+node opencode/install.mjs         # зарегистрировать Pipeline: registry, skills, poller, expenses и models
 ```
 
 **После смены кода выполните `deploy.mjs`.** Автоматизация `Pipeline: poller` —
@@ -314,6 +326,28 @@ node opencode/expenses.mjs --json
 DSH). Адрес сервера OpenCode — `~/.local/state/opencode/service.json`, другой
 путь задаётся `--service`.
 
+## Справочник моделей OpenCode
+
+`models.mjs` раз в 5 минут забирает `GET /api/model` у локального сервера OpenCode
+(Basic-авторизация из `~/.local/state/opencode/service.json`, путь перекрывается
+`--service`) и отправляет снимок в `PUT <origin>/api/models/sync` с заголовком
+`X-Registry-Token`. Адрес и токен веба — те же, что у `sync.mjs` (`resolveSettings`).
+Берутся только модели с `enabled !== false` и `type === 'chat'`; имя записи —
+`providerID/modelID`, подпись — название модели OpenCode или само имя, вариант всегда
+`null` (варианты в отдельные записи не разворачиваются). Синк заменяет только записи
+`source=sync`; ручные записи веба остаются, а имена, занятые ими, сервер возвращает в
+`skipped`. Повторный запуск при том же ответе OpenCode идемпотентен.
+
+```bash
+node opencode/models.mjs                  # один синк
+node opencode/models.mjs --dry-run        # показать модели, ничего не отправляя
+node opencode/models.mjs --json
+node opencode/models.mjs --config-dir D:\opencode-config --service C:\path\service.json
+```
+
+Коды возврата: `0` — синк прошёл (включая предпросмотр), `1` — отказ сервиса или веба,
+`2` — кривые ключи.
+
 ## Инструмент attach_image
 
 Плагин OpenCode `<config>/plugins/attach-image/` переносит из DSH инструмент
@@ -385,8 +419,8 @@ node opencode/sync-skills.mjs --force      # перечитать докумен
 ## Постоянный процесс
 
 Штатный способ — `node opencode/install.mjs`: он снимает старые автоматизации
-пайплайна и заводит `Pipeline: registry`, `Pipeline: skills`, `Pipeline: poller`
-и `Pipeline: expenses` раз в 5 минут.
+пайплайна и заводит `Pipeline: registry`, `Pipeline: skills`, `Pipeline: poller`,
+`Pipeline: expenses` и `Pipeline: models` раз в 5 минут.
 
 Варианты:
 
@@ -413,6 +447,7 @@ node opencode/sync.test.mjs
 node opencode/skills.test.mjs
 node opencode/poller.test.mjs
 node opencode/expenses.test.mjs
+node opencode/models.test.mjs
 node opencode/attach-image.test.mjs
 ```
 
@@ -423,5 +458,6 @@ node opencode/attach-image.test.mjs
 своего, защиту правок руками и отказ API без порчи каталога.
 `poller.test.mjs` проверяет выбор задачи по меткам и стадиям,
 `expenses.test.mjs` — календарь суток, разложение ходов по дням, привязку
-сессии к проекту и запись в журнал без сети, а `attach-image.test.mjs` — путь,
-токен, выбор проекта и загрузку картинки на поддельном GitHub.
+сессии к проекту и запись в журнал без сети, `models.test.mjs` — отбор моделей
+OpenCode, тело и токен синка, `--dry-run` и коды возврата, а `attach-image.test.mjs` —
+путь, токен, выбор проекта и загрузку картинки на поддельном GitHub.

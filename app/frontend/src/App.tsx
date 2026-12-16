@@ -1,6 +1,6 @@
 /**
- * Оболочка приложения: бренд, меню из пяти разделов — «Проекты», «Расходы», «Роли»,
- * «Агенты» и «API» — и подвал.
+ * Оболочка приложения: бренд, меню из шести разделов — «Проекты», «Расходы», «Роли»,
+ * «Агенты», «Модели» и «API» — и подвал.
  *
  * Роутера и отдельных URL в приложении нет: раздел переключается состоянием, а F5 всегда
  * открывает «Проекты». Отделы живут внутри проекта вкладкой на его странице, отдельного
@@ -20,11 +20,12 @@ import { useCallback, useState } from 'react';
 import AgentsPage from './components/AgentsPage';
 import ApiDocsPage from './components/ApiDocsPage';
 import ExpensesPage from './components/ExpensesPage';
+import ModelsPage from './components/ModelsPage';
 import ProjectsPage from './components/ProjectsPage';
 import RolesPage from './components/RolesPage';
 
 /** Раздел оболочки; порядок в меню совпадает с порядком объявления. */
-type Section = 'projects' | 'expenses' | 'roles' | 'agents' | 'api';
+type Section = 'projects' | 'expenses' | 'roles' | 'agents' | 'models' | 'api';
 
 export default function App(): JSX.Element {
   const [section, setSection] = useState<Section>('projects');
@@ -165,6 +166,30 @@ export default function App(): JSX.Element {
           <a
             className="nav__item"
             href="#"
+            aria-current={section === 'models' ? 'page' : undefined}
+            data-testid="nav-models"
+            onClick={(event) => {
+              event.preventDefault();
+              setSection('models');
+            }}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              aria-hidden="true"
+            >
+              <rect x="4.5" y="4.5" width="7" height="7" rx="1.2" />
+              <path d="M6.5 2.5v2M9.5 2.5v2M6.5 11.5v2M9.5 11.5v2M2.5 6.5h2M2.5 9.5h2M11.5 6.5h2M11.5 9.5h2" />
+            </svg>
+            Модели
+          </a>
+          <a
+            className="nav__item"
+            href="#"
             aria-current={section === 'api' ? 'page' : undefined}
             data-testid="nav-api"
             onClick={(event) => {
@@ -200,6 +225,9 @@ export default function App(): JSX.Element {
         </div>
         <div className="view" hidden={section !== 'agents'}>
           <AgentsPage onCountChange={handleAgentsCount} />
+        </div>
+        <div className="view" hidden={section !== 'models'}>
+          <ModelsPage />
         </div>
         <div className="view" hidden={section !== 'api'}>
           <ApiDocsPage />

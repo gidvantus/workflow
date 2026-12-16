@@ -315,8 +315,9 @@ def test_get_returns_saved_document_unchanged(api_client: TestClient) -> None:
 
     assert response.status_code == 200
     body = response.json()
-    # `agents` — живой ключ, которого в присланном теле нет: документ остаётся как прислан.
+    # `agents` и `models` — живые ключи, которых в присланном теле нет: документ как прислан.
     body.pop("agents", None)
+    body.pop("models", None)
     assert body == document
 
 
@@ -410,6 +411,7 @@ def test_rebuild_builds_document_from_database(
     document = body["document"]
     assert document["version"] == 2
     assert document["agents"] == []
+    assert document["models"] == []
     assert "default" not in document
     first, second = document["projects"]
     # `id` — строка из `projects.id`, `title` — название проекта.
@@ -495,8 +497,9 @@ def test_stored_document_keeps_non_boolean_enabled(
 
     assert _put(api_client, document).status_code == 200
     body = api_client.get("/api/registry", headers=HEADERS).json()
-    # `agents` — живой ключ, которого в присланном теле нет: остальное должно совпасть.
+    # `agents` и `models` — живые ключи, которых в присланном теле нет: остальное должно совпасть.
     body.pop("agents", None)
+    body.pop("models", None)
     assert body == document
 
 
@@ -727,6 +730,7 @@ def test_edit_publishes_first_revision(
     assert document == {
         "version": 2,
         "agents": [],
+        "models": [],
         "projects": [
             {
                 "id": str(project["id"]),
@@ -861,10 +865,16 @@ def test_edit_that_empties_the_registry_publishes_empty_document(
     response = api_client.delete(f"/api/departments/{department['id']}")
 
     assert response.status_code == 204
-    assert _published(session_factory) == {"version": 2, "agents": [], "projects": []}
+    assert _published(session_factory) == {
+        "version": 2,
+        "agents": [],
+        "models": [],
+        "projects": [],
+    }
     assert api_client.get("/api/registry", headers=HEADERS).json() == {
         "version": 2,
         "agents": [],
+        "models": [],
         "projects": [],
     }
 
@@ -1116,3 +1126,55 @@ def test_custom_department_reaches_registry_document(
     assert row["process"] is None
     # Создание и правка публикуют ревизию: последний номер больше первого.
     assert len(_revisions(session_factory)) >= 2
+
+
+def test_rebuild_and_get_include_live_models(
+    api_client: TestClient,
+) -> None:
+    """`models` верхнего уровня: живой справочник в `GET` и снимок в `rebuild`."""
+    created = api_client.post(
+        "/api/models",
+        json={
+            "name": "claude-opus-fast",
+            "providerID": "anthropic",
+            "modelID": "claude-opus-4-1",
+            "variant": "fast",
+            "title": "Claude Opus 4.1",
+        },
+    )
+    assert created.status_code == 201, created.text
+    expected = [
+        {
+            "name": "claude-opus-fast",
+            "providerID": "anthropic",
+            "modelID": "claude-opus-4-1",
+            "variant": "fast",
+            "title": "Claude Opus 4.1",
+            "source": "manual",
+        }
+    ]
+    project = _create_project(api_client)
+    _create_department(api_client, project["id"])
+
+    rebuilt = api_client.post("/api/registry/rebuild", headers=HEADERS)
+    assert rebuilt.status_code == 200, rebuilt.text
+    assert rebuilt.json()["document"]["models"] == expected
+    assert api_client.get("/api/registry", headers=HEADERS).json()["models"] == expected
+
+    # Модель, заведённая после ревизии, видна в `GET` без пересборки: ключ живой.
+    assert (
+        api_client.post(
+            "/api/models",
+            json={
+                "name": "glm",
+                "providerID": "opencode",
+                "modelID": "glm-4.6",
+                "title": "GLM-4.6",
+            },
+        ).status_code
+        == 201
+    )
+    names = [
+        row["name"] for row in api_client.get("/api/registry", headers=HEADERS).json()["models"]
+    ]
+    assert names == ["claude-opus-fast", "glm"]

@@ -57,6 +57,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.models import model_names
 from app.api.projects import PROJECT_NOT_FOUND, _get_alive_project
 from app.api.registry import (
     PUBLISH_REFUSED,
@@ -658,7 +659,9 @@ def save_process(
     """
     department = _get_alive_department(db, department_id)
     try:
-        document = validate_process_document(payload, _role_codes(db), _process_agent_codes(db))
+        document = validate_process_document(
+            payload, _role_codes(db), _process_agent_codes(db), model_names(db)
+        )
     except ProcessError as error:
         raise _reject(str(error)) from None
     department.process = document

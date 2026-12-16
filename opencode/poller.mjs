@@ -887,6 +887,43 @@ function modelOf() {
   return result
 }
 
+/**
+ * Модель ступени из справочника верхнего уровня `projects.json` (`models`).
+ *
+ * Пустое/отсутствующее `step.model` — `{ model: null, error: null }`: поллер берёт
+ * прежнюю модель по умолчанию через `modelOf()`. Непустое имя ищется точно в
+ * `document.models`; не найдено — `error`, и тик завершается ошибкой без запуска
+ * сессии, молчаливого отката на модель по умолчанию нет.
+ */
+export function stepModelOf(step, models) {
+  const name = step && typeof step.model === 'string' ? step.model.trim() : ''
+  if (name === '') return { name: null, model: null, error: null }
+  const list = Array.isArray(models) ? models : []
+  const entry = list.find((row) =>
+    row && typeof row === 'object' && typeof row.name === 'string' && row.name.trim() === name)
+  const stepId = step && step.id !== undefined && step.id !== null ? String(step.id) : ''
+  if (!entry) {
+    return {
+      name,
+      model: null,
+      error: 'модель ступени «' + stepId + '» не найдена в справочнике: ' + name,
+    }
+  }
+  const providerID = typeof entry.providerID === 'string' ? entry.providerID.trim() : ''
+  const modelID = typeof entry.modelID === 'string' ? entry.modelID.trim() : ''
+  if (!providerID || !modelID) {
+    return {
+      name,
+      model: null,
+      error: 'модель ступени «' + stepId + '» в справочнике без провайдера или идентификатора: ' + name,
+    }
+  }
+  const model = { providerID, id: modelID }
+  const variant = typeof entry.variant === 'string' ? entry.variant.trim() : ''
+  if (variant !== '') model.variant = variant
+  return { name, model, error: null }
+}
+
 export function dispatcherTitle(project, dept) {
   const base = 'GitHub: ' + (project.title || project.id)
   // У development заголовок ровно прежний: иначе после выкатки появился бы
@@ -915,7 +952,7 @@ async function ensureDispatcher(service, project, dept) {
   return created
 }
 
-async function dispatch(service, project, dept, candidate, text, profile) {
+async function dispatch(service, project, dept, candidate, text, profile, stepModel) {
   const parent = await ensureDispatcher(service, project, dept)
   const title = 'GitHub #' + candidate.issue.number + ' — ' + departmentLabel(dept)
     + ' — ' + String(candidate.issue.title || '').slice(0, 80)
@@ -931,7 +968,7 @@ async function dispatch(service, project, dept, candidate, text, profile) {
     parentID: parent.id,
     agent: candidate.agent,
     title,
-    model: modelOf(),
+    model: stepModel || modelOf(),
   }))
   if (!child || !child.id) throw new Error('сессия задачи не создана')
   if (child.agent && child.agent !== candidate.agent) {
@@ -1268,6 +1305,15 @@ export async function tick(options) {
       summary.errors += 1
       continue
     }
+    // Модель ступени выбирается по справочнику верхнего уровня `models`. Неизвестное
+    // имя — ошибка без запуска сессии: молча откатываться на модель по умолчанию нельзя.
+    const chosenModel = stepModelOf(step, registry.models)
+    if (chosenModel.error) {
+      item.status = 'error'
+      item.note = chosenModel.error
+      summary.errors += 1
+      continue
+    }
     const key = project.id + ':' + dept.kind + ':' + issue.number
     const previous = state.last[key]
     if (previous && typeof previous.at === 'number' && now - previous.at < cooldown * 60000) {
@@ -1334,7 +1380,9 @@ export async function tick(options) {
       // же тике. В `catch` метку не снимаем.
       taken.set(takenKey, item.departmentTitle)
       if (!options.dryRun) {
-        const session = await dispatch(service, project, dept, picked.candidate, text, profile)
+        const session = await dispatch(
+          service, project, dept, picked.candidate, text, profile, chosenModel.model,
+        )
         item.session = session
       }
       state.last[key] = { at: now, type }

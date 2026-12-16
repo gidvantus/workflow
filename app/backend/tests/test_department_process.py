@@ -49,6 +49,7 @@ from app.schemas.process import (
     STEP_GUARD_UNKNOWN,
     STEP_ID_DUPLICATE,
     STEP_KIND_UNKNOWN,
+    STEP_MODEL_UNKNOWN,
     STEP_NO_WHEN,
     STEP_PRIORITY_INVALID,
     STEP_ROLE_UNKNOWN,
@@ -432,6 +433,7 @@ def test_default_tags_are_names_in_contract_order() -> None:
     assert document["version"] == PROCESS_VERSION
     assert PROCESS_VERSION == 4
     assert all(step["agent"] is None for step in document["steps"])
+    assert all(step["model"] is None for step in document["steps"])
 
 
 def test_guards_catalogue_is_fixed() -> None:
@@ -550,6 +552,7 @@ def test_get_converts_v1_document_to_v4(
     assert body["version"] == 4
     assert body["tags"] == list(LEGACY_NAMES.values())
     assert all(step["agent"] is None for step in body["steps"])
+    assert all(step["model"] is None for step in body["steps"])
     assert _step(body, "review")["when"] == [LEGACY_NAMES["review"]]
 
 
@@ -794,6 +797,7 @@ def test_put_normalizes_document(client: TestClient, department_id: int) -> None
         "kind",
         "role",
         "agent",
+        "model",
         "when",
         "unless",
         "put",
@@ -869,6 +873,61 @@ def test_put_hides_deleted_department(client: TestClient, department_id: int) ->
     """В удалённый отдел процесс не записать."""
     assert client.delete(f"/api/departments/{department_id}").status_code == 204
     assert client.put(_process_url(department_id), json=default_process()).status_code == 404
+
+
+def test_get_normalizes_v4_document_without_model(
+    client: TestClient,
+    department_id: int,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """Старый v4 без `model` читается с `model: null` у каждой ступени."""
+    with session_factory() as session:
+        department = session.get(Department, department_id)
+        assert department is not None
+        legacy_v4 = default_process()
+        for step in legacy_v4["steps"]:
+            step.pop("model")
+        department.process = legacy_v4
+        session.commit()
+
+    body = client.get(_process_url(department_id)).json()["document"]
+    assert body["version"] == 4
+    assert all(step["model"] is None for step in body["steps"])
+
+
+def test_put_saves_step_model_and_rejects_unknown(client: TestClient, department_id: int) -> None:
+    """`model` ступени — имя записи справочника; неизвестное имя — `422` текстом контракта."""
+    created = client.post(
+        "/api/models",
+        json={
+            "name": "claude-opus-fast",
+            "providerID": "anthropic",
+            "modelID": "claude-opus-4-1",
+            "variant": "fast",
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    document = default_process()
+    _step(document, "review")["model"] = "claude-opus-fast"
+    _step(document, "merge").pop("model")
+    response = client.put(_process_url(department_id), json=document)
+    assert response.status_code == 200, response.text
+    saved = response.json()["document"]
+    assert _step(saved, "review")["model"] == "claude-opus-fast"
+    assert _step(saved, "merge")["model"] is None
+    assert all(
+        step["model"] is None for step in saved["steps"] if step["id"] not in ("review", "merge")
+    )
+    assert _step(client.get(_process_url(department_id)).json()["document"], "review")["model"] == (
+        "claude-opus-fast"
+    )
+
+    broken = default_process()
+    _step(broken, "merge")["model"] = "нет-такой"
+    failed = client.put(_process_url(department_id), json=broken)
+    assert failed.status_code == 422
+    assert failed.json()["detail"] == STEP_MODEL_UNKNOWN.format(id="merge", name="нет-такой")
 
 
 # --- PUT: таблица отказов --------------------------------------------------
