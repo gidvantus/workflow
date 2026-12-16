@@ -13,9 +13,11 @@
        * для машинных значений. Новые цвета, тени и шрифты макет не вводит.
        *
        * Новые классы к index.css:
-       *   .table__head--model, .row--model, .model-variant, .model-source,
+       *   .table__head--model, .row--model, .model-runtime, .model-variant, .model-source,
        *   .model-actions, .btn--row-danger, .models-note — справочник моделей;
-       *   .proc-step__model — строка «Модель» в .proc-step__main (только kind=session).
+       *   .field__select — селект в поле формы (среда модели);
+       *   .proc-step__model — строка «Модель» в .proc-step__main у каждой ступени,
+       *   независимо от вида и агента; опции — по среде агента ступени.
        * Остальное — существующие классы продукта, перенесённые из index.css.
        */
       :root {
@@ -467,15 +469,17 @@
         text-overflow: ellipsis;
       }
 
-      /* Новое #139: строка справочника моделей — пять колонок: модель (название + name),
-         провайдер/модель, вариант, источник, действия. */
+      /* Новое #139: строка справочника моделей — шесть колонок: модель (название + name),
+         среда, провайдер/модель, вариант, источник, действия. */
       .table__head--model,
       .row--model {
         grid-template-columns:
-          minmax(0, 1.9fr) minmax(0, 1.6fr) 5.5rem 8.5rem
+          minmax(0, 1.8fr) 5.25rem minmax(0, 1.5fr) 5rem 8.5rem
           6.5rem;
       }
 
+      /* Среда запуска модели — машинное значение, как вариант. */
+      .model-runtime,
       .model-variant {
         margin: 0;
         min-width: 0;
@@ -639,7 +643,8 @@
         color: var(--muted);
       }
 
-      .field__input {
+      .field__input,
+      .field__select {
         width: 100%;
         padding: 0.5rem 0.625rem;
         font: inherit;
@@ -651,11 +656,13 @@
         border-radius: 0.5rem;
       }
 
-      .field__input[aria-invalid='true'] {
+      .field__input[aria-invalid='true'],
+      .field__select[aria-invalid='true'] {
         border-color: var(--danger);
       }
 
-      .field__input:disabled {
+      .field__input:disabled,
+      .field__select:disabled {
         color: var(--muted);
         background-color: var(--shell);
         cursor: not-allowed;
@@ -668,7 +675,8 @@
       }
 
       /* Машинные значения — моноширинным, как в остальных формах продукта. */
-      .field--machine .field__input {
+      .field--machine .field__input,
+      .field--machine .field__select {
         font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
         font-size: 0.8125rem;
       }
@@ -897,9 +905,9 @@
         outline-offset: 1px;
       }
 
-      /* Новое #139: строка «Модель» под id и видом ступени — только у kind=session.
-         Нативный select без новой обёртки: подпись слева, длинное имя модели не рвёт
-         шапку строки и ужимается вместе с колонкой названия. */
+      /* Новое #139: строка «Модель» под id и видом ступени — у каждой ступени,
+         независимо от вида и агента. Нативный select без новой обёртки: подпись слева,
+         длинное имя модели не рвёт шапку строки и ужимается вместе с колонкой названия. */
       .proc-step__model {
         display: flex;
         align-items: baseline;
@@ -1613,7 +1621,8 @@
           padding-right: 0.75rem;
         }
 
-        .field--machine .field__input {
+        .field--machine .field__input,
+        .field--machine .field__select {
           font-size: 0.75rem;
         }
 
@@ -1771,7 +1780,7 @@
   <body>
     <!-- ═════════ Кадр 1: раздел «Модели» ═════════ -->
     <div class="sheet" id="frame-models">
-      <p class="sheet__caption">Кадр 1 — «Модели»: справочник и источник записи · 1440</p>
+      <p class="sheet__caption">Кадр 1 — «Модели»: справочник, среда и источник записи · 1440</p>
       <div class="app">
         <aside class="sidebar">
           <div class="brand">
@@ -1849,7 +1858,7 @@
                 <div>
                   <h1 class="page-head__title">Модели</h1>
                   <p class="page-head__sub">
-                    Модели для ступеней процесса: записи из локального OpenCode и ручные.
+                    Модели для ступеней процесса: записи из OpenCode и DSH и ручные.
                   </p>
                 </div>
                 <button class="btn btn--dark" type="button" data-testid="model-add">
@@ -1860,11 +1869,12 @@
               <section class="card" aria-label="Справочник моделей">
                 <div class="card__head">
                   <h2 class="card__title">Справочник моделей</h2>
-                  <span class="card__meta">6 моделей · 4 из OpenCode, 2 вручную</span>
+                  <span class="card__meta">8 моделей · 6 из синхронизации, 2 вручную</span>
                 </div>
 
                 <div class="table__head table__head--model" role="presentation">
                   <span>Модель</span>
+                  <span>Среда</span>
                   <span>Провайдер / модель</span>
                   <span>Вариант</span>
                   <span>Источник</span>
@@ -1876,6 +1886,7 @@
                       <p class="row__name">Claude Opus 4.1</p>
                       <p class="row__code">claude-opus-fast</p>
                     </div>
+                    <p class="model-runtime" data-testid="model-row-runtime">opencode</p>
                     <p class="row__repo">anthropic/claude-opus-4-1</p>
                     <p class="model-variant">fast</p>
                     <p class="model-source model-source--manual" data-testid="model-source">вручную</p>
@@ -1885,13 +1896,14 @@
                       </button>
                     </div>
                   </li>
-                  <li class="row row--model" data-testid="model-row" data-model-name="claude-sonnet-high">
+                  <li class="row row--model" data-testid="model-row" data-model-name="claude-sonnet-4-5-1m">
                     <div class="row__main">
-                      <p class="row__name">Claude Sonnet 4.5 High</p>
-                      <p class="row__code">claude-sonnet-high</p>
+                      <p class="row__name">Claude Sonnet 4.5 · 1M</p>
+                      <p class="row__code">claude-sonnet-4-5-1m</p>
                     </div>
+                    <p class="model-runtime" data-testid="model-row-runtime">dsh</p>
                     <p class="row__repo">anthropic/claude-sonnet-4-5</p>
-                    <p class="model-variant">high</p>
+                    <p class="model-variant">1m</p>
                     <p class="model-source model-source--manual" data-testid="model-source">вручную</p>
                     <div class="model-actions">
                       <button class="btn btn--row btn--row-danger" type="button" data-testid="model-delete">
@@ -1899,11 +1911,34 @@
                       </button>
                     </div>
                   </li>
+                  <li class="row row--model" data-testid="model-row" data-model-name="dsh/anthropic/claude-sonnet-4-5">
+                    <div class="row__main">
+                      <p class="row__name">Claude Sonnet 4.5</p>
+                      <p class="row__code">dsh/anthropic/claude-sonnet-4-5</p>
+                    </div>
+                    <p class="model-runtime" data-testid="model-row-runtime">dsh</p>
+                    <p class="row__repo">anthropic/claude-sonnet-4-5</p>
+                    <p class="model-variant model-variant--none">—</p>
+                    <p class="model-source" data-testid="model-source">синхронизация</p>
+                    <div class="model-actions" aria-hidden="true"></div>
+                  </li>
+                  <li class="row row--model" data-testid="model-row" data-model-name="dsh/openai/gpt-5.1">
+                    <div class="row__main">
+                      <p class="row__name">GPT-5.1</p>
+                      <p class="row__code">dsh/openai/gpt-5.1</p>
+                    </div>
+                    <p class="model-runtime" data-testid="model-row-runtime">dsh</p>
+                    <p class="row__repo">openai/gpt-5.1</p>
+                    <p class="model-variant model-variant--none">—</p>
+                    <p class="model-source" data-testid="model-source">синхронизация</p>
+                    <div class="model-actions" aria-hidden="true"></div>
+                  </li>
                   <li class="row row--model" data-testid="model-row" data-model-name="opencode/glm-4.6" data-same="true">
                     <div class="row__main">
                       <p class="row__name">GLM-4.6</p>
                       <p class="row__code">opencode/glm-4.6</p>
                     </div>
+                    <p class="model-runtime" data-testid="model-row-runtime">opencode</p>
                     <p class="row__repo">opencode/glm-4.6</p>
                     <p class="model-variant model-variant--none">—</p>
                     <p class="model-source" data-testid="model-source">синхронизация</p>
@@ -1914,6 +1949,7 @@
                       <p class="row__name">GPT-5.1 Codex</p>
                       <p class="row__code">opencode/gpt-5.1-codex</p>
                     </div>
+                    <p class="model-runtime" data-testid="model-row-runtime">opencode</p>
                     <p class="row__repo">opencode/gpt-5.1-codex</p>
                     <p class="model-variant model-variant--none">—</p>
                     <p class="model-source" data-testid="model-source">синхронизация</p>
@@ -1924,6 +1960,7 @@
                       <p class="row__name">Kimi K2 Thinking</p>
                       <p class="row__code">opencode/kimi-k2-thinking</p>
                     </div>
+                    <p class="model-runtime" data-testid="model-row-runtime">opencode</p>
                     <p class="row__repo">opencode/kimi-k2-thinking</p>
                     <p class="model-variant model-variant--none">—</p>
                     <p class="model-source" data-testid="model-source">синхронизация</p>
@@ -1934,6 +1971,7 @@
                       <p class="row__name">DeepSeek R1</p>
                       <p class="row__code">openrouter/deepseek-r1</p>
                     </div>
+                    <p class="model-runtime" data-testid="model-row-runtime">opencode</p>
                     <p class="row__repo">openrouter/deepseek-r1</p>
                     <p class="model-variant model-variant--none">—</p>
                     <p class="model-source" data-testid="model-source">синхронизация</p>
@@ -1941,8 +1979,9 @@
                   </li>
                 </ul>
                 <p class="models-note">
-                  Синхронизация обновляет только записи из OpenCode; ручные она не трогает. Удалить можно
-                  только ручную модель — синхронизированная уйдёт, когда пропадёт в OpenCode.
+                  Синхронизация обновляет только записи своего рантайма — из OpenCode или из DSH; ручные
+                  она не трогает. Удалить можно только ручную модель — синхронизированная уйдёт, когда
+                  пропадёт в своём рантайме.
                 </p>
               </section>
             </main>
@@ -1958,7 +1997,7 @@
     <!-- ═════════ Кадр 2: вкладка «Процесс» отдела ═════════ -->
     <div class="sheet" id="frame-process">
       <p class="sheet__caption">
-        Кадр 2 — «Процесс»: модель у ступени-сессии, пусто, значение вне справочника и отказ 422 · 1440
+        Кадр 2 — «Процесс»: модель у каждой ступени — DSH-маршрут, ручная, вне справочника, по умолчанию, не та среда и отказ 422 · 1440
       </p>
       <div class="app">
         <aside class="sidebar">
@@ -2086,7 +2125,7 @@
                 </p>
 
                 <ul class="proc-steps">
-                  <!-- Ступень 1: маршрут — поля «Модель» нет, kind != session -->
+                  <!-- Ступень 1: маршрут, агент Диспетчер (dsh) — селект модели есть у любой ступени -->
                   <li class="proc-step" data-testid="process-step-row" data-step-id="route">
                     <label class="proc-step__enabled checkbox">
                       <input type="checkbox" aria-label="Ступень «Маршрут по постановке» включена" data-testid="process-step-enabled" checked />
@@ -2116,6 +2155,15 @@
                           <option value="auto">авто</option>
                         </select>
                       </span>
+                      <label class="proc-step__model">
+                        <span>Модель</span>
+                        <select data-testid="process-step-model" aria-label="Модель ступени «Маршрут по постановке»">
+                          <option value="" data-testid="process-step-model-none">— по умолчанию —</option>
+                          <option value="claude-sonnet-4-5-1m">Claude Sonnet 4.5 · 1M — claude-sonnet-4-5-1m</option>
+                          <option value="dsh/anthropic/claude-sonnet-4-5" selected>Claude Sonnet 4.5 — dsh/anthropic/claude-sonnet-4-5</option>
+                          <option value="dsh/openai/gpt-5.1">GPT-5.1 — dsh/openai/gpt-5.1</option>
+                        </select>
+                      </label>
                     </span>
                     <span class="proc-step__extra">
                       <label class="proc-mini">
@@ -2226,7 +2274,6 @@
                         <select data-testid="process-step-model" aria-label="Модель ступени «Код-ревью»">
                           <option value="" data-testid="process-step-model-none">— по умолчанию —</option>
                           <option value="claude-opus-fast" selected>Claude Opus 4.1 — claude-opus-fast</option>
-                          <option value="claude-sonnet-high">Claude Sonnet 4.5 High — claude-sonnet-high</option>
                           <option value="opencode/glm-4.6">GLM-4.6 — opencode/glm-4.6</option>
                           <option value="opencode/gpt-5.1-codex">GPT-5.1 Codex — opencode/gpt-5.1-codex</option>
                           <option value="opencode/kimi-k2-thinking">Kimi K2 Thinking — opencode/kimi-k2-thinking</option>
@@ -2345,7 +2392,6 @@
                         <select data-testid="process-step-model" aria-label="Модель ступени «Слияние»">
                           <option value="" data-testid="process-step-model-none">— по умолчанию —</option>
                           <option value="claude-opus-fast">Claude Opus 4.1 — claude-opus-fast</option>
-                          <option value="claude-sonnet-high">Claude Sonnet 4.5 High — claude-sonnet-high</option>
                           <option value="opencode/glm-4.6">GLM-4.6 — opencode/glm-4.6</option>
                           <option value="opencode/gpt-5.1-codex">GPT-5.1 Codex — opencode/gpt-5.1-codex</option>
                           <option value="opencode/kimi-k2-thinking">Kimi K2 Thinking — opencode/kimi-k2-thinking</option>
@@ -2429,7 +2475,7 @@
                     </div>
                   </li>
 
-                  <!-- Ступень 4: сессия, выбрана синхронизированная модель -->
+                  <!-- Ступень 4: сессия, модель по умолчанию -->
                   <li class="proc-step" data-testid="process-step-row" data-step-id="dev-backend">
                     <label class="proc-step__enabled checkbox">
                       <input type="checkbox" aria-label="Ступень «Бэкенд» включена" data-testid="process-step-enabled" checked />
@@ -2462,11 +2508,10 @@
                       <label class="proc-step__model">
                         <span>Модель</span>
                         <select data-testid="process-step-model" aria-label="Модель ступени «Бэкенд»">
-                          <option value="" data-testid="process-step-model-none">— по умолчанию —</option>
+                          <option value="" selected data-testid="process-step-model-none">— по умолчанию —</option>
                           <option value="claude-opus-fast">Claude Opus 4.1 — claude-opus-fast</option>
-                          <option value="claude-sonnet-high">Claude Sonnet 4.5 High — claude-sonnet-high</option>
                           <option value="opencode/glm-4.6">GLM-4.6 — opencode/glm-4.6</option>
-                          <option value="opencode/gpt-5.1-codex" selected>GPT-5.1 Codex — opencode/gpt-5.1-codex</option>
+                          <option value="opencode/gpt-5.1-codex">GPT-5.1 Codex — opencode/gpt-5.1-codex</option>
                           <option value="opencode/kimi-k2-thinking">Kimi K2 Thinking — opencode/kimi-k2-thinking</option>
                           <option value="openrouter/deepseek-r1">DeepSeek R1 — openrouter/deepseek-r1</option>
                         </select>
@@ -2547,7 +2592,7 @@
                     </div>
                   </li>
 
-                  <!-- Ступень 5: сессия, модель по умолчанию -->
+                  <!-- Ступень 5: сессия, сохранена модель чужой среды -->
                   <li class="proc-step" data-testid="process-step-row" data-step-id="dev-frontend">
                     <label class="proc-step__enabled checkbox">
                       <input type="checkbox" aria-label="Ступень «Фронтенд» включена" data-testid="process-step-enabled" checked />
@@ -2580,13 +2625,13 @@
                       <label class="proc-step__model">
                         <span>Модель</span>
                         <select data-testid="process-step-model" aria-label="Модель ступени «Фронтенд»">
-                          <option value="" selected data-testid="process-step-model-none">— по умолчанию —</option>
+                          <option value="" data-testid="process-step-model-none">— по умолчанию —</option>
                           <option value="claude-opus-fast">Claude Opus 4.1 — claude-opus-fast</option>
-                          <option value="claude-sonnet-high">Claude Sonnet 4.5 High — claude-sonnet-high</option>
                           <option value="opencode/glm-4.6">GLM-4.6 — opencode/glm-4.6</option>
                           <option value="opencode/gpt-5.1-codex">GPT-5.1 Codex — opencode/gpt-5.1-codex</option>
                           <option value="opencode/kimi-k2-thinking">Kimi K2 Thinking — opencode/kimi-k2-thinking</option>
                           <option value="openrouter/deepseek-r1">DeepSeek R1 — openrouter/deepseek-r1</option>
+                          <option value="dsh/anthropic/claude-sonnet-4-5" disabled selected>dsh/anthropic/claude-sonnet-4-5 — не подходит среде</option>
                         </select>
                       </label>
                     </span>
@@ -2752,8 +2797,8 @@
               <div class="card__body">
                 <p class="state__line" data-testid="models-empty">Пока нет моделей</p>
                 <p class="state__hint">
-                  Синхронизация принесёт модели локального OpenCode в течение 5 минут. Вручную
-                  заводят модель с нужным вариантом или названием — кнопкой «Добавить модель».
+                  Синхронизация принесёт модели OpenCode и DSH в течение 5 минут. Вручную заводят
+                  модель с нужным вариантом или названием — кнопкой «Добавить модель».
                 </p>
               </div>
             </div>
@@ -2796,15 +2841,23 @@
                     <input class="field__input" id="model-name-1" type="text" autocomplete="off" maxlength="120" value="claude-sonnet-4-5-1m" data-testid="model-form-name" />
                     <span class="field__hint">Уникальное имя записи. Им модель выбирается на ступени процесса.</span>
                   </div>
+                  <div class="field">
+                    <label class="field__label" for="model-runtime-1">Среда</label>
+                    <select class="field__select" id="model-runtime-1" data-testid="model-form-runtime">
+                      <option value="opencode">opencode — OpenCode</option>
+                      <option value="dsh" selected>dsh — DSH</option>
+                    </select>
+                    <span class="field__hint">Кто запускает модель: OpenCode или DSH. Ступень сможет выбрать только модели среды своего агента.</span>
+                  </div>
                   <div class="field field--machine">
                     <label class="field__label" for="model-provider-1">Провайдер</label>
                     <input class="field__input" id="model-provider-1" type="text" autocomplete="off" value="anthropic" data-testid="model-form-provider" />
-                    <span class="field__hint">Провайдер модели в OpenCode — providerID, например anthropic.</span>
+                    <span class="field__hint">Провайдер модели в выбранной среде — providerID в OpenCode или id провайдера в DSH, например anthropic.</span>
                   </div>
                   <div class="field field--machine">
                     <label class="field__label" for="model-modelid-1">Идентификатор модели</label>
                     <input class="field__input" id="model-modelid-1" type="text" autocomplete="off" value="claude-sonnet-4-5" data-testid="model-form-model" />
-                    <span class="field__hint">Идентификатор в OpenCode — modelID, например claude-sonnet-4-5.</span>
+                    <span class="field__hint">Идентификатор модели в выбранной среде — modelID в OpenCode или id модели в DSH, например claude-sonnet-4-5.</span>
                   </div>
                   <div class="field field--machine">
                     <label class="field__label" for="model-variant-1">Вариант</label>
@@ -2842,15 +2895,23 @@
                     <input class="field__input" id="model-name-2" type="text" autocomplete="off" maxlength="120" value="claude-opus-fast" aria-invalid="true" data-testid="model-form-name" />
                     <span class="field__hint">Уникальное имя записи. Им модель выбирается на ступени процесса.</span>
                   </div>
+                  <div class="field">
+                    <label class="field__label" for="model-runtime-2">Среда</label>
+                    <select class="field__select" id="model-runtime-2" data-testid="model-form-runtime">
+                      <option value="opencode" selected>opencode — OpenCode</option>
+                      <option value="dsh">dsh — DSH</option>
+                    </select>
+                    <span class="field__hint">Кто запускает модель: OpenCode или DSH. Ступень сможет выбрать только модели среды своего агента.</span>
+                  </div>
                   <div class="field field--machine">
                     <label class="field__label" for="model-provider-2">Провайдер</label>
                     <input class="field__input" id="model-provider-2" type="text" autocomplete="off" value="anthropic" data-testid="model-form-provider" />
-                    <span class="field__hint">Провайдер модели в OpenCode — providerID, например anthropic.</span>
+                    <span class="field__hint">Провайдер модели в выбранной среде — providerID в OpenCode или id провайдера в DSH, например anthropic.</span>
                   </div>
                   <div class="field field--machine">
                     <label class="field__label" for="model-modelid-2">Идентификатор модели</label>
                     <input class="field__input" id="model-modelid-2" type="text" autocomplete="off" value="claude-opus-4-1" data-testid="model-form-model" />
-                    <span class="field__hint">Идентификатор в OpenCode — modelID, например claude-opus-4-1.</span>
+                    <span class="field__hint">Идентификатор модели в выбранной среде — modelID в OpenCode или id модели в DSH, например claude-opus-4-1.</span>
                   </div>
                   <div class="field field--machine">
                     <label class="field__label" for="model-variant-2">Вариант</label>
@@ -2889,15 +2950,23 @@
                     <input class="field__input" id="model-name-3" type="text" autocomplete="off" maxlength="120" value="claude-sonnet-4-5-1m" disabled data-testid="model-form-name" />
                     <span class="field__hint">Уникальное имя записи. Им модель выбирается на ступени процесса.</span>
                   </div>
+                  <div class="field">
+                    <label class="field__label" for="model-runtime-3">Среда</label>
+                    <select class="field__select" id="model-runtime-3" disabled data-testid="model-form-runtime">
+                      <option value="opencode">opencode — OpenCode</option>
+                      <option value="dsh" selected>dsh — DSH</option>
+                    </select>
+                    <span class="field__hint">Кто запускает модель: OpenCode или DSH. Ступень сможет выбрать только модели среды своего агента.</span>
+                  </div>
                   <div class="field field--machine">
                     <label class="field__label" for="model-provider-3">Провайдер</label>
                     <input class="field__input" id="model-provider-3" type="text" autocomplete="off" value="anthropic" disabled data-testid="model-form-provider" />
-                    <span class="field__hint">Провайдер модели в OpenCode — providerID, например anthropic.</span>
+                    <span class="field__hint">Провайдер модели в выбранной среде — providerID в OpenCode или id провайдера в DSH, например anthropic.</span>
                   </div>
                   <div class="field field--machine">
                     <label class="field__label" for="model-modelid-3">Идентификатор модели</label>
                     <input class="field__input" id="model-modelid-3" type="text" autocomplete="off" value="claude-sonnet-4-5" disabled data-testid="model-form-model" />
-                    <span class="field__hint">Идентификатор в OpenCode — modelID, например claude-sonnet-4-5.</span>
+                    <span class="field__hint">Идентификатор модели в выбранной среде — modelID в OpenCode или id модели в DSH, например claude-sonnet-4-5.</span>
                   </div>
                   <div class="field field--machine">
                     <label class="field__label" for="model-variant-3">Вариант</label>
