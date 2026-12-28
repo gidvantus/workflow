@@ -16,10 +16,12 @@ from app.models.registry import RegistryDocument
 from app.models.role import DEFAULT_ROLES, Role
 from app.models.role_skill import RoleSkill
 from app.models.task import Task
+from app.models.usage_action import ACTION_CATEGORIES, UsageAction
 from app.models.usage_session import UsageSession
 from app.models.usage_shift import UsageShift
 
 __all__ = [
+    "ACTION_CATEGORIES",
     "CUSTOM_KIND_CODE_PREFIX",
     "DEFAULT_DEPARTMENT_KINDS",
     "DEFAULT_ROLES",
@@ -35,6 +37,7 @@ __all__ = [
     "Role",
     "RoleSkill",
     "Task",
+    "UsageAction",
     "UsageSession",
     "UsageShift",
     "department_roles",

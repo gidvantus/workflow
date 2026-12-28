@@ -20,13 +20,15 @@
 - `poller.test.mjs` — проверки решений поллера (окно, метки, выбор, история вердиктов, остановка);
 - `expenses.mjs` — суточный расход сессий OpenCode в журнал проекта;
 - `expenses.test.mjs` — проверки календаря, разложения токенов и записи в журнал;
+- `usage-actions.mjs` — разбивка шагов OpenCode по категориям действий («Куда идёт расход»);
+- `usage-actions.test.mjs` — проверки категорий, токенов, идемпотентности и отправки снимков;
 - `models.mjs` — синхронизация справочника моделей локального OpenCode в веб;
 - `models.test.mjs` — проверки отбора моделей, отправки синка и кодов возврата;
 - `plugins/attach-image/` — инструмент `attach_image` для OpenCode (перенос из DSH);
 - `attach-image.test.mjs` — проверки загрузки картинки без сети;
 - `deploy.mjs` — раскладка кода в рабочую копию OpenCode и глобальные плагины;
 - `install.mjs` — регистрация автоматизаций `Pipeline: registry`, `Pipeline: skills`,
-  `Pipeline: poller`, `Pipeline: expenses` и `Pipeline: models`;
+  `Pipeline: poller`, `Pipeline: expenses`, `Pipeline: usage-actions` и `Pipeline: models`;
 - `README.md` — этот файл.
 
 ## Зачем
@@ -227,6 +229,7 @@ DSH-диспетчер (`plugins/dev-department.mjs`) при этом по-пр�
 | `<config>/agents/<role>.md` | агенты ролей; `sync-skills.mjs` собирает их из документа роли |
 | `<config>/workflow/opencode/poller.json` | состояние поллера: паузы по задачам, рядом с кодом |
 | `<config>/workflow/opencode/expenses.json` | последние записанные сутки расхода |
+| `<config>/workflow/opencode/usage-actions.json` | отпечатки отправленных суточных снимков разбивки действий |
 | `<config>/plugins/attach-image/` | инструмент `attach_image`, его находит сам OpenCode |
 
 Рабочую копию руками не правят: правка в ней теряется при следующем deploy.
@@ -236,7 +239,7 @@ DSH-диспетчер (`plugins/dev-department.mjs`) при этом по-пр�
 
 ```bash
 node opencode/deploy.mjs          # разложить код в <config>/workflow и <config>/plugins
-node opencode/install.mjs         # зарегистрировать Pipeline: registry, skills, poller, expenses и models
+node opencode/install.mjs         # зарегистрировать Pipeline: registry, skills, poller, expenses, usage-actions и models
 ```
 
 **После смены кода выполните `deploy.mjs`.** Автоматизация `Pipeline: poller` —
@@ -327,6 +330,83 @@ node opencode/expenses.mjs --json
 Адрес и токен веба — те же, что у `sync.mjs` (ключи, окружение, блок `registry`
 DSH). Адрес сервера OpenCode — `~/.local/state/opencode/service.json`, другой
 путь задаётся `--service`.
+
+## Разбивка действий OpenCode («Куда идёт расход»)
+
+`usage-actions.mjs` раз в 5 минут собирает **шаги** OpenCode за сегодня и вчера по
+локальному дню `message.time.created` и отправляет на веб суточный снимок разбивки:
+
+```text
+POST /api/projects/{projectId}/usage-actions        заголовок X-Registry-Token
+{ "spent_on": "ГГГГ-ММ-ДД",
+  "items": [{ "agent": "build", "category": "research", "steps": 12,
+              "tokens": { "in": 1000, "out": 200, "cacheRead": 8000, "cacheWrite": 300 } }] }
+```
+
+Веб хранит строки в `usage_actions` и отдаёт отчёт «Куда идёт расход» на вкладке
+«Расходы» (`GET /api/projects/{id}/usage-report?from=&to=`). Это отдельный
+аналитический слой: денег и `total_cost` в нём нет, с журналом расходов он не
+складывается. Снимок суток заменяет строки этого дня целиком в одной транзакции,
+поэтому повторный тик не задваивает, а пустой `items` очищает сутки.
+
+Шаг — сообщение ассистента (`type: "assistant"`) с `tokens` и временем; сообщения без
+`tokens` и без времени пропускаются. Токены шага: `in = input`,
+`out = output + reasoning`, `cacheRead = cache.read`, `cacheWrite = cache.write`. Шаг
+с нулевыми токенами считается в `steps`, но ячейка без ненулевых токенов в снимок не
+попадает: `POST` требует хотя бы одно ненулевое количество токенов.
+
+Категория шага — категория **первого** tool-вызова в `content` по порядку; шаг без
+tool-вызовов — `answer`. Токены шага целиком идут одной категории, без деления между
+вызовами:
+
+| Категория | Инструменты |
+|---|---|
+| `research` | `read`, `grep`, `glob`, `list` |
+| `edit` | `edit`, `write`, `patch` |
+| `shell` | `shell`, `bash` |
+| `github` | имена, начинающиеся с `github_` или `mcp__github__` |
+| `skill` | `skill` |
+| `web` | `webfetch`, `websearch` |
+| `subagent` | `subagent`, `task` |
+| `answer` | шаг без tool-вызовов |
+| `other` | всё остальное (`question`, `execute`, `todowrite`, новые инструменты) |
+
+Агент — `message.agent`, нормализованный в слаг: нижний регистр, недопустимые
+символы → `-`, пусто → `unknown`. Привязка сессии к проекту веба — та же, что у
+`expenses.mjs`: `projectID` → каталог проекта OpenCode → `git remote get-url origin`
+→ `repo_url` проекта; несопоставленные сессии попадают в `unmapped`. Строки `items`
+стабильно отсортированы по `agent`, затем по `category`.
+
+Состояние `<config>/workflow/opencode/usage-actions.json` — версия 1:
+
+```json
+{
+  "version": 1,
+  "sent": { "2026-12-28": { "5": "<отпечаток снимка>" } }
+}
+```
+
+Снимок дня отправляется, только если его отпечаток отличается от последнего
+отправленного. Успех `2xx` записывает отпечаток; `401`, `408`, `429`, `5xx` и сеть —
+ошибка, отпечаток не пишется, снимок повторяется на следующем тике; прочие `4xx`
+(`422`, `404`) — `skipped` с причиной, тик не валится. Записи старше 14 дней чистятся.
+`--dry-run` ничего не шлёт и состояние не пишет. `--day ГГГГ-ММ-ДД` обрабатывает ровно
+один указанный день.
+
+```bash
+node opencode/usage-actions.mjs                    # один тик: сегодня и вчера
+node opencode/usage-actions.mjs --dry-run --json   # снимки без POST и записи состояния
+node opencode/usage-actions.mjs --day 2026-12-28   # ровно один день
+```
+
+Адрес и токен веба — те же, что у `sync.mjs`; сервис OpenCode —
+`~/.local/state/opencode/service.json` (путь перекрывается `--service`).
+
+Ограничения: отчёт только по OpenCode (DSH-смены в него не входят — у них своя
+разбивка по ролям в журнале); категория по первому инструменту — оценка, а не точный
+факт; бэкфилла за дни до установки сборщика нет — строки появляются с момента его
+запуска (старый день можно дослать вручную через `--day`, пока ходы есть в локальном
+API OpenCode).
 
 ## Справочник моделей OpenCode
 
@@ -427,7 +507,7 @@ node opencode/sync-skills.mjs --force      # перечитать докумен
 
 Штатный способ — `node opencode/install.mjs`: он снимает старые автоматизации
 пайплайна и заводит `Pipeline: registry`, `Pipeline: skills`, `Pipeline: poller`,
-`Pipeline: expenses` и `Pipeline: models` раз в 5 минут.
+`Pipeline: expenses`, `Pipeline: usage-actions` и `Pipeline: models` раз в 5 минут.
 
 Варианты:
 
@@ -454,6 +534,7 @@ node opencode/sync.test.mjs
 node opencode/skills.test.mjs
 node opencode/poller.test.mjs
 node opencode/expenses.test.mjs
+node opencode/usage-actions.test.mjs
 node opencode/models.test.mjs
 node opencode/attach-image.test.mjs
 ```
@@ -465,6 +546,9 @@ node opencode/attach-image.test.mjs
 своего, защиту правок руками и отказ API без порчи каталога.
 `poller.test.mjs` проверяет выбор задачи по меткам и стадиям,
 `expenses.test.mjs` — календарь суток, разложение ходов по дням, привязку
-сессии к проекту и запись в журнал без сети, `models.test.mjs` — отбор моделей
-OpenCode, тело и токен синка, `--dry-run` и коды возврата, а `attach-image.test.mjs` —
-путь, токен, выбор проекта и загрузку картинки на поддельном GitHub.
+сессии к проекту и запись в журнал без сети, `usage-actions.test.mjs` — категории
+действий, первый tool-вызов, токены, идемпотентность снимков, повторы после ошибок,
+`--dry-run`, `--day`, чистку старых дней и заголовок токена, `models.test.mjs` — отбор
+моделей OpenCode, тело и токен синка, `--dry-run` и коды возврата, а
+`attach-image.test.mjs` — путь, токен, выбор проекта и загрузку картинки на поддельном
+GitHub.

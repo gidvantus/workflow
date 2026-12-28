@@ -14,7 +14,9 @@
 //   4. создаёт `Pipeline: poller` — `poller.mjs` раз в 5 минут;
 //   5. создаёт `Pipeline: expenses` — `expenses.mjs` раз в 5 минут (пишет только
 //      прошедшие сутки: обычный тик ничего не отправляет);
-//   6. создаёт `Pipeline: models` — `models.mjs` раз в 5 минут (справочник моделей
+//   6. создаёт `Pipeline: usage-actions` — `usage-actions.mjs` раз в 5 минут (снимок
+//      разбивки OpenCode по категориям действий за сегодня и вчера);
+//   7. создаёт `Pipeline: models` — `models.mjs` раз в 5 минут (справочник моделей
 //      локального OpenCode в веб, ручные записи не трогает).
 //
 // Запуск:
@@ -157,10 +159,13 @@ function plan(configDir, options) {
   const deployRoot = path.join(configDir, 'workflow')
   const poller = path.join(deployRoot, 'opencode', 'poller.mjs')
   const expenses = path.join(deployRoot, 'opencode', 'expenses.mjs')
+  const usageActions = path.join(deployRoot, 'opencode', 'usage-actions.mjs')
   const models = path.join(deployRoot, 'opencode', 'models.mjs')
   const sync = path.join(deployRoot, 'opencode', 'sync.mjs')
   const skills = path.join(deployRoot, 'opencode', 'sync-skills.mjs')
-  const missing = [poller, expenses, models, sync, skills].filter((file) => !fs.existsSync(file))
+  const missing = [poller, expenses, usageActions, models, sync, skills].filter(
+    (file) => !fs.existsSync(file),
+  )
   if (missing.length > 0) {
     throw new Error('в рабочей копии нет ' + missing.join(', ') + ' — сначала node opencode/deploy.mjs')
   }
@@ -193,6 +198,13 @@ function plan(configDir, options) {
       directory: configDir,
       trigger: { type: 'every', every: EVERY },
       action: { type: 'shell', command: commandOf(process.execPath, expenses) },
+    },
+    {
+      name: 'Pipeline: usage-actions',
+      sessionTitle: 'Pipeline: usage-actions — сессия',
+      directory: configDir,
+      trigger: { type: 'every', every: EVERY },
+      action: { type: 'shell', command: commandOf(process.execPath, usageActions) },
     },
     {
       name: 'Pipeline: models',
@@ -229,7 +241,7 @@ async function main() {
     console.log([
       'node opencode/install.mjs [ключи]',
       '',
-      'Регистрирует `Pipeline: registry`, `Pipeline: skills`, `Pipeline: poller`, `Pipeline: expenses` и `Pipeline: models` в OpenCode.',
+      'Регистрирует `Pipeline: registry`, `Pipeline: skills`, `Pipeline: poller`, `Pipeline: expenses`, `Pipeline: usage-actions` и `Pipeline: models` в OpenCode.',
       '',
       '  --config-dir <путь>   каталог конфигурации OpenCode (по умолчанию ~/.config/opencode)',
       '  --service <путь>      service.json локального сервера OpenCode',
