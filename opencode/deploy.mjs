@@ -8,6 +8,7 @@
 //
 //   <config>/workflow/opencode/poller.mjs
 //   <config>/workflow/opencode/expenses.mjs
+//   <config>/workflow/opencode/usage-actions.mjs
 //   <config>/workflow/opencode/models.mjs
 //   <config>/workflow/opencode/sync.mjs
 //   <config>/workflow/opencode/sync-skills.mjs
@@ -38,6 +39,7 @@ const REPO = path.resolve(HERE, '..')
 const FILES = [
   ['opencode/poller.mjs', 'opencode/poller.mjs'],
   ['opencode/expenses.mjs', 'opencode/expenses.mjs'],
+  ['opencode/usage-actions.mjs', 'opencode/usage-actions.mjs'],
   ['opencode/models.mjs', 'opencode/models.mjs'],
   ['opencode/sync.mjs', 'opencode/sync.mjs'],
   ['opencode/sync-skills.mjs', 'opencode/sync-skills.mjs'],

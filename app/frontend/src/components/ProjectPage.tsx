@@ -48,6 +48,7 @@ import {
 import { ApiError, UNREACHABLE_TEXT } from '../api/http';
 import type { Project } from '../api/projects';
 import { listTasks, type Task } from '../api/tasks';
+import { loadUsageReport, type UsageReport } from '../api/usageReport';
 import { formatCost } from '../format';
 import ConfirmDialog from './ConfirmDialog';
 import DepartmentCreateDialog from './DepartmentCreateDialog';
@@ -56,6 +57,7 @@ import DepartmentPage from './DepartmentPage';
 import ExpenseFormDialog from './ExpenseFormDialog';
 import ProjectExpenses from './ProjectExpenses';
 import ProjectPricesDialog from './ProjectPricesDialog';
+import ProjectUsageReport from './ProjectUsageReport';
 import TaskFormDialog from './TaskFormDialog';
 import TaskList from './TaskList';
 
@@ -115,6 +117,17 @@ type ExpensesState =
   | { status: 'error'; errorText: string };
 
 /**
+ * Состояние отчёта «Куда идёт расход»: загрузка, готовый отчёт или ошибка.
+ *
+ * Живёт отдельно от журнала: у отчёта свой запрос, свой отказ и своё «Повторить»,
+ * поэтому ошибка одного не скрывает другой.
+ */
+type UsageReportState =
+  | { status: 'loading' }
+  | { status: 'ready'; report: UsageReport }
+  | { status: 'error'; errorText: string };
+
+/**
  * Открытое окно отдела: создание выбором вида или подтверждение удаления. Правка окном
  * не открывается — она живёт отдельной страницей (`editor`).
  */
@@ -160,6 +173,8 @@ export default function ProjectPage({
   const [tasks, setTasks] = useState<TasksState>({ status: 'loading' });
   const [departments, setDepartments] = useState<DepartmentsState>({ status: 'loading' });
   const [expenses, setExpenses] = useState<ExpensesState>({ status: 'loading' });
+  /** Отчёт «Куда идёт расход»: читается тем же фильтром, что журнал, но своим запросом. */
+  const [usageReport, setUsageReport] = useState<UsageReportState>({ status: 'loading' });
   /** Справочник агентов для цвета строк журнала и выбора исполнителя записи. */
   const [agents, setAgents] = useState<Agent[]>([]);
   /** Период журнала: от него зависит `GET`, смена перечитывает журнал (#111). */
@@ -225,6 +240,24 @@ export default function ProjectPage({
     }
   }, [project.id, expenseFilter]);
 
+  /**
+   * Отчёт «Куда идёт расход» читается при открытии и при смене фильтра `{from, to}` —
+   * тем же периодом, что журнал, но отдельным запросом. «Повторить» перечитывает только
+   * отчёт: отказ журнала и отказ отчёта не мешают друг другу.
+   */
+  const loadReport = useCallback(async (): Promise<void> => {
+    setUsageReport({ status: 'loading' });
+    try {
+      const report = await loadUsageReport(project.id, expenseFilter);
+      setUsageReport({ status: 'ready', report });
+    } catch (error) {
+      setUsageReport({
+        status: 'error',
+        errorText: error instanceof ApiError ? error.message : UNREACHABLE_TEXT,
+      });
+    }
+  }, [project.id, expenseFilter]);
+
   // Оба списка читаются при открытии страницы, а не при первом заходе на вкладку:
   // иначе «Отделы» показывали бы «Загрузка…» после каждого переключения.
   useEffect(() => {
@@ -259,6 +292,12 @@ export default function ProjectPage({
   useEffect(() => {
     void loadExpenses();
   }, [loadExpenses]);
+
+  // Отчёт живёт рядом с журналом и читается тем же фильтром: смена периода перечитывает
+  // оба, а отказ одного не мешает другому.
+  useEffect(() => {
+    void loadReport();
+  }, [loadReport]);
 
   /** Сохранение в форме задачи прошло — окно закрыто, список задач перечитан. */
   function handleTaskSaved(): void {
@@ -485,23 +524,33 @@ export default function ProjectPage({
           aria-labelledby={`${tabsId}-expenses`}
           hidden={activeTab !== 'expenses'}
         >
-          <ProjectExpenses
-            project={project}
-            entries={expenses.status === 'ready' ? expenses.entries : []}
-            periodTotal={expenses.status === 'ready' ? expenses.periodTotal : null}
-            agents={agents}
-            filterFrom={expenseFilter.from}
-            filterTo={expenseFilter.to}
-            onFilterChange={setExpenseFilter}
-            onFilterReset={() => setExpenseFilter({ from: '', to: '' })}
-            loading={expenses.status === 'loading'}
-            errorText={expenses.status === 'error' ? expenses.errorText : null}
-            onRetry={() => void loadExpenses()}
-            onCreate={() => setExpenseFormOpen(true)}
-            onEditPrices={() => setPricesOpen(true)}
-            onRecalculate={(entry) => setExpenseDialog({ kind: 'recalc', entry })}
-            onDelete={(entry) => setExpenseDialog({ kind: 'delete', entry })}
-          />
+          <div className="tab-stack">
+            <ProjectExpenses
+              project={project}
+              entries={expenses.status === 'ready' ? expenses.entries : []}
+              periodTotal={expenses.status === 'ready' ? expenses.periodTotal : null}
+              agents={agents}
+              filterFrom={expenseFilter.from}
+              filterTo={expenseFilter.to}
+              onFilterChange={setExpenseFilter}
+              onFilterReset={() => setExpenseFilter({ from: '', to: '' })}
+              loading={expenses.status === 'loading'}
+              errorText={expenses.status === 'error' ? expenses.errorText : null}
+              onRetry={() => void loadExpenses()}
+              onCreate={() => setExpenseFormOpen(true)}
+              onEditPrices={() => setPricesOpen(true)}
+              onRecalculate={(entry) => setExpenseDialog({ kind: 'recalc', entry })}
+              onDelete={(entry) => setExpenseDialog({ kind: 'delete', entry })}
+            />
+            <ProjectUsageReport
+              report={usageReport.status === 'ready' ? usageReport.report : null}
+              loading={usageReport.status === 'loading'}
+              errorText={usageReport.status === 'error' ? usageReport.errorText : null}
+              filterActive={expenseFilter.from !== '' || expenseFilter.to !== ''}
+              agents={agents}
+              onRetry={() => void loadReport()}
+            />
+          </div>
         </div>
       </main>
 

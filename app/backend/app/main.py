@@ -16,6 +16,7 @@ from app.api import (
     roles,
     tasks,
     usage,
+    usage_report,
 )
 from app.config import get_settings
 from app.db import check_db
@@ -91,7 +92,12 @@ def create_app() -> FastAPI:
             "(`GET /api/usage/shifts/{shift_id}`) и по всем проектам "
             "(`GET /api/usage/projects`). Цена считается в harness, веб её только "
             "складывает и хранит вместе с тарифами: смена тарифа не переписывает "
-            "прошлые смены."
+            "прошлые смены. "
+            "Отчёт «Куда идёт расход» — разбивка шагов OpenCode по категориям действий: "
+            "машинный `POST /api/projects/{project_id}/usage-actions` с заголовком "
+            "`X-Registry-Token` заменяет суточный снимок проекта, браузерный "
+            "`GET /api/projects/{project_id}/usage-report` с необязательными `from`/`to` "
+            "отдаёт итоги, категории, агентов и дни; денег в отчёте нет."
         ),
     )
 
@@ -110,6 +116,7 @@ def create_app() -> FastAPI:
     application.include_router(presets.router)
     application.include_router(usage.router)
     application.include_router(usage.machine_router)
+    application.include_router(usage_report.router)
 
     @application.get(
         f"{API_PREFIX}/schema",

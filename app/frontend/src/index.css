@@ -5925,3 +5925,384 @@ body {
     width: 100%;
   }
 }
+
+/* ---------- карточка «Куда идёт расход» (#141) ---------- */
+
+/* Панель вкладки «Расходы»: журнал и отчёт под ним — две карточки одной колонкой. */
+.tab-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.usage-report__top {
+  align-items: flex-start;
+}
+
+.usage-report__titles {
+  min-width: 0;
+}
+
+.usage-report__sub {
+  margin: 0.125rem 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.usage-report__summary {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: end;
+  gap: 0.5rem 2rem;
+  padding: 1rem 1.125rem 0.875rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.usage-report__metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.0625rem;
+  min-width: 0;
+}
+
+.usage-report__metric-label {
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.usage-report__value {
+  font-size: 1.375rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.usage-report__value--steps {
+  font-size: 1rem;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0;
+}
+
+.usage-report__note {
+  justify-self: end;
+  max-width: 46ch;
+  margin: 0;
+  text-align: right;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.usage-report__block {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.usage-report__block-title {
+  margin: 0;
+  padding: 0.875rem 1.125rem 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.usage-report__two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+}
+
+.usage-report__two > .usage-report__block + .usage-report__block {
+  border-left: 1px solid var(--line);
+}
+
+.usage-report__cols,
+.usage-row {
+  display: grid;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.5rem 1.125rem;
+}
+
+.usage-report__cols {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #6b6a61;
+  background-color: var(--band);
+  border-bottom: 1px solid var(--line);
+}
+
+.usage-report__cols span:not(:first-child) {
+  text-align: right;
+}
+
+.usage-report__cols--category,
+.usage-row--category {
+  grid-template-columns: minmax(0, 1fr) 4.5rem 8.75rem 11.25rem;
+}
+
+.usage-report__cols--agent,
+.usage-row--agent {
+  grid-template-columns: minmax(0, 1fr) 2.75rem 6.25rem 3.5rem;
+  gap: 0.75rem;
+}
+
+.usage-report__cols--day,
+.usage-row--day {
+  grid-template-columns: minmax(0, 1fr) 3rem 6.75rem;
+  gap: 0.75rem;
+}
+
+.usage-row {
+  padding-top: 0.5625rem;
+  padding-bottom: 0.5625rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.usage-row:last-child {
+  border-bottom: 0;
+}
+
+.usage-row:hover {
+  background-color: #fbfaf7;
+}
+
+.usage-row__name {
+  margin: 0;
+  min-width: 0;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.usage-row__steps,
+.usage-row__tokens,
+.usage-row__share-value {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-row__steps {
+  color: var(--muted);
+}
+
+.usage-row__tokens {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.usage-row__label {
+  display: none;
+  font-size: 0.6875rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.usage-row__share {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+/* Доля объёма полосой без цвета: длину читает глаз, точное число стоит рядом. */
+.usage-bar {
+  display: block;
+  flex: 0 0 5.5rem;
+  height: 0.25rem;
+  overflow: hidden;
+  background-color: var(--band);
+  border-radius: 999px;
+}
+
+.usage-bar__fill {
+  display: block;
+  height: 100%;
+  background-color: var(--ink);
+  border-radius: 999px;
+}
+
+.usage-row__agent {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.usage-row__date {
+  margin: 0;
+  min-width: 0;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+  /* Агенты и дни встают друг под другом; шапки колонок скрываются, а к числам
+     возвращаются подписи «шаги»/«токены». */
+  .usage-report__summary {
+    grid-template-columns: auto auto;
+    gap: 0.5rem 1.5rem;
+  }
+
+  .usage-report__note {
+    grid-column: 1 / -1;
+    justify-self: start;
+    max-width: none;
+    text-align: left;
+  }
+
+  .usage-report__two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .usage-report__two > .usage-report__block + .usage-report__block {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .usage-row {
+    padding: 0.625rem 1rem;
+  }
+
+  .usage-report__cols {
+    display: none;
+  }
+
+  .usage-row__label {
+    display: inline;
+  }
+
+  .usage-row--category {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'name share'
+      'bar bar'
+      'steps tokens';
+    gap: 0.25rem 0.75rem;
+  }
+
+  .usage-row--category .usage-row__name {
+    grid-area: name;
+  }
+
+  .usage-row--category .usage-row__share {
+    display: contents;
+  }
+
+  .usage-row--category .usage-bar {
+    grid-area: bar;
+    flex: none;
+    width: 100%;
+    margin: 0.0625rem 0;
+  }
+
+  .usage-row--category .usage-row__share-value {
+    grid-area: share;
+  }
+
+  .usage-row--category .usage-row__steps {
+    grid-area: steps;
+    display: flex;
+    align-items: baseline;
+    gap: 0.3125rem;
+    text-align: left;
+  }
+
+  .usage-row--category .usage-row__tokens {
+    grid-area: tokens;
+    display: flex;
+    align-items: baseline;
+    gap: 0.3125rem;
+  }
+
+  .usage-row--agent {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'name share'
+      'steps tokens';
+    gap: 0.25rem 0.75rem;
+  }
+
+  .usage-row--agent .usage-row__agent {
+    grid-area: name;
+  }
+
+  .usage-row--agent .usage-row__share {
+    grid-area: share;
+  }
+
+  .usage-row--agent .usage-row__steps {
+    grid-area: steps;
+    display: flex;
+    align-items: baseline;
+    gap: 0.3125rem;
+    text-align: left;
+  }
+
+  .usage-row--agent .usage-row__tokens {
+    grid-area: tokens;
+    display: flex;
+    align-items: baseline;
+    gap: 0.3125rem;
+  }
+
+  .usage-row--day {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'date date'
+      'steps tokens';
+    gap: 0.125rem 0.75rem;
+  }
+
+  .usage-row--day .usage-row__date {
+    grid-area: date;
+  }
+
+  .usage-row--day .usage-row__steps {
+    grid-area: steps;
+    display: flex;
+    align-items: baseline;
+    gap: 0.3125rem;
+    text-align: left;
+  }
+
+  .usage-row--day .usage-row__tokens {
+    grid-area: tokens;
+    display: flex;
+    align-items: baseline;
+    gap: 0.3125rem;
+  }
+}
+
+@media (max-width: 600px) {
+  .usage-report__summary {
+    padding: 0.875rem 1rem 0.75rem;
+  }
+
+  .usage-report__value {
+    font-size: 1.25rem;
+  }
+
+  .usage-report__block-title {
+    padding: 0.875rem 1rem 0.5rem;
+  }
+}

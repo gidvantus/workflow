@@ -98,13 +98,15 @@ APP/
 │   │                    #   0006_department_kinds — виды отделов и поля правки,
 │   │                    #   0007_registry_documents — ревизии документа реестра,
 │   │                    #   … 0019_shift_session_agent, 0020_department_kinds_project —
-│   │                    #   свой отдел: project_id и набор блоков fields)
+│   │                    #   свой отдел: project_id и набор блоков fields,
+│   │                    #   0022_models — справочник моделей,
+│   │                    #   0023_usage_actions — разбивка действий OpenCode)
 │   ├── app/             # config.py, db.py, main.py — приложение
 │   │   ├── models/      # ORM-модели (Project, Task, Role, Department, DepartmentKind,
-│   │   │                #   RegistryDocument)
+│   │   │                #   RegistryDocument, UsageAction)
 │   │   ├── schemas/     # pydantic-схемы запросов и ответов
 │   │   └── api/         # роутеры (health, projects, roles, department_kinds,
-│   │                    #   departments, tasks, registry)
+│   │                    #   departments, tasks, registry, usage_report)
 │   └── tests/           # pytest; conftest.py — SQLite в памяти и сид справочников
 └── frontend/            # React + Vite + nginx
     ├── Dockerfile       # node:22-alpine (deps → build) → nginx:1.27-alpine
@@ -112,10 +114,12 @@ APP/
     ├── package.json     # react, react-dom, vite, typescript
     └── src/             # main.tsx, App.tsx — оболочка (меню, подвал), index.css
         ├── api/         # http.ts — общий клиент; projects.ts, departments.ts, tasks.ts,
-        │                #   roles.ts, presets.ts, usage.ts — журнал расхода смен
+        │                #   roles.ts, presets.ts, usage.ts — журнал расхода смен,
+        │                #   usageReport.ts — отчёт «Куда идёт расход»
         └── components/  # ProjectsPage, ProjectPage, ProjectList,
                          # TaskList, DepartmentList, DepartmentPage,
                          # ProjectExpenses — вкладка «Расходы»,
+                         # ProjectUsageReport — карточка «Куда идёт расход»,
                          # ProjectFormDialog, TaskFormDialog, DepartmentCreateDialog,
                          # ConfirmDialog, Dialog, RowMenu — меню действий строки,
                          # RolesPage, RolePage, RoleFormDialog, RoleCopyDialog,
@@ -142,14 +146,16 @@ backend = `tools/`, frontend = `agent-presets/`, `docs/`, `profiles/`). Пост
 
 ## API
 
-Сорок девять ручек: `GET /api/health`, `GET /api/schema` (документ OpenAPI для страницы
+Пятьдесят одна ручка: `GET /api/health`, `GET /api/schema` (документ OpenAPI для страницы
 «API»), пять ручек агентов (`GET`, `POST`, `PATCH`, `DELETE` и heartbeat
 `PUT /api/agents/{code}/status`), четыре ручки справочника моделей (`GET`, `POST`,
 `DELETE /api/models/{id}` и машинный `PUT /api/models/sync` под `X-Registry-Token`),
 справочник видов отделов `GET /api/department-kinds`,
 шесть ручек отделов (список и создание — внутри проекта, правка и удаление — по id
 отдела, чтение и сохранение процесса), четыре ручки журнала расходов проекта и обзор
-журнала всех живых проектов `GET /api/expenses`, четыре
+журнала всех живых проектов `GET /api/expenses`, две ручки отчёта «Куда идёт расход»
+(`POST /api/projects/{id}/usage-actions` под `X-Registry-Token` и
+`GET /api/projects/{id}/usage-report`), четыре
 ручки проектов, три ручки пресетов для harness, три ручки реестра проектов отдела,
 десять ручек ролей (роли, скиллы, копия роли и перенос скилла), две ручки задач проекта
 и четыре ручки журнала
@@ -1011,6 +1017,74 @@ amount = (tokens.in*price_input + tokens.out*price_output
 | `422` | `Дата периода указывается как ГГГГ-ММ-ДД, например 2026-11-05` | `from`/`to` не по формату |
 | `422` | `Начало периода позже конца` | `from` больше `to` |
 
+### Отчёт «Куда идёт расход» (#141)
+
+Отчёт — отдельный аналитический слой, не замена и не дубль журнала расходов: он
+показывает разбивку **шагов** OpenCode по категориям действий, агентам и дням. Денег
+в нём нет: считаются только шаги и четыре счётчика токенов, а «объём» строки — их
+сумма; `project_expenses`, `projects.total_cost` и цены проекта отчёт не трогает.
+DSH-смены (`usage_shifts`) в отчёт не входят — у них своя разбивка по ролям в журнале.
+
+Сборщик `opencode/usage-actions.mjs` шлёт суточный снимок разбивки на машинный
+`POST`, веб хранит строки в таблице `usage_actions` и отдаёт отчёт браузерным `GET`.
+
+| Метод и путь | Тело запроса | Успех |
+|---|---|---|
+| `POST /api/projects/{project_id}/usage-actions` | `X-Registry-Token`; `{spent_on: "ГГГГ-ММ-ДД", items: [{agent, category, steps, tokens: {in, out, cacheRead, cacheWrite}}]}` — свободный словарь, до 200 строк, токены целые неотрицательные | `200 {spent_on, items, steps, tokens: {in, out, cacheRead, cacheWrite}}` — суммы по сохранённым строкам |
+| `GET /api/projects/{project_id}/usage-report?from=ГГГГ-ММ-ДД&to=ГГГГ-ММ-ДД` | нет; `from`/`to` необязательны, включительно | `200 {totals: {steps, tokens}, by_category: [{category, steps, tokens, share}], by_agent: [{agent, steps, tokens, share}], by_day: [{spent_on, steps, tokens}]}` |
+
+- **Снимок суток с заменой.** В одной транзакции удаляются все строки `usage_actions`
+  этого проекта за `spent_on` по всем ключам `project_ref_keys(project)` (числовой
+  `str(id)` и код в нижнем регистре) и вставляются присланные строки под
+  `project_ref(project)`. Повторный `POST` с тем же телом — идемпотентная замена, а не
+  прибавление; пустой `items` допустим и очищает сутки. Внешнего ключа на `projects`
+  нет — как у `usage_shifts`.
+- **Категории** — единый список `ACTION_CATEGORIES` из модели `usage_actions`:
+  `research`, `edit`, `shell`, `github`, `skill`, `web`, `subagent`, `answer`, `other`.
+  Строка `usage_actions` — одна пара «агент × категория» за сутки, уникальный индекс
+  `uq_usage_actions_day_agent_category` держит её единственной.
+- **Порядок проверок `POST`** — контракт: сначала `404 Проект не найден` (проекта нет
+  или он мягко удалён), потом тело — дата, `items`, затем строки по порядку (объект,
+  агент, категория, шаги, токены) и в конце повтор пары `(agent, category)`.
+- **Доли и сортировки считает сервер.** Объём строки — сумма четырёх счётчиков;
+  `share` — доля объёма в общем объёме отфильтрованных строк, число-дробь 0..1 с
+  округлением до четырёх знаков (при нулевом итоге `0`). `by_category` и `by_agent`
+  идут по убыванию `share`, затем по имени; `by_day` — по `spent_on` убыв. Нет строк —
+  нули и пустые массивы, а не `404`.
+- **`GET` без токена**, как остальные браузерные ручки. Даты периода проверяются
+  `validate_period_date` и текстами журнала; `from > to` — `Начало периода позже конца`.
+  Строки читаются по всем ключам `project_ref_keys(project)`, поэтому разбивка,
+  записанная до присвоения кода, не теряется.
+- **Ответ `GET`** для пустого отчёта:
+  `{"totals": {"steps": 0, "tokens": {"in": 0, "out": 0, "cacheRead": 0, "cacheWrite": 0}}, "by_category": [], "by_agent": [], "by_day": []}`.
+
+Отказы `POST` (`401` — `Токен реестра не принят`, `404` — `Проект не найден`) и
+`422` — тексты контракта (даты, агента и токенов взяты из `validate_spent_on`,
+`validate_agent_code`, `validate_tokens` и `validate_token_counts` в
+`app.api.expenses`):
+
+| Код | `detail` | Когда |
+|---|---|---|
+| `401` | `Токен реестра не принят` | нет заголовка `X-Registry-Token` или он не совпал |
+| `404` | `Проект не найден` | проекта нет или он мягко удалён — раньше проверок тела |
+| `422` | `Дата указывается как ГГГГ-ММ-ДД, например 2026-11-05` | `spent_on` не строка `ГГГГ-ММ-ДД` или такой даты нет |
+| `422` | `Разбивка должна быть списком строк` | `items` отсутствует или не массив |
+| `422` | `Слишком много строк разбивки` | больше 200 строк в одном снимке |
+| `422` | `Строка разбивки должна быть объектом` | элемент `items` не объект |
+| `422` | `Укажите агента строки разбивки` | `agent` пуст, отсутствует или не строка с непустым значением |
+| `422` | `Код агента: латиница, цифры и дефис` | `agent` не слаг |
+| `422` | `Код агента длиннее 50 символов` | `agent` длиннее 50 символов |
+| `422` | `Неизвестная категория действия` | `category` не из `ACTION_CATEGORIES` |
+| `422` | `Количество шагов указывается целым неотрицательным числом` | `steps` не целое, меньше 0 или больше 1 000 000 |
+| `422` | `Количество токенов указывается целым неотрицательным числом` | пропуск или формат любого из четырёх количеств |
+| `422` | `Укажите хотя бы одно количество токенов` | нет блока `tokens`, все поля пусты или все четыре нуля |
+| `422` | `Строки разбивки повторяются` | две строки с одинаковой парой `(agent, category)` |
+| `422` | `Дата периода указывается как ГГГГ-ММ-ДД, например 2026-11-05` | `from`/`to` у `GET` не по формату |
+| `422` | `Начало периода позже конца` | у `GET` `from` больше `to` |
+
+Экран карточки «Куда идёт расход» и `data-testid` — раздел «Вкладка «Расходы» на
+странице проекта».
+
 ### Реестр проектов отдела
 
 Реестр — документ формата v2 («проект → вложенные отделы»), и это единственный
@@ -1249,6 +1323,12 @@ api даёт «Сервер не отвечает», а пустой `paths` —
 читает он две ручки: журнал проекта `GET /api/projects/{id}/expenses` (обе половины одним
 списком и итог проекта) и детализацию одной смены `GET /api/usage/shifts/{id}` (сессии
 смены). Клиенты — `api/expenses.ts` и `api/usage.ts`.
+
+Под журналом отдельной карточкой (`components/ProjectUsageReport.tsx`) — отчёт «Куда
+идёт расход»: он читает `GET /api/projects/{id}/usage-report` тем же периодом `{from, to}`,
+что журнал, но своим запросом (`api/usageReport.ts`). Отказ отчёта не скрывает журнал и
+наоборот; «Повторить» у отчёта перечитывает только отчёт. Денег в карточке нет — только
+токены, шаги и доли объёма.
 
 Сумм экран не считает: `total` журнала, `amount` строки, `cost_usd` смены и `cost_usd`
 сессии приходят посчитанными строками с шестью знаками, и фронт только выбирает, сколько
@@ -2044,6 +2124,26 @@ docker-compose -p workflow-agent up -d --build web
   цветом `--muted-rail`, как соседняя подпись: на фоне `--band` это 4,77:1 при 12 px, то
   есть проходит WCAG AA. Прежний `--muted-2` давал 2,47:1 и ловился axe как
   `color-contrast`.
+- **Карточка «Куда идёт расход» (#141)** — вторая карточка панели вкладки под журналом
+  (`.tab-stack`, gap 1.25rem), живёт отдельно от журнала. Шапка: «Куда идёт расход» и
+  подпись «OpenCode · по категориям действий · за всё время» / «… · за выбранный период»
+  (период активен, если задана хотя бы одна граница фильтра). Готовое состояние — итог
+  «Токенов» (`usage-report-total`, сумма четырёх счётчиков `totals.tokens`) и «Шагов»
+  (`usage-report-steps`), пояснение «Токены, не деньги…», таблица «По категориям действий»
+  с русскими метками (`research` — «Поиск и чтение файлов», `edit` — «Правка файлов»,
+  `shell` — «Команды shell», `github` — «GitHub», `skill` — «Скиллы», `web` —
+  «Интернет», `subagent` — «Субагенты», `answer` — «Ответы и рассуждения», `other` —
+  «Прочее») и полосой доли, затем две колонки — «По агентам» (`AgentBadge` для кодов из
+  `GET /api/agents`, иначе моноширинный код `.source-code`) и «По дням». Долю фронт только
+  переводит в проценты (`share * 100`, один знак, запятая и пробел: `57,2 %`), свои суммы
+  и пересчёты он не делает; числа — `formatTokens`, даты — `formatSpentOn`. Ошибка
+  отчёта показывается дословно в `usage-report-error` с `usage-report-retry`, журнал при
+  этом остаётся на месте; «Повторить» перечитывает только отчёт. Загрузка — `Загрузка…`
+  (`usage-report-state`, `aria-live="polite"`), пусто без фильтра — «Пока нет разбивки по
+  категориям», с фильтром — «За выбранный период разбивки нет» (`usage-report-empty`).
+  На ≤ 900 px блоки агентов и дней встают в одну колонку, строки перестраиваются в две
+  линии с подписями «шаги»/«токены», полоса доли — на всю ширину; на 375 px
+  горизонтальной прокрутки нет. Макет — `mockups/141/`, заметки — `mockups/141/notes.md`.
 
 | Что видно | Когда |
 |---|---|
@@ -2088,7 +2188,14 @@ docker-compose -p workflow-agent up -d --build web
 `expense-delete-confirm-cancel`, `expense-delete-confirm-error`, `prices-form`,
 `prices-form-price-input`, `prices-form-price-output`, `prices-form-price-cache-read`,
 `prices-form-price-cache-write`, `prices-form-submit`, `prices-form-cancel`,
-`prices-form-error`.
+`prices-form-error`. Карточка отчёта: `usage-report`, `usage-report-state`,
+`usage-report-error`, `usage-report-retry`, `usage-report-empty`, `usage-report-total`,
+`usage-report-steps`, `usage-report-category`, `usage-report-category-name`,
+`usage-report-category-steps`, `usage-report-category-tokens`,
+`usage-report-category-share`, `usage-report-agent`, `usage-report-agent-name`,
+`usage-report-agent-steps`, `usage-report-agent-tokens`, `usage-report-agent-share`,
+`usage-report-day`, `usage-report-day-date`, `usage-report-day-steps`,
+`usage-report-day-tokens`.
 
 Кнопка строки смены подписана видимым «Сессии», и доступное имя начинается с этого же
 слова (`Сессии смены 19 ноя 2026 с 09:00 до 17:00`): видимая подпись входит в доступное имя
@@ -2230,4 +2337,16 @@ overflow` на вводе, который валидаторы считают д
 `projects`: **теряются** все записи журнала, итог и цены проектов — восстановить их можно
 только вводом заново (суммы записей не пересчитать: количеств в старой схеме не было).
 Перед откатом нужен бэкап или согласие, что эти данные не нужны.
+
+`0023_usage_actions` — разбивка действий OpenCode для отчёта «Куда идёт расход»:
+создаёт таблицу `usage_actions` (`id`, `project_ref VARCHAR(64)` без внешнего ключа,
+как у `usage_shifts`, `spent_on DATE`, `agent VARCHAR(50)`, `category VARCHAR(20)`,
+`steps INTEGER NOT NULL DEFAULT 0`, четыре счётчика `BIGINT NOT NULL DEFAULT 0`,
+`created_at TIMESTAMPTZ NOT NULL DEFAULT now()`), индекс `ix_usage_actions_project_ref`
+и уникальный индекс `uq_usage_actions_day_agent_category` на
+`(project_ref, spent_on, agent, category)`. Ревизия аддитивная, `down_revision =
+"0022_models"`, head в `alembic heads` один — `0023_usage_actions`. Существующие
+таблицы и данные она не трогает. Её `downgrade` снимает оба индекса и таблицу:
+**теряется** вся накопленная разбивка — заново она приходит только с момента установки
+сборщика (бэкфилла истории нет).
 
