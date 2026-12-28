@@ -55,16 +55,16 @@ const MESSAGE_LIMIT = 200
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 const SELF_DIR = path.dirname(fileURLToPath(import.meta.url))
 
-function errorText(error) {
+export function errorText(error) {
   return error && error.message ? error.message : String(error)
 }
 
-function stripBom(text) {
+export function stripBom(text) {
   const value = String(text)
   return value.charCodeAt(0) === 0xFEFF ? value.slice(1) : value
 }
 
-function resolveConfigDir(explicit) {
+export function resolveConfigDir(explicit) {
   if (explicit) return path.resolve(explicit)
   if (process.env.OPENCODE_CONFIG_DIR) return path.resolve(process.env.OPENCODE_CONFIG_DIR)
   return path.join(os.homedir(), '.config', 'opencode')
@@ -230,7 +230,7 @@ export function normalizeRepo(value) {
   return text.toLowerCase()
 }
 
-function repoOfDirectory(directory) {
+export function repoOfDirectory(directory) {
   try {
     return execFileSync('git', ['-C', directory, 'remote', 'get-url', 'origin'], {
       encoding: 'utf8',
@@ -242,7 +242,7 @@ function repoOfDirectory(directory) {
   }
 }
 
-function gitAvailable() {
+export function gitAvailable() {
   try {
     execFileSync('git', ['--version'], { timeout: 5000, stdio: 'ignore' })
     return true
@@ -313,7 +313,7 @@ function writeState(file, state) {
 
 // ── OpenCode ────────────────────────────────────────────────────────────────
 
-function serviceClient(file) {
+export function serviceClient(file) {
   const raw = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')))
   if (!raw || !raw.url || !raw.password) throw new Error('service.json без url/password — ' + file)
   return {
@@ -322,7 +322,7 @@ function serviceClient(file) {
   }
 }
 
-function unwrapList(json) {
+export function unwrapList(json) {
   if (Array.isArray(json)) return json
   if (json && Array.isArray(json.data)) return json.data
   return []
@@ -375,7 +375,7 @@ export async function messagesSince(service, sessionId, sinceMs, fetchImpl) {
   return kept
 }
 
-async function loadOpencode(service, sinceMs, fetchImpl) {
+export async function loadOpencode(service, sinceMs, fetchImpl) {
   const projects = unwrapList(await serviceJson(service, '/api/project', fetchImpl))
   const sessions = await opencodePages(service, '/api/session', fetchImpl)
   return {
@@ -391,7 +391,7 @@ function apiOrigin(settings) {
   return new URL(settings.apiUrl).origin
 }
 
-async function webJson(url, token, fetchImpl) {
+export async function webJson(url, token, fetchImpl) {
   const headers = { accept: 'application/json' }
   if (token) headers['X-Registry-Token'] = token
   const response = await fetchImpl(url, { headers })
@@ -401,7 +401,7 @@ async function webJson(url, token, fetchImpl) {
   return { status: response.status, body }
 }
 
-function webUrl(origin, pathname) {
+export function webUrl(origin, pathname) {
   return origin.replace(/\/+$/, '') + pathname
 }
 

@@ -90,12 +90,6 @@ TOKENS_PATTERN = re.compile(r"^\d+$")
 # ошибка ввода, а не расход.
 TOKENS_MAX = 1_000_000_000_000
 
-# Знаков в потолке: строка цифр длиннее — уже за диапазоном. Разбирать её незачем, и
-# нельзя: Python 3.12 отказывается разбирать строку длиннее 4300 цифр (`ValueError`
-# из-за `sys.set_int_max_str_digits`), поэтому длина проверяется до `int()` — иначе
-# тело с длинной строкой цифр давало бы необработанный `500` вместо отказа контракта.
-TOKENS_MAX_DIGITS = len(str(TOKENS_MAX))
-
 # Поля контракта и колонки, в которых живут те же количества: ключ `in` — слово Python,
 # атрибутом к нему не обратиться, поэтому пара «ключ контракта → колонка» выписана здесь.
 CONTRACT_TOKENS: tuple[tuple[str, str], ...] = (
@@ -176,32 +170,45 @@ def validate_agent_code(value: object) -> str | None:
     return text
 
 
-def validate_tokens(value: object) -> int:
-    """Количество токенов: `0 ≤ n ≤ 10^12`, иначе отказ `422` текстом про формат.
+def validate_tokens(
+    value: object,
+    *,
+    limit: int = TOKENS_MAX,
+    detail: str = TOKENS_INVALID,
+) -> int:
+    """Целое количество в диапазоне `0 ≤ n ≤ limit`, иначе отказ `422` с текстом `detail`.
+
+    По умолчанию это количество токенов (`TOKENS_MAX`, `TOKENS_INVALID`); тот же разбор
+    с другим потолком и текстом используют шаги разбивки действий.
 
     Схема запроса пропускает свободные типы, поэтому разбор здесь: целое число,
     дробное только с нулевой дробной частью (иначе это не количество) и строка из цифр
     не длиннее потолка. Всё остальное — `12.5`, `"1 500"`, `"abc"`, `null` — отказ
     контракта; булево отказывает тоже здесь: в объединении типов схемы `bool` стоит
     первым, поэтому `true` доходит сюда как `bool`, а не превращается в `1`.
+
+    Знаков в потолке: строка цифр длиннее — уже за диапазоном. Разбирать её незачем, и
+    нельзя: Python 3.12 отказывается разбирать строку длиннее 4300 цифр (`ValueError`
+    из-за `sys.set_int_max_str_digits`), поэтому длина проверяется до `int()` — иначе
+    тело с длинной строкой цифр давало бы необработанный `500` вместо отказа контракта.
     """
     if isinstance(value, bool) or value is None:
-        raise _reject(TOKENS_INVALID)
+        raise _reject(detail)
     if isinstance(value, float):
         if not value.is_integer():
-            raise _reject(TOKENS_INVALID)
+            raise _reject(detail)
         number = int(value)
     elif isinstance(value, int):
         number = value
     elif isinstance(value, str):
         text = value.strip()
-        if not TOKENS_PATTERN.match(text) or len(text) > TOKENS_MAX_DIGITS:
-            raise _reject(TOKENS_INVALID)
+        if not TOKENS_PATTERN.match(text) or len(text) > len(str(limit)):
+            raise _reject(detail)
         number = int(text)
     else:
-        raise _reject(TOKENS_INVALID)
-    if number < 0 or number > TOKENS_MAX:
-        raise _reject(TOKENS_INVALID)
+        raise _reject(detail)
+    if number < 0 or number > limit:
+        raise _reject(detail)
     return number
 
 

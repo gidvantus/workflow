@@ -72,8 +72,7 @@ export default function ProjectUsageReport({
 }: ProjectUsageReportProps): JSX.Element {
   const agentsByCode = new Map(agents.map((agent) => [agent.code, agent]));
   const ready = !loading && errorText === null && report !== null;
-  const empty =
-    report !== null && (report.totals.steps === 0 || report.by_category.length === 0);
+  const empty = report !== null && report.by_category.length === 0;
 
   return (
     <section className="card usage-report" data-testid="usage-report" aria-label="Куда идёт расход">

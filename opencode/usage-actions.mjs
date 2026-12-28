@@ -40,7 +40,6 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
-import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   addDays,
@@ -49,11 +48,18 @@ import {
   dayKey,
   dayStart,
   emptyTokens,
+  errorText,
+  gitAvailable,
   isDay,
-  messagesSince,
+  loadOpencode,
   normalizeRepo,
-  opencodePages,
   opencodeProjectOf,
+  repoOfDirectory,
+  resolveConfigDir,
+  serviceClient,
+  stripBom,
+  webJson,
+  webUrl,
 } from './expenses.mjs'
 import { resolveSettings } from './sync.mjs'
 
@@ -61,21 +67,6 @@ const STATE_VERSION = 1
 const KEEP_SENT_DAYS = 14
 const DEFAULT_INTERVAL_SECONDS = 5 * 60
 const AGENT_MAX_LENGTH = 50
-
-function errorText(error) {
-  return error && error.message ? error.message : String(error)
-}
-
-function stripBom(text) {
-  const value = String(text)
-  return value.charCodeAt(0) === 0xFEFF ? value.slice(1) : value
-}
-
-function resolveConfigDir(explicit) {
-  if (explicit) return path.resolve(explicit)
-  if (process.env.OPENCODE_CONFIG_DIR) return path.resolve(process.env.OPENCODE_CONFIG_DIR)
-  return path.join(os.homedir(), '.config', 'opencode')
-}
 
 function resolvePaths(options) {
   const configDir = resolveConfigDir(options.configDir)
@@ -89,59 +80,6 @@ function resolvePaths(options) {
     service: options.service
       ? path.resolve(options.service)
       : path.join(os.homedir(), '.local', 'state', 'opencode', 'service.json'),
-  }
-}
-
-// ── OpenCode и репозиторий сессии ───────────────────────────────────────────
-
-function serviceClient(file) {
-  const raw = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')))
-  if (!raw || !raw.url || !raw.password) throw new Error('service.json без url/password — ' + file)
-  return {
-    url: String(raw.url).replace(/\/+$/, ''),
-    auth: 'Basic ' + Buffer.from('opencode:' + raw.password).toString('base64'),
-  }
-}
-
-function unwrapList(json) {
-  if (Array.isArray(json)) return json
-  if (json && Array.isArray(json.data)) return json.data
-  return []
-}
-
-/** Загрузка OpenCode тем же путём, что `expenses.mjs`: каталоги, сессии, ходы. */
-async function loadOpencode(service, sinceMs, fetchImpl) {
-  const response = await fetchImpl(service.url + '/api/project', {
-    headers: { authorization: service.auth },
-  })
-  if (!response.ok) throw new Error('OpenCode GET /api/project: HTTP ' + response.status)
-  const projects = unwrapList(await response.json())
-  const sessions = await opencodePages(service, '/api/session', fetchImpl)
-  return {
-    projects,
-    sessions,
-    messagesOf: (session) => messagesSince(service, session.id, sinceMs, fetchImpl),
-  }
-}
-
-function repoOfDirectory(directory) {
-  try {
-    return execFileSync('git', ['-C', directory, 'remote', 'get-url', 'origin'], {
-      encoding: 'utf8',
-      timeout: 5000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim()
-  } catch {
-    return null
-  }
-}
-
-function gitAvailable() {
-  try {
-    execFileSync('git', ['--version'], { timeout: 5000, stdio: 'ignore' })
-    return true
-  } catch {
-    return false
   }
 }
 
@@ -266,21 +204,6 @@ export function fingerprintOf(items) {
 }
 
 // ── веб ─────────────────────────────────────────────────────────────────────
-
-function webJson(url, token, fetchImpl) {
-  const headers = { accept: 'application/json' }
-  if (token) headers['X-Registry-Token'] = token
-  return fetchImpl(url, { headers }).then(async (response) => {
-    const text = await response.text()
-    let body = null
-    try { body = text ? JSON.parse(text) : null } catch { /* не JSON */ }
-    return { status: response.status, body }
-  })
-}
-
-function webUrl(origin, pathname) {
-  return origin.replace(/\/+$/, '') + pathname
-}
 
 function defaultDeps(options, paths, settings) {
   const fetchImpl = options.fetchImpl || globalThis.fetch
@@ -475,7 +398,6 @@ export async function tick(options = {}) {
       const day = dayKey(new Date(moment))
       if (!plannedSet.has(day)) continue
       const tokens = messageTokens(message.tokens)
-      if (volumeOf(tokens) <= 0) continue
       const agent = agentSlug(message.agent)
       const category = stepCategory(message)
       const entry = bucketOf(day, target.project)
@@ -507,7 +429,10 @@ export async function tick(options = {}) {
     for (const entry of ordered) {
       const project = entry.project
       const projectId = project.id
+      // Шаг с нулевыми токенами учитывается в `steps`, но ячейка без токенов в снимок
+      // не попадает: POST требует хотя бы одно ненулевое количество токенов.
       const items = [...entry.cells.values()]
+        .filter((cell) => volumeOf(cell.tokens) > 0)
         .map((cell) => ({
           agent: cell.agent,
           category: cell.category,

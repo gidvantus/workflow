@@ -351,7 +351,9 @@ POST /api/projects/{projectId}/usage-actions        заголовок X-Registr
 
 Шаг — сообщение ассистента (`type: "assistant"`) с `tokens` и временем; сообщения без
 `tokens` и без времени пропускаются. Токены шага: `in = input`,
-`out = output + reasoning`, `cacheRead = cache.read`, `cacheWrite = cache.write`.
+`out = output + reasoning`, `cacheRead = cache.read`, `cacheWrite = cache.write`. Шаг
+с нулевыми токенами считается в `steps`, но ячейка без ненулевых токенов в снимок не
+попадает: `POST` требует хотя бы одно ненулевое количество токенов.
 
 Категория шага — категория **первого** tool-вызова в `content` по порядку; шаг без
 tool-вызовов — `answer`. Токены шага целиком идут одной категории, без деления между

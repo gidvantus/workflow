@@ -153,6 +153,7 @@ test('тик: сегодня и вчера по локальному дню, ш�
       step('Build', at(2026, 12, 26, 12), ['read'], tokens(999)),
       { type: 'user', time: { created: at(2026, 12, 28, 12) }, tokens: tokens(50) },
       step('Build', at(2026, 12, 28, 12), ['read'], { input: 0 }),
+      step('Plan', at(2026, 12, 28, 12, 5), ['edit'], { input: 0, output: 0 }),
       { type: 'assistant', agent: 'Build', content: [], tokens: tokens(7) },
     ]),
   ])
@@ -185,7 +186,7 @@ test('тик: сегодня и вчера по локальному дню, ш�
       {
         agent: 'build',
         category: 'research',
-        steps: 2,
+        steps: 3,
         tokens: { in: 14, out: 5, cacheRead: 100, cacheWrite: 7 },
       },
     ],

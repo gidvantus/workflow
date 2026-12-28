@@ -41,11 +41,11 @@ from app.api.expenses import (
     PERIOD_ORDER_INVALID,
     SPENT_ON_INVALID,
     TOKENS_INVALID,
-    TOKENS_PATTERN,
     validate_agent_code,
     validate_period_date,
     validate_spent_on,
     validate_token_counts,
+    validate_tokens,
 )
 from app.api.projects import PROJECT_NOT_FOUND, _get_alive_project
 from app.api.registry import TOKEN_REJECTED, require_registry_token
@@ -81,7 +81,6 @@ DUPLICATE_ITEMS = "Строки разбивки повторяются"
 MAX_ITEMS = 200
 # Потолок шагов одной строки: больше миллиона шагов в сутки по паре — ошибка ввода.
 STEPS_MAX = 1_000_000
-STEPS_MAX_DIGITS = len(str(STEPS_MAX))
 
 
 def _reject(detail: str) -> HTTPException:
@@ -92,28 +91,10 @@ def _reject(detail: str) -> HTTPException:
 def _validate_steps(value: object) -> int:
     """Шаги строки: `0 ≤ n ≤ 1 000 000`, иначе `422` текстом про целое число.
 
-    Разбор тот же, что у количества токенов (`validate_tokens`): булево и `None`
-    отказывают, дробное только с нулевой дробной частью, строка из цифр — до потолка
-    длины, чтобы Python не упал на разборе сверхдлинной строки.
+    Разбор тот же, что у количества токенов (`validate_tokens`), — с потолком шагов и
+    своим текстом отказа.
     """
-    if isinstance(value, bool) or value is None:
-        raise _reject(STEPS_INVALID)
-    if isinstance(value, float):
-        if not value.is_integer():
-            raise _reject(STEPS_INVALID)
-        number = int(value)
-    elif isinstance(value, int):
-        number = value
-    elif isinstance(value, str):
-        text = value.strip()
-        if not TOKENS_PATTERN.match(text) or len(text) > STEPS_MAX_DIGITS:
-            raise _reject(STEPS_INVALID)
-        number = int(text)
-    else:
-        raise _reject(STEPS_INVALID)
-    if number < 0 or number > STEPS_MAX:
-        raise _reject(STEPS_INVALID)
-    return number
+    return validate_tokens(value, limit=STEPS_MAX, detail=STEPS_INVALID)
 
 
 def _validate_tokens_block(raw: object) -> dict[str, int]:
