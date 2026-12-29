@@ -34,12 +34,22 @@ export type UsageCategoryRow = {
   share: number;
 };
 
+/** Строка детализации shell по виду действия: доля — внутри shell-действий агента. */
+export type UsageShellActionRow = {
+  action: string;
+  steps: number;
+  tokens: UsageReportTokens;
+  share: number;
+};
+
 /** Строка разбивки по агенту: доля — дробь 0..1 с четырьмя знаками. */
 export type UsageAgentRow = {
   agent: string;
   steps: number;
   tokens: UsageReportTokens;
   share: number;
+  by_category: UsageCategoryRow[];
+  shell_actions: UsageShellActionRow[];
 };
 
 /** Строка разбивки по дню: календарный день `ГГГГ-ММ-ДД`, шаги и токены. */
@@ -118,8 +128,8 @@ function readCategoryRow(payload: unknown): UsageCategoryRow | null {
   return { category: payload.category, steps: payload.steps, tokens, share };
 }
 
-function readAgentRow(payload: unknown): UsageAgentRow | null {
-  if (!isRecord(payload) || typeof payload.agent !== 'string' || !isCount(payload.steps)) {
+function readShellActionRow(payload: unknown): UsageShellActionRow | null {
+  if (!isRecord(payload) || typeof payload.action !== 'string' || !isCount(payload.steps)) {
     return null;
   }
   const tokens = readTokens(payload.tokens);
@@ -127,7 +137,48 @@ function readAgentRow(payload: unknown): UsageAgentRow | null {
   if (tokens === null || share === null) {
     return null;
   }
-  return { agent: payload.agent, steps: payload.steps, tokens, share };
+  return { action: payload.action, steps: payload.steps, tokens, share };
+}
+
+function readAgentRow(payload: unknown): UsageAgentRow | null {
+  if (
+    !isRecord(payload) ||
+    typeof payload.agent !== 'string' ||
+    !isCount(payload.steps) ||
+    !Array.isArray(payload.by_category) ||
+    !Array.isArray(payload.shell_actions)
+  ) {
+    return null;
+  }
+  const tokens = readTokens(payload.tokens);
+  const share = readShare(payload.share);
+  if (tokens === null || share === null) {
+    return null;
+  }
+  const byCategory: UsageCategoryRow[] = [];
+  for (const item of payload.by_category) {
+    const row = readCategoryRow(item);
+    if (row === null) {
+      return null;
+    }
+    byCategory.push(row);
+  }
+  const shellActions: UsageShellActionRow[] = [];
+  for (const item of payload.shell_actions) {
+    const row = readShellActionRow(item);
+    if (row === null) {
+      return null;
+    }
+    shellActions.push(row);
+  }
+  return {
+    agent: payload.agent,
+    steps: payload.steps,
+    tokens,
+    share,
+    by_category: byCategory,
+    shell_actions: shellActions,
+  };
 }
 
 function readDayRow(payload: unknown): UsageDayRow | null {
