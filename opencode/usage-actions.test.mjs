@@ -194,7 +194,7 @@ test('тик: сегодня и вчера по локальному дню, ш�
       {
         agent: 'build',
         category: 'research',
-        steps: 3,
+        steps: 2,
         tokens: { in: 14, out: 5, cacheRead: 100, cacheWrite: 7 },
       },
     ],
@@ -540,6 +540,11 @@ test('shellAction: чтение, запись, утилита, прочее — 
     [String.raw`C:\Windows\System32\Get-Content.exe app/README.md`, 'read'],
     ['./tools/git.exe status --short', 'utility'],
     ["& 'Get-Content' app/README.md", 'read'],
+    ['& "$tool" --version', 'other'],
+    [
+      String.raw`& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Command Get-Process`,
+      'other',
+    ],
   ]
   for (const [command, expected] of cases) {
     assert.equal(shellAction(command), expected, String(command))
@@ -561,6 +566,9 @@ test('тик: shell_actions по первому shell-вызову шага и �
       ], tokens(30)),
       step('Build', at(2026, 12, 28, 13), [{ type: 'tool', name: 'shell' }], tokens(40)),
       step('Build', at(2026, 12, 28, 14), [shellTool("Write-Output 'x'")], tokens(7)),
+      // Нулевой shell-шаг другого класса (utility) не входит ни в items, ни в shell_actions:
+      // иначе сумма шагов shell_actions разошлась бы со строкой shell в items.
+      step('Build', at(2026, 12, 28, 14, 30), [shellTool('git status --short')], { input: 0 }),
       step('Plan', at(2026, 12, 28, 15), [shellTool('git status --short')], tokens(5)),
     ]),
   ])

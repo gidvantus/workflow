@@ -219,7 +219,7 @@ function shellCommandWord(segment) {
     hadCallOperator = true
     work = work.slice(1).trimStart()
   }
-  if (!work) return { word: '', hadCallOperator }
+  if (!work) return { word: '', token: '', hadCallOperator }
   let token = ''
   if (work.startsWith("'") || work.startsWith('"')) {
     const quote = work[0]
@@ -229,7 +229,7 @@ function shellCommandWord(segment) {
     } else {
       token = work.slice(1, end)
     }
-    if (!hadCallOperator) return { word: '', hadCallOperator, quoted: true }
+    if (!hadCallOperator) return { word: '', token: '', hadCallOperator, quoted: true }
   } else {
     const match = /^[^\s|]+/.exec(work)
     token = match ? match[0] : work
@@ -240,7 +240,7 @@ function shellCommandWord(segment) {
   }
   const base = token.split(/[\\/]/).pop() || ''
   const word = base.replace(/\.exe$/i, '').toLowerCase()
-  return { word, hadCallOperator }
+  return { word, token, hadCallOperator }
 }
 
 /** Литерал или выражение справа от присваивания — не команда. */
@@ -285,9 +285,10 @@ export function shellAction(command) {
     if ("$@([{".includes(first)) return 'other'
     if ((first === "'" || first === '"') && !hadCallOperator) return 'other'
     if (/[0-9]/.test(first)) return 'other'
-    const { word, quoted } = shellCommandWord(segment)
+    const { word, token, quoted } = shellCommandWord(segment)
     if (quoted) return 'other'
     if (word === '') return 'other'
+    if (/^[$@(\[{"'0-9]/.test(token)) return 'other'
     if (SHELL_SERVICE_COMMANDS.has(word)) continue
     if (SHELL_READ_COMMANDS.has(word)) return 'read'
     if (SHELL_WRITE_COMMANDS.has(word)) return 'write'
@@ -589,6 +590,9 @@ export async function tick(options = {}) {
       const day = dayKey(new Date(moment))
       if (!plannedSet.has(day)) continue
       const tokens = messageTokens(message.tokens)
+      // Шаг с нулевым объёмом не входит ни в `steps`, ни в токены: обе таблицы
+      // (`items` и `shell_actions`) считают шаги одинаково, и инвариант сумм держится.
+      if (volumeOf(tokens) === 0) continue
       const agent = agentSlug(message.agent)
       const category = stepCategory(message)
       const entry = bucketOf(day, target.project)
@@ -634,8 +638,8 @@ export async function tick(options = {}) {
     for (const entry of ordered) {
       const project = entry.project
       const projectId = project.id
-      // Шаг с нулевыми токенами учитывается в `steps`, но ячейка без токенов в снимок
-      // не попадает: POST требует хотя бы одно ненулевое количество токенов.
+      // Нулевые шаги отсеяны ещё при сборе; фильтр оставлен защитой от нулевых ячеек,
+      // которые POST всё равно не примет: нужно хотя бы одно ненулевое количество токенов.
       const items = [...entry.cells.values()]
         .filter((cell) => volumeOf(cell.tokens) > 0)
         .map((cell) => ({
