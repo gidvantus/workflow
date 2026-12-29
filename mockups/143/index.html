@@ -1,0 +1,713 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Куда идёт расход — макет #143</title>
+    <style>
+      :root {
+        --canvas: #e8e6e0;
+        --chrome: #fcfbf8;
+        --rail: #edebe4;
+        --band: #f2f0ea;
+        --shell: #f7f6f3;
+        --panel: #fff;
+        --line: #ece9e2;
+        --border: #e4e1d9;
+        --ink: #17170f;
+        --muted: #6f6d64;
+        --muted-rail: #6b6a61;
+        --dark: #1b1b16;
+        --green: #47744e;
+        --danger: #a63d2e;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        color: var(--ink);
+        background: var(--canvas);
+      }
+
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; padding: 1.5rem; }
+      button, input { font: inherit; }
+      button { color: inherit; }
+      :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+      .app {
+        display: grid;
+        grid-template-columns: 15.5rem minmax(0, 1fr);
+        max-width: 80rem;
+        min-height: calc(100vh - 3rem);
+        margin: 0 auto;
+        overflow: hidden;
+        background: var(--chrome);
+        border: 1px solid var(--border);
+        border-radius: 1.125rem;
+        box-shadow: 0 30px 60px -48px rgb(23 23 15 / 55%);
+      }
+
+      .sidebar {
+        display: flex;
+        flex-direction: column;
+        gap: 1.75rem;
+        padding: 1.25rem 1rem 1rem;
+        background: var(--rail);
+        border-right: 1px solid var(--border);
+      }
+      .brand { display: flex; align-items: center; gap: .625rem; padding: .25rem .375rem; }
+      .brand__mark {
+        display: grid;
+        width: 2rem;
+        height: 2rem;
+        place-items: center;
+        color: var(--chrome);
+        background: var(--dark);
+        border-radius: .5rem;
+        font-size: .75rem;
+        font-weight: 700;
+      }
+      .brand__name { margin: 0; font-size: .875rem; font-weight: 600; line-height: 1.25; }
+      .brand__sub { margin: .125rem 0 0; color: var(--muted-rail); font-size: .75rem; }
+      .nav { display: grid; gap: .375rem; }
+      .nav__label {
+        margin: 0 0 .25rem;
+        padding: 0 .375rem;
+        color: var(--muted-rail);
+        font-size: .6875rem;
+        font-weight: 600;
+        letter-spacing: .04em;
+      }
+      .nav__item {
+        display: flex;
+        align-items: center;
+        gap: .625rem;
+        min-height: 2.25rem;
+        padding: .4375rem .625rem;
+        color: var(--muted-rail);
+        text-decoration: none;
+        border: 1px solid transparent;
+        border-radius: .5rem;
+        font-size: .875rem;
+      }
+      .nav__item[aria-current="page"] {
+        color: var(--ink);
+        background: var(--panel);
+        border-color: var(--border);
+        font-weight: 500;
+      }
+      .nav__symbol { width: 1.125rem; text-align: center; font-size: .875rem; }
+      .nav__count {
+        margin-left: auto;
+        padding: .0625rem .375rem;
+        color: var(--muted);
+        background: var(--band);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        font-size: .6875rem;
+      }
+      .sidebar__foot { margin-top: auto; padding: .75rem .375rem 0; border-top: 1px solid var(--border); }
+      .sidebar__foot p { margin: 0; color: var(--muted-rail); font-size: .75rem; line-height: 1.5; }
+
+      .workspace { min-width: 0; background: var(--chrome); }
+      .topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: .625rem 1rem;
+        min-height: 3.5rem;
+        padding: .75rem 1.5rem;
+        border-bottom: 1px solid var(--border);
+      }
+      .crumbs { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0; color: var(--muted); font-size: .8125rem; }
+      .crumbs__sep { color: var(--muted); }
+      .topbar__meta { color: var(--muted); font-size: .75rem; }
+      .project-head { padding: 1.25rem 1.5rem .875rem; }
+      .project-head h1 { margin: 0; font-size: 1.375rem; font-weight: 600; letter-spacing: -.02em; line-height: 1.25; }
+      .project-head p { max-width: 62ch; margin: .375rem 0 0; color: var(--muted); font-size: .8125rem; line-height: 1.5; }
+      .project-tabs {
+        display: flex;
+        gap: 1.25rem;
+        padding: 0 1.5rem;
+        border-bottom: 1px solid var(--border);
+      }
+      .project-tabs a {
+        padding: .6875rem .125rem .625rem;
+        color: var(--muted);
+        text-decoration: none;
+        border-bottom: 2px solid transparent;
+        font-size: .8125rem;
+      }
+      .project-tabs a[aria-current="page"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
+      .page-content { padding: 1.25rem 1.5rem 2rem; }
+      .tab-stack { display: flex; flex-direction: column; gap: 1.25rem; }
+      .card { min-width: 0; overflow: hidden; background: var(--panel); border: 1px solid var(--border); border-radius: .75rem; }
+      .card__head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .75rem 1rem; padding: .875rem 1.125rem; }
+      .card__title { margin: 0; font-size: .9375rem; font-weight: 600; line-height: 1.35; }
+      .card__sub { margin: .1875rem 0 0; color: var(--muted); font-size: .75rem; line-height: 1.45; }
+      .card__action { padding: .375rem .625rem; background: var(--panel); border: 1px solid var(--border); border-radius: .375rem; font-size: .75rem; font-weight: 500; }
+      .journal-filter { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .625rem 1.125rem; background: var(--shell); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+      .date-field { display: flex; align-items: center; gap: .5rem; min-height: 2rem; padding: .25rem .5rem; background: var(--panel); border: 1px solid var(--border); border-radius: .375rem; font-size: .75rem; }
+      .date-field span { color: var(--muted); }
+      .journal-count { margin-left: auto; color: var(--muted); font-size: .75rem; }
+      .journal-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 7rem 6rem;
+        align-items: center;
+        gap: .75rem;
+        min-height: 2.625rem;
+        padding: .5rem 1.125rem;
+        border-bottom: 1px solid var(--line);
+        font-size: .8125rem;
+      }
+      .journal-row:last-child { border-bottom: 0; }
+      .journal-row__source { min-width: 0; }
+      .journal-row__source strong { font-weight: 500; }
+      .journal-row__source small { margin-left: .375rem; color: var(--muted); font-size: .75rem; }
+      .journal-row__date, .journal-row__amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .journal-row__date { color: var(--muted); font-size: .75rem; }
+      .journal-row__amount { font-weight: 500; }
+
+      .usage-report__head { align-items: flex-start; }
+      .usage-report__title { margin: 0; font-size: 1rem; font-weight: 600; line-height: 1.3; }
+      .usage-report__sub { margin: .25rem 0 0; color: var(--muted); font-size: .75rem; line-height: 1.45; }
+      .period-chip { padding: .25rem .5rem; color: var(--muted); background: var(--shell); border: 1px solid var(--border); border-radius: 999px; font-size: .6875rem; white-space: nowrap; }
+
+      .summary {
+        display: grid;
+        grid-template-columns: minmax(10rem, .8fr) minmax(0, 2fr);
+        align-items: stretch;
+        border-top: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+      }
+      .summary__lead { padding: 1rem 1.125rem; border-right: 1px solid var(--line); }
+      .summary__label { display: block; color: var(--muted); font-size: .75rem; line-height: 1.4; }
+      .summary__value { display: block; margin-top: .125rem; font-size: 1.75rem; font-weight: 600; letter-spacing: -.035em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+      .summary__meta { margin: .375rem 0 0; color: var(--muted); font-size: .75rem; }
+      .token-mix { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); min-width: 0; }
+      .token-cell { min-width: 0; padding: .75rem .875rem; border-right: 1px solid var(--line); }
+      .token-cell:last-child { border-right: 0; }
+      .token-cell__label { display: block; color: var(--muted); font-size: .6875rem; line-height: 1.35; }
+      .token-cell__value { display: block; margin-top: .25rem; overflow-wrap: anywhere; font-size: .875rem; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.3; }
+      .summary__note { grid-column: 1 / -1; margin: 0; padding: .5rem 1.125rem; color: var(--muted); background: var(--shell); border-top: 1px solid var(--line); font-size: .6875rem; line-height: 1.45; }
+
+      .report-block { min-width: 0; }
+      .report-block__title { margin: 0; padding: .875rem 1.125rem .5rem; font-size: .8125rem; font-weight: 600; line-height: 1.4; }
+      .grid-head, .metric-row {
+        display: grid;
+        grid-template-columns: minmax(8.5rem, 1.2fr) 3.75rem 5.25rem 6.5rem minmax(20rem, 2.65fr);
+        align-items: center;
+        gap: .625rem;
+        padding: .5rem 1.125rem;
+      }
+      .grid-head {
+        color: var(--muted-rail);
+        background: var(--band);
+        border-top: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+        font-size: .625rem;
+        font-weight: 600;
+        letter-spacing: .025em;
+      }
+      .grid-head > :not(:first-child) { text-align: right; }
+      .grid-head__tokens { grid-column: 5; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .25rem; }
+      .grid-head__tokens span { text-align: right; white-space: nowrap; }
+      .metric-row { min-height: 3.25rem; border-bottom: 1px solid var(--line); }
+      .metric-row:last-child { border-bottom: 0; }
+      .metric-row__name { min-width: 0; font-size: .8125rem; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
+      .metric-row__number { text-align: right; white-space: nowrap; font-size: .75rem; font-variant-numeric: tabular-nums; }
+      .metric-row__number--muted { color: var(--muted); }
+      .share { display: flex; align-items: center; justify-content: flex-end; gap: .375rem; min-width: 0; }
+      .share__bar { width: 2.75rem; height: .25rem; overflow: hidden; background: var(--band); border-radius: 999px; }
+      .share__fill { display: block; height: 100%; background: var(--ink); border-radius: inherit; }
+      .share__value { color: var(--muted); text-align: right; white-space: nowrap; font-size: .6875rem; font-variant-numeric: tabular-nums; }
+      .row-tokens { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .25rem; min-width: 0; }
+      .row-token { min-width: 0; text-align: right; font-size: .6875rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .row-token__label { display: none; }
+
+      .agents-list { border-top: 1px solid var(--line); }
+      .agent-group { border-bottom: 1px solid var(--line); }
+      .agent-group:last-child { border-bottom: 0; }
+      .agent-toggle {
+        display: grid;
+        grid-template-columns: minmax(8rem, 1.2fr) 3.75rem 5.25rem 4rem minmax(20rem, 2.65fr);
+        align-items: center;
+        gap: .625rem;
+        min-height: 3.75rem;
+        padding: .5rem 1.125rem;
+        cursor: pointer;
+        list-style: none;
+      }
+      .agent-toggle::-webkit-details-marker { display: none; }
+      .agent-toggle::marker { content: ""; }
+      .agent-name { display: flex; align-items: center; gap: .625rem; min-width: 0; }
+      .agent-name::before {
+        content: "";
+        flex: none;
+        width: .5rem;
+        height: .5rem;
+        border: 1.5px solid var(--muted);
+        border-right: 0;
+        border-bottom: 0;
+        transform: rotate(135deg);
+      }
+      details[open] > .agent-toggle .agent-name::before { transform: rotate(225deg); }
+      .agent-badge { display: inline-flex; align-items: center; gap: .375rem; min-width: 0; font-size: .8125rem; font-weight: 600; }
+      .agent-dot { width: .5rem; height: .5rem; flex: none; background: var(--green); border-radius: 50%; }
+      .agent-code { min-width: 0; overflow-wrap: anywhere; }
+      .agent-steps, .agent-total, .agent-share { text-align: right; white-space: nowrap; font-size: .75rem; font-variant-numeric: tabular-nums; }
+      .agent-steps, .agent-share { color: var(--muted); }
+      .agent-total { font-weight: 600; }
+      .agent-toggle .row-tokens { padding-left: .625rem; }
+      .agent-toggle:hover { background: #fbfaf7; }
+      .agent-content { padding: .25rem 1.125rem 1rem 2rem; background: #fbfaf7; border-top: 1px solid var(--line); }
+      .agent-subsection { margin-top: .75rem; }
+      .agent-subsection:first-child { margin-top: .5rem; }
+      .agent-subtitle { margin: 0 0 .375rem; font-size: .75rem; font-weight: 600; }
+      .nested-list { border: 1px solid var(--line); border-radius: .375rem; overflow: hidden; }
+      .nested-list .grid-head, .nested-list .metric-row { padding-right: .75rem; padding-left: .75rem; }
+      .nested-list .grid-head { grid-template-columns: minmax(7.5rem, 1.2fr) 3.25rem 4.75rem 5.75rem minmax(18rem, 2.65fr); }
+      .nested-list .metric-row { grid-template-columns: minmax(7.5rem, 1.2fr) 3.25rem 4.75rem 5.75rem minmax(18rem, 2.65fr); min-height: 2.75rem; }
+      .empty-shell {
+        margin: .375rem 0 0;
+        padding: .625rem .75rem .625rem 2rem;
+        color: var(--muted);
+        background: var(--panel);
+        border-left: 2px solid #c8c5bb;
+        font-size: .75rem;
+        line-height: 1.45;
+      }
+      .category-chip { display: inline-block; margin-left: .375rem; padding: .0625rem .3125rem; color: var(--muted); background: var(--band); border-radius: .25rem; font-size: .625rem; font-weight: 500; vertical-align: .0625rem; }
+
+      .day-block { border-top: 1px solid var(--line); }
+      .day-grid-head, .day-row {
+        display: grid;
+        grid-template-columns: minmax(8rem, 1fr) 4.25rem 6.5rem minmax(20rem, 2.2fr);
+        align-items: center;
+        gap: .625rem;
+        padding: .5rem 1.125rem;
+      }
+      .day-grid-head { color: var(--muted-rail); background: var(--band); border-bottom: 1px solid var(--line); font-size: .625rem; font-weight: 600; }
+      .day-grid-head > :not(:first-child) { text-align: right; }
+      .day-grid-head .grid-head__tokens { grid-column: 4; }
+      .day-row { min-height: 2.875rem; border-bottom: 1px solid var(--line); }
+      .day-row:last-child { border-bottom: 0; }
+      .day-date { font-size: .75rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+      .day-row .row-token { font-size: .6875rem; }
+      .day-row .metric-row__number { font-size: .75rem; }
+
+      .state-gallery { padding-top: .25rem; }
+      .state-gallery__title { margin: 0 0 .625rem; font-size: .8125rem; font-weight: 600; }
+      .states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; }
+      .state-card { min-width: 0; padding: .875rem; background: var(--chrome); border: 1px solid var(--border); border-radius: .625rem; }
+      .state-card__label { margin: 0 0 .625rem; color: var(--muted); font-size: .6875rem; font-weight: 600; }
+      .state-line { margin: 0; font-size: .8125rem; font-weight: 500; line-height: 1.4; }
+      .state-hint { margin: .25rem 0 0; color: var(--muted); font-size: .75rem; line-height: 1.45; }
+      .state-error { margin: 0; padding: .5rem .625rem; color: var(--danger); background: #fbeeea; border-left: 2px solid var(--danger); font-size: .75rem; line-height: 1.45; }
+      .retry { margin-top: .5rem; padding: .3125rem .5rem; background: var(--panel); border: 1px solid var(--border); border-radius: .375rem; font-size: .75rem; }
+      .legacy-agent { margin-top: .5rem; background: var(--panel); border: 1px solid var(--line); border-radius: .375rem; }
+      .legacy-agent .agent-toggle { grid-template-columns: minmax(0, 1fr) auto; min-height: 2.75rem; padding: .5rem .625rem; }
+      .legacy-agent .agent-name { gap: .5rem; }
+      .legacy-agent .agent-content { padding: .5rem .625rem .625rem; }
+      .legacy-agent .nested-list .grid-head, .legacy-agent .nested-list .metric-row { grid-template-columns: minmax(0, 1fr) 4rem; }
+      .legacy-agent .nested-list .grid-head > :nth-child(n + 3), .legacy-agent .nested-list .metric-row > :nth-child(n + 3) { display: none; }
+      .legacy-agent .nested-list .row-tokens { display: none; }
+      .legacy-agent .empty-shell { margin-top: .5rem; padding: .5rem; }
+      .state-card--wide { grid-column: 1 / -1; }
+      .state-card--wide .state-hint { max-width: 55ch; }
+
+      @media (max-width: 1100px) {
+        body { padding: .75rem; }
+        .app { grid-template-columns: 13.75rem minmax(0, 1fr); }
+        .sidebar { padding-right: .75rem; padding-left: .75rem; }
+        .page-content { padding-right: 1rem; padding-left: 1rem; }
+        .grid-head, .metric-row, .agent-toggle { grid-template-columns: minmax(7rem, 1fr) 3rem 4.5rem 5.5rem minmax(17rem, 2fr); gap: .5rem; }
+        .nested-list .grid-head, .nested-list .metric-row { grid-template-columns: minmax(6.5rem, 1fr) 2.75rem 4rem 5rem minmax(16rem, 2fr); gap: .375rem; }
+        .day-grid-head, .day-row { grid-template-columns: minmax(7rem, 1fr) 3.5rem 5rem minmax(17rem, 2fr); gap: .5rem; }
+      }
+
+      @media (max-width: 850px) {
+        body { padding: 0; }
+        .app { display: block; min-height: 100vh; border: 0; border-radius: 0; box-shadow: none; }
+        .sidebar { display: none; }
+        .topbar { padding-right: 1rem; padding-left: 1rem; }
+        .project-head { padding-right: 1rem; padding-left: 1rem; }
+        .project-tabs { padding-right: 1rem; padding-left: 1rem; }
+        .page-content { padding: 1rem 1rem 1.5rem; }
+        .summary { grid-template-columns: minmax(0, 1fr); }
+        .summary__lead { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .75rem; border-right: 0; }
+        .summary__value { margin-top: 0; }
+        .summary__meta { margin: 0; }
+        .summary .token-mix { grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+        .summary .token-cell:nth-child(1),
+        .summary .token-cell:nth-child(2) { border-bottom: 1px solid var(--line); }
+        .summary .token-cell:nth-child(2) { border-right: 0; }
+        .grid-head, .day-grid-head { display: none; }
+        .metric-row {
+          grid-template-columns: minmax(0, 1fr) auto;
+          grid-template-areas: "name share" "steps total" "tokens tokens";
+          gap: .375rem .75rem;
+          padding: .625rem 1rem;
+        }
+        .metric-row__name { grid-area: name; }
+        .metric-row__number--steps { grid-area: steps; text-align: left; }
+        .metric-row__number--total { grid-area: total; }
+        .metric-row__number--share { grid-area: share; }
+        .metric-row__number--steps::before { content: "Шаги"; margin-right: .35rem; color: var(--muted); font-size: .6875rem; font-variant-numeric: normal; }
+        .metric-row__number--total::before { content: "Всего"; margin-right: .35rem; color: var(--muted); font-size: .6875rem; font-variant-numeric: normal; }
+        .share { justify-content: flex-end; }
+        .share__bar { display: none; }
+        .row-tokens { grid-area: tokens; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .375rem .75rem; padding-top: .25rem; }
+        .row-token { display: flex; justify-content: space-between; gap: .5rem; text-align: left; white-space: normal; }
+        .row-token { min-width: 0; font-size: .65625rem; }
+        .row-token__label { display: inline; min-width: 0; color: var(--muted); font-size: .65625rem; overflow-wrap: anywhere; }
+        .agent-toggle {
+          grid-template-columns: minmax(0, 1fr) auto;
+          grid-template-areas: "agent share" "steps total" "tokens tokens";
+          gap: .375rem .75rem;
+          padding: .75rem 1rem;
+        }
+        .agent-name { grid-area: agent; }
+        .agent-steps { grid-area: steps; text-align: left; }
+        .agent-steps::before { content: "Шаги"; margin-right: .35rem; color: var(--muted); font-size: .6875rem; }
+        .agent-total { grid-area: total; }
+        .agent-total::before { content: "Всего"; margin-right: .35rem; color: var(--muted); font-size: .6875rem; font-weight: 400; }
+        .agent-share { grid-area: share; }
+        .agent-toggle .row-tokens { grid-area: tokens; padding: .25rem 0 0; }
+        .agent-content { padding: .375rem .75rem .875rem; }
+        .nested-list .grid-head { display: none; }
+        .nested-list .metric-row { grid-template-columns: minmax(0, 1fr) auto; }
+        .day-row {
+          grid-template-columns: minmax(0, 1fr) auto;
+          grid-template-areas: "date date" "steps total" "tokens tokens";
+          gap: .375rem .75rem;
+          padding: .625rem 1rem;
+        }
+        .day-date { grid-area: date; }
+        .day-row .metric-row__number--steps { grid-area: steps; text-align: left; }
+        .day-row .metric-row__number--steps::before { content: "Шаги"; margin-right: .35rem; color: var(--muted); font-size: .6875rem; }
+        .day-row .metric-row__number--total { grid-area: total; }
+        .day-row .metric-row__number--total::before { content: "Всего"; margin-right: .35rem; color: var(--muted); font-size: .6875rem; }
+        .day-row .row-tokens { grid-area: tokens; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .375rem .75rem; padding-top: .25rem; }
+        .day-row .row-token { display: flex; justify-content: space-between; gap: .5rem; text-align: left; white-space: normal; }
+        .states { grid-template-columns: minmax(0, 1fr); }
+        .state-card--wide { grid-column: auto; }
+      }
+
+      @media (max-width: 600px) {
+        .topbar { min-height: 3.25rem; }
+        .topbar__meta { display: none; }
+        .project-head { padding-top: 1rem; }
+        .project-head h1 { font-size: 1.25rem; }
+        .project-tabs { gap: 1rem; }
+        .card__head { padding: .8125rem .875rem; }
+        .journal-filter { padding: .625rem .75rem; }
+        .date-field { gap: .25rem; font-size: .6875rem; }
+        .journal-count { flex-basis: 100%; margin-left: 0; }
+        .journal-row { grid-template-columns: minmax(0, 1fr) auto; gap: .25rem .5rem; padding: .625rem .75rem; }
+        .journal-row__source { grid-column: 1 / -1; }
+        .journal-row__date { text-align: left; }
+        .journal-row__amount { grid-column: 2; grid-row: 2; }
+        .summary__lead { padding: .875rem; }
+        .summary__value { font-size: 1.5rem; }
+        .summary__note { padding-right: .875rem; padding-left: .875rem; }
+        .token-cell { padding: .625rem .5rem; }
+        .token-cell__label { font-size: .625rem; }
+        .token-cell__value { font-size: .75rem; }
+        .report-block__title { padding-right: .875rem; padding-left: .875rem; }
+        .grid-head, .metric-row, .agent-toggle, .day-grid-head, .day-row { padding-right: .75rem; padding-left: .75rem; }
+        .nested-list .metric-row { padding-right: .625rem; padding-left: .625rem; }
+        .agent-content { padding-right: .625rem; padding-left: .625rem; }
+        .state-card { padding: .75rem; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar" aria-label="Основная навигация">
+        <div class="brand">
+          <span class="brand__mark" aria-hidden="true">W</span>
+          <div><p class="brand__name">Workflow</p><p class="brand__sub">рабочее пространство</p></div>
+        </div>
+        <nav class="nav" aria-label="Разделы">
+          <p class="nav__label">Рабочее пространство</p>
+          <a class="nav__item" href="#"><span class="nav__symbol" aria-hidden="true">▦</span>Обзор</a>
+          <a class="nav__item" href="#" aria-current="page"><span class="nav__symbol" aria-hidden="true">▤</span>Проекты<span class="nav__count">12</span></a>
+          <a class="nav__item" href="#"><span class="nav__symbol" aria-hidden="true">◷</span>Смены</a>
+          <a class="nav__item" href="#"><span class="nav__symbol" aria-hidden="true">◎</span>Агенты</a>
+        </nav>
+        <nav class="nav" aria-label="Открытый проект">
+          <p class="nav__label">Проект</p>
+          <a class="nav__item" href="#"><span class="nav__symbol" aria-hidden="true">↗</span>Задачи</a>
+          <a class="nav__item" href="#"><span class="nav__symbol" aria-hidden="true">⌘</span>Отделы</a>
+          <a class="nav__item" href="#" aria-current="page"><span class="nav__symbol" aria-hidden="true">₿</span>Расходы</a>
+        </nav>
+        <div class="sidebar__foot"><p>Синхронизация завершена<br>29 дек 2026 · 10:42</p></div>
+      </aside>
+
+      <main class="workspace">
+        <header class="topbar">
+          <p class="crumbs"><span>Проекты</span><span class="crumbs__sep">/</span><span>Workflow</span></p>
+          <span class="topbar__meta">Изменён 29 декабря 2026</span>
+        </header>
+        <section class="project-head" aria-labelledby="project-title">
+          <h1 id="project-title">Workflow</h1>
+          <p>Инструменты и автоматизация рабочего процесса разработки.</p>
+        </section>
+        <nav class="project-tabs" aria-label="Разделы проекта">
+          <a href="#">Задачи</a><a href="#">Отделы</a><a href="#" aria-current="page">Расходы</a>
+        </nav>
+
+        <div class="page-content">
+          <div class="tab-stack">
+            <section class="card" aria-labelledby="journal-title">
+              <header class="card__head">
+                <div><h2 class="card__title" id="journal-title">Журнал расходов</h2><p class="card__sub">Записи проекта и расходы смен</p></div>
+                <button class="card__action" type="button">Добавить запись</button>
+              </header>
+              <div class="journal-filter" aria-label="Период журнала">
+                <div class="date-field"><span>С</span><strong>01.12.2026</strong></div>
+                <div class="date-field"><span>По</span><strong>29.12.2026</strong></div>
+                <span class="journal-count">Показаны последние записи за период</span>
+              </div>
+              <div class="journal-row">
+                <div class="journal-row__source"><strong>Смена разработки</strong><small>dev-fullstack · OpenCode</small></div>
+                <span class="journal-row__date">29 дек, 10:15</span>
+                <span class="journal-row__amount">2,84 $</span>
+              </div>
+              <div class="journal-row">
+                <div class="journal-row__source"><strong>Ручная запись</strong><small>инфраструктура</small></div>
+                <span class="journal-row__date">28 дек, 16:40</span>
+                <span class="journal-row__amount">0,72 $</span>
+              </div>
+            </section>
+
+            <section class="card usage-report" aria-labelledby="report-title">
+              <header class="card__head usage-report__head">
+                <div>
+                  <h2 class="usage-report__title" id="report-title">Куда идёт расход</h2>
+                  <p class="usage-report__sub">OpenCode · по категориям действий · за выбранный период</p>
+                </div>
+                <span class="period-chip">1–29 дек 2026</span>
+              </header>
+
+              <div class="summary">
+                <div class="summary__lead">
+                  <span class="summary__label">Всего токенов</span>
+                  <strong class="summary__value">8 309 770</strong>
+                  <span class="summary__meta">1 284 шага</span>
+                </div>
+                <div class="token-mix" aria-label="Токены по типам">
+                  <div class="token-cell"><span class="token-cell__label">Вход</span><strong class="token-cell__value">3 842 190</strong></div>
+                  <div class="token-cell"><span class="token-cell__label">Выход</span><strong class="token-cell__value">1 283 400</strong></div>
+                  <div class="token-cell"><span class="token-cell__label">Кэш-чтение</span><strong class="token-cell__value">2 760 500</strong></div>
+                  <div class="token-cell"><span class="token-cell__label">Кэш-запись</span><strong class="token-cell__value">423 680</strong></div>
+                </div>
+                <p class="summary__note">Токены, не деньги. Общая доля считается по сумме четырёх видов токенов; стоимость журнала сюда не входит.</p>
+              </div>
+
+              <section class="report-block" aria-labelledby="categories-title">
+                <h3 class="report-block__title" id="categories-title">По категориям действий</h3>
+                <div class="grid-head" aria-hidden="true">
+                  <span>Категория</span><span>Шаги</span><span>Всего</span><span>Доля</span>
+                  <div class="grid-head__tokens"><span>Вход</span><span>Выход</span><span>Кэш-чтение</span><span>Кэш-запись</span></div>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-row__name">Команды shell</span><span class="metric-row__number metric-row__number--steps">218</span><span class="metric-row__number metric-row__number--total">2 650 000</span>
+                  <span class="share"><span class="share__bar" aria-hidden="true"><span class="share__fill" style="width:31.9%"></span></span><span class="share__value">31,9 %</span></span>
+                  <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>1 200 000</span><span class="row-token"><span class="row-token__label">Выход</span>370 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>950 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>130 000</span></span>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-row__name">Поиск и чтение файлов</span><span class="metric-row__number metric-row__number--steps">416</span><span class="metric-row__number metric-row__number--total">2 580 000</span>
+                  <span class="share"><span class="share__bar" aria-hidden="true"><span class="share__fill" style="width:31%"></span></span><span class="share__value">31,0 %</span></span>
+                  <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>1 200 000</span><span class="row-token"><span class="row-token__label">Выход</span>350 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>950 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>80 000</span></span>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-row__name">Правка файлов</span><span class="metric-row__number metric-row__number--steps">284</span><span class="metric-row__number metric-row__number--total">1 573 000</span>
+                  <span class="share"><span class="share__bar" aria-hidden="true"><span class="share__fill" style="width:18.9%"></span></span><span class="share__value">18,9 %</span></span>
+                  <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>750 000</span><span class="row-token"><span class="row-token__label">Выход</span>260 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>540 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>23 000</span></span>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-row__name">Ответы и рассуждения</span><span class="metric-row__number metric-row__number--steps">284</span><span class="metric-row__number metric-row__number--total">1 046 770</span>
+                  <span class="share"><span class="share__bar" aria-hidden="true"><span class="share__fill" style="width:12.6%"></span></span><span class="share__value">12,6 %</span></span>
+                  <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>492 190</span><span class="row-token"><span class="row-token__label">Выход</span>213 400</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>160 500</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>180 680</span></span>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-row__name">GitHub</span><span class="metric-row__number metric-row__number--steps">35</span><span class="metric-row__number metric-row__number--total">230 000</span>
+                  <span class="share"><span class="share__bar" aria-hidden="true"><span class="share__fill" style="width:2.8%"></span></span><span class="share__value">2,8 %</span></span>
+                  <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>100 000</span><span class="row-token"><span class="row-token__label">Выход</span>45 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>80 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>5 000</span></span>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-row__name">Скиллы</span><span class="metric-row__number metric-row__number--steps">10</span><span class="metric-row__number metric-row__number--total">66 000</span>
+                  <span class="share"><span class="share__value">0,8 %</span></span>
+                  <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>30 000</span><span class="row-token"><span class="row-token__label">Выход</span>10 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>25 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>1 000</span></span>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-row__name">Интернет</span><span class="metric-row__number metric-row__number--steps">15</span><span class="metric-row__number metric-row__number--total">66 000</span>
+                  <span class="share"><span class="share__value">0,8 %</span></span>
+                  <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>30 000</span><span class="row-token"><span class="row-token__label">Выход</span>15 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>20 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>1 000</span></span>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-row__name">Субагенты</span><span class="metric-row__number metric-row__number--steps">12</span><span class="metric-row__number metric-row__number--total">59 000</span>
+                  <span class="share"><span class="share__value">0,7 %</span></span>
+                  <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>25 000</span><span class="row-token"><span class="row-token__label">Выход</span>12 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>20 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>2 000</span></span>
+                </div>
+                <div class="metric-row">
+                  <span class="metric-row__name">Прочее</span><span class="metric-row__number metric-row__number--steps">10</span><span class="metric-row__number metric-row__number--total">39 000</span>
+                  <span class="share"><span class="share__value">0,5 %</span></span>
+                  <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>15 000</span><span class="row-token"><span class="row-token__label">Выход</span>8 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>15 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>1 000</span></span>
+                </div>
+              </section>
+
+              <section class="report-block" aria-labelledby="agents-title">
+                <h3 class="report-block__title" id="agents-title">По агентам</h3>
+                <div class="grid-head" aria-hidden="true">
+                  <span>Агент</span><span>Шаги</span><span>Всего</span><span>Доля</span>
+                  <div class="grid-head__tokens"><span>Вход</span><span>Выход</span><span>Кэш-чтение</span><span>Кэш-запись</span></div>
+                </div>
+                <div class="agents-list">
+                  <details class="agent-group" open>
+                    <summary class="agent-toggle" aria-label="dev-fullstack, раскрыть категории агента и детализацию shell">
+                      <span class="agent-name"><span class="agent-badge"><span class="agent-dot" aria-hidden="true"></span><span class="agent-code">dev-fullstack</span></span></span>
+                      <span class="agent-steps">702</span><span class="agent-total">4 699 900</span><span class="agent-share">56,6 %</span>
+                      <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>2 112 400</span><span class="row-token"><span class="row-token__label">Выход</span>623 300</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>1 720 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>244 200</span></span>
+                    </summary>
+                    <div class="agent-content">
+                      <section class="agent-subsection" aria-labelledby="agent-categories-title">
+                        <h4 class="agent-subtitle" id="agent-categories-title">Категории агента</h4>
+                        <div class="nested-list">
+                          <div class="grid-head" aria-hidden="true">
+                            <span>Категория</span><span>Шаги</span><span>Всего</span><span>Доля</span>
+                            <div class="grid-head__tokens"><span>Вход</span><span>Выход</span><span>Кэш-чтение</span><span>Кэш-запись</span></div>
+                          </div>
+                          <div class="metric-row">
+                            <span class="metric-row__name">Поиск и чтение файлов</span><span class="metric-row__number metric-row__number--steps">210</span><span class="metric-row__number metric-row__number--total">1 520 000</span><span class="share"><span class="share__value">32,3 %</span></span>
+                            <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>680 000</span><span class="row-token"><span class="row-token__label">Выход</span>200 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>600 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>40 000</span></span>
+                          </div>
+                          <div class="metric-row">
+                            <span class="metric-row__name">Правка файлов</span><span class="metric-row__number metric-row__number--steps">184</span><span class="metric-row__number metric-row__number--total">904 200</span><span class="share"><span class="share__value">19,2 %</span></span>
+                            <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>450 000</span><span class="row-token"><span class="row-token__label">Выход</span>140 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>290 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>24 200</span></span>
+                          </div>
+                          <div class="metric-row">
+                            <span class="metric-row__name">Команды shell</span><span class="metric-row__number metric-row__number--steps">160</span><span class="metric-row__number metric-row__number--total">1 685 000</span><span class="share"><span class="share__value">35,9 %</span></span>
+                            <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>720 000</span><span class="row-token"><span class="row-token__label">Выход</span>210 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>660 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>95 000</span></span>
+                          </div>
+                          <div class="metric-row">
+                            <span class="metric-row__name">Ответы и рассуждения</span><span class="metric-row__number metric-row__number--steps">148</span><span class="metric-row__number metric-row__number--total">590 700</span><span class="share"><span class="share__value">12,6 %</span></span>
+                            <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>262 400</span><span class="row-token"><span class="row-token__label">Выход</span>73 300</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>170 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>85 000</span></span>
+                          </div>
+                        </div>
+                      </section>
+                      <section class="agent-subsection" aria-labelledby="shell-actions-title">
+                        <h4 class="agent-subtitle" id="shell-actions-title">Детализация shell</h4>
+                        <div class="nested-list">
+                          <div class="grid-head" aria-hidden="true">
+                            <span>Вид действия</span><span>Шаги</span><span>Всего</span><span>Доля</span>
+                            <div class="grid-head__tokens"><span>Вход</span><span>Выход</span><span>Кэш-чтение</span><span>Кэш-запись</span></div>
+                          </div>
+                          <div class="metric-row">
+                            <span class="metric-row__name">Чтение</span><span class="metric-row__number metric-row__number--steps">76</span><span class="metric-row__number metric-row__number--total">945 000</span><span class="share"><span class="share__value">56,1 %</span></span>
+                            <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>350 000</span><span class="row-token"><span class="row-token__label">Выход</span>110 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>410 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>75 000</span></span>
+                          </div>
+                          <div class="metric-row">
+                            <span class="metric-row__name">Запись</span><span class="metric-row__number metric-row__number--steps">16</span><span class="metric-row__number metric-row__number--total">239 000</span><span class="share"><span class="share__value">14,2 %</span></span>
+                            <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>120 000</span><span class="row-token"><span class="row-token__label">Выход</span>35 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>72 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>12 000</span></span>
+                          </div>
+                          <div class="metric-row">
+                            <span class="metric-row__name">Вызов утилиты</span><span class="metric-row__number metric-row__number--steps">52</span><span class="metric-row__number metric-row__number--total">422 000</span><span class="share"><span class="share__value">25,0 %</span></span>
+                            <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>210 000</span><span class="row-token"><span class="row-token__label">Выход</span>55 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>150 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>7 000</span></span>
+                          </div>
+                          <div class="metric-row">
+                            <span class="metric-row__name">Прочее</span><span class="metric-row__number metric-row__number--steps">16</span><span class="metric-row__number metric-row__number--total">79 000</span><span class="share"><span class="share__value">4,7 %</span></span>
+                            <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>40 000</span><span class="row-token"><span class="row-token__label">Выход</span>10 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>28 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>1 000</span></span>
+                          </div>
+                        </div>
+                      </section>
+                    </div>
+                  </details>
+
+                  <details class="agent-group">
+                    <summary class="agent-toggle" aria-label="code-review, раскрыть категории агента и детализацию shell">
+                      <span class="agent-name"><span class="agent-badge"><span class="agent-dot" aria-hidden="true"></span><span class="agent-code">code-review</span></span></span>
+                      <span class="agent-steps">373</span><span class="agent-total">2 500 000</span><span class="agent-share">30,1 %</span>
+                      <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>1 180 000</span><span class="row-token"><span class="row-token__label">Выход</span>440 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>780 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>100 000</span></span>
+                    </summary>
+                    <div class="agent-content"><p class="state-hint">Категории и виды shell-действий появятся после раскрытия.</p></div>
+                  </details>
+                  <details class="agent-group">
+                    <summary class="agent-toggle" aria-label="analyst, раскрыть категории агента и детализацию shell">
+                      <span class="agent-name"><span class="agent-badge"><span class="agent-dot" aria-hidden="true"></span><span class="agent-code">analyst</span></span></span>
+                      <span class="agent-steps">209</span><span class="agent-total">1 109 870</span><span class="agent-share">13,3 %</span>
+                      <span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>549 790</span><span class="row-token"><span class="row-token__label">Выход</span>220 100</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>260 500</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>79 480</span></span>
+                    </summary>
+                    <div class="agent-content"><p class="state-hint">Категории и виды shell-действий появятся после раскрытия.</p></div>
+                  </details>
+                </div>
+              </section>
+
+              <section class="report-block" aria-labelledby="days-title">
+                <h3 class="report-block__title" id="days-title">По дням</h3>
+                <div class="day-block">
+                  <div class="day-grid-head" aria-hidden="true">
+                    <span>Дата</span><span>Шаги</span><span>Всего</span>
+                    <div class="grid-head__tokens"><span>Вход</span><span>Выход</span><span>Кэш-чтение</span><span>Кэш-запись</span></div>
+                  </div>
+                  <div class="day-row"><span class="day-date">29 декабря 2026</span><span class="metric-row__number metric-row__number--steps">88</span><span class="metric-row__number metric-row__number--total">620 410</span><span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>280 000</span><span class="row-token"><span class="row-token__label">Выход</span>100 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>210 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>30 410</span></span></div>
+                  <div class="day-row"><span class="day-date">28 декабря 2026</span><span class="metric-row__number metric-row__number--steps">124</span><span class="metric-row__number metric-row__number--total">834 600</span><span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>390 000</span><span class="row-token"><span class="row-token__label">Выход</span>125 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>270 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>49 600</span></span></div>
+                  <div class="day-row"><span class="day-date">27 декабря 2026</span><span class="metric-row__number metric-row__number--steps">73</span><span class="metric-row__number metric-row__number--total">441 220</span><span class="row-tokens"><span class="row-token"><span class="row-token__label">Вход</span>205 000</span><span class="row-token"><span class="row-token__label">Выход</span>73 000</span><span class="row-token"><span class="row-token__label">Кэш-чтение</span>145 000</span><span class="row-token"><span class="row-token__label">Кэш-запись</span>18 220</span></span></div>
+                </div>
+              </section>
+            </section>
+
+            <section class="state-gallery" aria-labelledby="states-title">
+              <h2 class="state-gallery__title" id="states-title">Состояния отчёта и старый снимок</h2>
+              <div class="states">
+                <section class="state-card" aria-label="Состояние загрузки">
+                  <p class="state-card__label">Загрузка</p>
+                  <p class="state-line" aria-live="polite">Загрузка…</p>
+                </section>
+                <section class="state-card" aria-label="Состояние ошибки">
+                  <p class="state-card__label">Ошибка отчёта</p>
+                  <p class="state-error" role="alert">Сервер не отвечает</p>
+                  <button class="retry" type="button">Повторить</button>
+                  <p class="state-hint">Журнал расходов остаётся доступен.</p>
+                </section>
+                <section class="state-card" aria-label="Пустое состояние">
+                  <p class="state-card__label">Пусто за период</p>
+                  <p class="state-line">За выбранный период разбивки нет</p>
+                  <p class="state-hint">Сбросьте фильтр, чтобы увидеть всё время.</p>
+                </section>
+                <section class="state-card state-card--wide" aria-label="Агент за день без детализации shell">
+                  <p class="state-card__label">Старый день: категория shell уже есть, детализации пока нет</p>
+                  <details class="legacy-agent" open>
+                    <summary class="agent-toggle" aria-label="dev-backend, раскрыть категории агента и детализацию shell">
+                      <span class="agent-name"><span class="agent-badge"><span class="agent-dot" aria-hidden="true"></span><span class="agent-code">dev-backend</span></span></span>
+                      <span class="agent-share">за 12 дек 2026</span>
+                    </summary>
+                    <div class="agent-content">
+                      <section class="agent-subsection">
+                        <h3 class="agent-subtitle">Категории агента</h3>
+                        <div class="nested-list">
+                          <div class="grid-head" aria-hidden="true"><span>Категория</span><span>Шаги</span><span>Всего</span><span>Доля</span><div class="grid-head__tokens"><span>Вход</span><span>Выход</span><span>Кэш-чтение</span><span>Кэш-запись</span></div></div>
+                          <div class="metric-row"><span class="metric-row__name">Команды shell <span class="category-chip">shell</span></span><span class="metric-row__number metric-row__number--steps">18</span><span class="metric-row__number metric-row__number--total">47 280</span><span class="share"><span class="share__value">22,4 %</span></span><span class="row-tokens"><span class="row-token">24 000</span><span class="row-token">8 300</span><span class="row-token">13 500</span><span class="row-token">1 480</span></span></div>
+                        </div>
+                      </section>
+                      <p class="empty-shell">Детализации shell пока нет</p>
+                    </div>
+                  </details>
+                </section>
+                <section class="state-card state-card--wide" aria-label="Пустой отчёт без фильтра">
+                  <p class="state-card__label">Пусто без фильтра</p>
+                  <p class="state-line">Пока нет разбивки по категориям</p>
+                  <p class="state-hint">Она появится, когда сборщик OpenCode пришлёт первый суточный снимок действий.</p>
+                </section>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>
