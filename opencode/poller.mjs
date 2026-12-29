@@ -41,7 +41,7 @@ import { fileURLToPath } from 'node:url'
 
 const DEFAULT_MAX_ACTIVE = 2
 const DEFAULT_STALE_HOURS = 3
-const DEFAULT_COOLDOWN_MIN = 30
+const DEFAULT_COOLDOWN_MIN = 15
 const DEFAULT_MAX_REWORK = 1
 const DEFAULT_INTERVAL_SECONDS = 5 * 60
 const STATE_VERSION = 2
