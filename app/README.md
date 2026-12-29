@@ -100,10 +100,11 @@ APP/
 │   │                    #   … 0019_shift_session_agent, 0020_department_kinds_project —
 │   │                    #   свой отдел: project_id и набор блоков fields,
 │   │                    #   0022_models — справочник моделей,
-│   │                    #   0023_usage_actions — разбивка действий OpenCode)
+│   │                    #   0023_usage_actions — разбивка действий OpenCode,
+│   │                    #   0024_usage_shell_actions — детализация shell-действий)
 │   ├── app/             # config.py, db.py, main.py — приложение
 │   │   ├── models/      # ORM-модели (Project, Task, Role, Department, DepartmentKind,
-│   │   │                #   RegistryDocument, UsageAction)
+│   │   │                #   RegistryDocument, UsageAction, UsageShellAction)
 │   │   ├── schemas/     # pydantic-схемы запросов и ответов
 │   │   └── api/         # роутеры (health, projects, roles, department_kinds,
 │   │                    #   departments, tasks, registry, usage_report)
@@ -1017,44 +1018,63 @@ amount = (tokens.in*price_input + tokens.out*price_output
 | `422` | `Дата периода указывается как ГГГГ-ММ-ДД, например 2026-11-05` | `from`/`to` не по формату |
 | `422` | `Начало периода позже конца` | `from` больше `to` |
 
-### Отчёт «Куда идёт расход» (#141)
+### Отчёт «Куда идёт расход» (#141, #143)
 
 Отчёт — отдельный аналитический слой, не замена и не дубль журнала расходов: он
-показывает разбивку **шагов** OpenCode по категориям действий, агентам и дням. Денег
-в нём нет: считаются только шаги и четыре счётчика токенов, а «объём» строки — их
+показывает разбивку **шагов** OpenCode по категориям действий, агентам и дням, а внутри
+агента — его категории и виды shell-действий. Денег в нём нет: считаются только шаги и
+четыре счётчика токенов (`in`, `out`, `cacheRead`, `cacheWrite`), а «объём» строки — их
 сумма; `project_expenses`, `projects.total_cost` и цены проекта отчёт не трогает.
 DSH-смены (`usage_shifts`) в отчёт не входят — у них своя разбивка по ролям в журнале.
 
-Сборщик `opencode/usage-actions.mjs` шлёт суточный снимок разбивки на машинный
-`POST`, веб хранит строки в таблице `usage_actions` и отдаёт отчёт браузерным `GET`.
+Сборщик `opencode/usage-actions.mjs` шлёт суточный снимок разбивки на машинный `POST`,
+веб хранит строки в `usage_actions` и детализацию shell в `usage_shell_actions`, а отдаёт
+отчёт браузерным `GET`.
 
 | Метод и путь | Тело запроса | Успех |
 |---|---|---|
-| `POST /api/projects/{project_id}/usage-actions` | `X-Registry-Token`; `{spent_on: "ГГГГ-ММ-ДД", items: [{agent, category, steps, tokens: {in, out, cacheRead, cacheWrite}}]}` — свободный словарь, до 200 строк, токены целые неотрицательные | `200 {spent_on, items, steps, tokens: {in, out, cacheRead, cacheWrite}}` — суммы по сохранённым строкам |
-| `GET /api/projects/{project_id}/usage-report?from=ГГГГ-ММ-ДД&to=ГГГГ-ММ-ДД` | нет; `from`/`to` необязательны, включительно | `200 {totals: {steps, tokens}, by_category: [{category, steps, tokens, share}], by_agent: [{agent, steps, tokens, share}], by_day: [{spent_on, steps, tokens}]}` |
+| `POST /api/projects/{project_id}/usage-actions` | `X-Registry-Token`; `{spent_on: "ГГГГ-ММ-ДД", items: [{agent, category, steps, tokens: {in, out, cacheRead, cacheWrite}}], shell_actions?: [{agent, action, steps, tokens: {in, out, cacheRead, cacheWrite}}]}` — `items`: категории из `ACTION_CATEGORIES`, `shell_actions`: виды из `SHELL_ACTIONS` (`read`, `write`, `utility`, `other`), отсутствие/`null` `shell_actions` = `[]`, до 200 строк в каждом списке, токены целые неотрицательные, хотя бы один ненулевой; повторы пар `(agent, category)` и `(agent, action)` запрещены | `200 {spent_on, items, steps, tokens: {in, out, cacheRead, cacheWrite}, shell_actions: {items, steps, tokens}}` — суммы сохранённых строк отдельно по `items` и по `shell_actions`, при пустом списке нули |
+| `GET /api/projects/{project_id}/usage-report?from=ГГГГ-ММ-ДД&to=ГГГГ-ММ-ДД` | нет; `from`/`to` необязательны, включительно | `200 {totals: {steps, tokens}, by_category: [{category, steps, tokens, share}], by_agent: [{agent, steps, tokens, share, by_category: [{category, steps, tokens, share}], shell_actions: [{action, steps, tokens, share}]}], by_day: [{spent_on, steps, tokens}]}` |
 
-- **Снимок суток с заменой.** В одной транзакции удаляются все строки `usage_actions`
-  этого проекта за `spent_on` по всем ключам `project_ref_keys(project)` (числовой
-  `str(id)` и код в нижнем регистре) и вставляются присланные строки под
-  `project_ref(project)`. Повторный `POST` с тем же телом — идемпотентная замена, а не
-  прибавление; пустой `items` допустим и очищает сутки. Внешнего ключа на `projects`
-  нет — как у `usage_shifts`.
+- **Снимок суток с заменой.** В одной транзакции удаляются строки `usage_actions` и
+  `usage_shell_actions` этого проекта за `spent_on` по всем ключам
+  `project_ref_keys(project)` (числовой `str(id)` и код в нижнем регистре) и
+  вставляются присланные строки под `project_ref(project)`. Повторный `POST` заменяет
+  обе таблицы целиком, а не прибавляет; пустой `items` допустим и очищает сутки;
+  отсутствие или `null` `shell_actions` очищает детализацию shell за день. Сбой на
+  вставке откатывает и удаление. Внешнего ключа на `projects` нет — как у `usage_shifts`.
 - **Категории** — единый список `ACTION_CATEGORIES` из модели `usage_actions`:
   `research`, `edit`, `shell`, `github`, `skill`, `web`, `subagent`, `answer`, `other`.
   Строка `usage_actions` — одна пара «агент × категория» за сутки, уникальный индекс
   `uq_usage_actions_day_agent_category` держит её единственной.
+- **Детализация shell** — список `SHELL_ACTIONS` из модели `usage_shell_actions`:
+  `read`, `write`, `utility`, `other`. Строка `usage_shell_actions` — одна пара «агент ×
+  вид действия» за сутки, уникальный индекс `uq_usage_shell_actions_day_agent_action`
+  держит её единственной. Полные строки команд не собираются и не хранятся: класс
+  считает сборщик по первой содержательной команде первого shell-вызова шага.
+  Связность `shell_actions` с `items` (наличие строки `shell`, равенство сумм) бэкенд не
+  проверяет — это инвариант сборщика. Строки `usage_shell_actions` — только детализация:
+  в `totals`, `by_category`, `by_agent[].tokens/share` и `by_day` они не входят.
 - **Порядок проверок `POST`** — контракт: сначала `404 Проект не найден` (проекта нет
-  или он мягко удалён), потом тело — дата, `items`, затем строки по порядку (объект,
-  агент, категория, шаги, токены) и в конце повтор пары `(agent, category)`.
+  или он мягко удалён), потом тело — дата, `items`, затем строки `items` по порядку
+  (объект, агент, категория, шаги, токены) и повтор пары `(agent, category)`, и только
+  потом `shell_actions` (список, предел строк, затем строки: объект, агент, вид
+  действия, шаги, токены, повтор пары `(agent, action)`). Ошибки `items` приоритетнее
+  ошибок `shell_actions`.
 - **Доли и сортировки считает сервер.** Объём строки — сумма четырёх счётчиков;
   `share` — доля объёма в общем объёме отфильтрованных строк, число-дробь 0..1 с
   округлением до четырёх знаков (при нулевом итоге `0`). `by_category` и `by_agent`
-  идут по убыванию `share`, затем по имени; `by_day` — по `spent_on` убыв. Нет строк —
-  нули и пустые массивы, а не `404`.
+  идут по убыванию `share`, затем по имени; `by_day` — по `spent_on` убыв. У агента
+  `by_agent[].by_category[].share` — доля категории в объёме этого агента (сумма долей
+  внутри агента ≈ 1), `by_agent[].shell_actions[].share` — доля вида действия в объёме
+  всех `shell_actions` этого агента; оба вложенных массива сортируются по убыванию
+  своей доли, затем по имени (`category`/`action`). Строки `shell_actions` для агента,
+  которого нет в `by_agent`, игнорируются. Нет строк — нули и пустые массивы, а не `404`.
 - **`GET` без токена**, как остальные браузерные ручки. Даты периода проверяются
   `validate_period_date` и текстами журнала; `from > to` — `Начало периода позже конца`.
-  Строки читаются по всем ключам `project_ref_keys(project)`, поэтому разбивка,
-  записанная до присвоения кода, не теряется.
+  Строки обеих таблиц читаются по всем ключам `project_ref_keys(project)` и с одним
+  фильтром `from`/`to` включительно, поэтому разбивка, записанная до присвоения кода, не
+  теряется. Старые дни без детализации отдают `shell_actions: []`, а не ошибку.
 - **Ответ `GET`** для пустого отчёта:
   `{"totals": {"steps": 0, "tokens": {"in": 0, "out": 0, "cacheRead": 0, "cacheWrite": 0}}, "by_category": [], "by_agent": [], "by_day": []}`.
 
@@ -1069,16 +1089,22 @@ DSH-смены (`usage_shifts`) в отчёт не входят — у них с
 | `404` | `Проект не найден` | проекта нет или он мягко удалён — раньше проверок тела |
 | `422` | `Дата указывается как ГГГГ-ММ-ДД, например 2026-11-05` | `spent_on` не строка `ГГГГ-ММ-ДД` или такой даты нет |
 | `422` | `Разбивка должна быть списком строк` | `items` отсутствует или не массив |
-| `422` | `Слишком много строк разбивки` | больше 200 строк в одном снимке |
+| `422` | `Слишком много строк разбивки` | больше 200 строк в `items` |
 | `422` | `Строка разбивки должна быть объектом` | элемент `items` не объект |
-| `422` | `Укажите агента строки разбивки` | `agent` пуст, отсутствует или не строка с непустым значением |
-| `422` | `Код агента: латиница, цифры и дефис` | `agent` не слаг |
-| `422` | `Код агента длиннее 50 символов` | `agent` длиннее 50 символов |
+| `422` | `Укажите агента строки разбивки` | `agent` строки `items` пуст, отсутствует или не строка с непустым значением |
+| `422` | `Код агента: латиница, цифры и дефис` | `agent` в `items` или `shell_actions` не слаг |
+| `422` | `Код агента длиннее 50 символов` | `agent` в `items` или `shell_actions` длиннее 50 символов |
 | `422` | `Неизвестная категория действия` | `category` не из `ACTION_CATEGORIES` |
-| `422` | `Количество шагов указывается целым неотрицательным числом` | `steps` не целое, меньше 0 или больше 1 000 000 |
-| `422` | `Количество токенов указывается целым неотрицательным числом` | пропуск или формат любого из четырёх количеств |
-| `422` | `Укажите хотя бы одно количество токенов` | нет блока `tokens`, все поля пусты или все четыре нуля |
-| `422` | `Строки разбивки повторяются` | две строки с одинаковой парой `(agent, category)` |
+| `422` | `Количество шагов указывается целым неотрицательным числом` | `steps` в `items` или `shell_actions` не целое, меньше 0 или больше 1 000 000 |
+| `422` | `Количество токенов указывается целым неотрицательным числом` | пропуск или формат любого из четырёх количеств в `items` или `shell_actions` |
+| `422` | `Укажите хотя бы одно количество токенов` | нет блока `tokens`, все поля пусты или все четыре нуля в `items` или `shell_actions` |
+| `422` | `Строки разбивки повторяются` | две строки `items` с одинаковой парой `(agent, category)` |
+| `422` | `Разбивка shell должна быть списком строк` | `shell_actions` не `null` и не массив |
+| `422` | `Слишком много строк разбивки shell` | больше 200 строк в `shell_actions` |
+| `422` | `Строка разбивки shell должна быть объектом` | элемент `shell_actions` не объект |
+| `422` | `Укажите агента строки разбивки` | `agent` строки `shell_actions` пуст, отсутствует или не строка с непустым значением |
+| `422` | `Неизвестный вид shell-действия` | `action` не из `SHELL_ACTIONS` |
+| `422` | `Строки разбивки shell повторяются` | две строки `shell_actions` с одинаковой парой `(agent, action)` |
 | `422` | `Дата периода указывается как ГГГГ-ММ-ДД, например 2026-11-05` | `from`/`to` у `GET` не по формату |
 | `422` | `Начало периода позже конца` | у `GET` `from` больше `to` |
 
@@ -2124,26 +2150,42 @@ docker-compose -p workflow-agent up -d --build web
   цветом `--muted-rail`, как соседняя подпись: на фоне `--band` это 4,77:1 при 12 px, то
   есть проходит WCAG AA. Прежний `--muted-2` давал 2,47:1 и ловился axe как
   `color-contrast`.
-- **Карточка «Куда идёт расход» (#141)** — вторая карточка панели вкладки под журналом
-  (`.tab-stack`, gap 1.25rem), живёт отдельно от журнала. Шапка: «Куда идёт расход» и
-  подпись «OpenCode · по категориям действий · за всё время» / «… · за выбранный период»
-  (период активен, если задана хотя бы одна граница фильтра). Готовое состояние — итог
-  «Токенов» (`usage-report-total`, сумма четырёх счётчиков `totals.tokens`) и «Шагов»
-  (`usage-report-steps`), пояснение «Токены, не деньги…», таблица «По категориям действий»
-  с русскими метками (`research` — «Поиск и чтение файлов», `edit` — «Правка файлов»,
-  `shell` — «Команды shell», `github` — «GitHub», `skill` — «Скиллы», `web` —
-  «Интернет», `subagent` — «Субагенты», `answer` — «Ответы и рассуждения», `other` —
-  «Прочее») и полосой доли, затем две колонки — «По агентам» (`AgentBadge` для кодов из
-  `GET /api/agents`, иначе моноширинный код `.source-code`) и «По дням». Долю фронт только
-  переводит в проценты (`share * 100`, один знак, запятая и пробел: `57,2 %`), свои суммы
-  и пересчёты он не делает; числа — `formatTokens`, даты — `formatSpentOn`. Ошибка
-  отчёта показывается дословно в `usage-report-error` с `usage-report-retry`, журнал при
-  этом остаётся на месте; «Повторить» перечитывает только отчёт. Загрузка — `Загрузка…`
-  (`usage-report-state`, `aria-live="polite"`), пусто без фильтра — «Пока нет разбивки по
-  категориям», с фильтром — «За выбранный период разбивки нет» (`usage-report-empty`).
-  На ≤ 900 px блоки агентов и дней встают в одну колонку, строки перестраиваются в две
-  линии с подписями «шаги»/«токены», полоса доли — на всю ширину; на 375 px
-  горизонтальной прокрутки нет. Макет — `mockups/141/`, заметки — `mockups/141/notes.md`.
+- **Карточка «Куда идёт расход» (#141, #143)** — вторая карточка панели вкладки под
+  журналом (`.tab-stack`, gap 1.25rem), живёт отдельно от журнала. Шапка: «Куда идёт
+  расход» и подпись «OpenCode · по категориям действий · за всё время» / «… · за
+  выбранный период» (период активен, если задана хотя бы одна граница фильтра). Готовое
+  состояние — итог «Токенов» (`usage-report-total`, сумма четырёх счётчиков
+  `totals.tokens`), «Шагов» (`usage-report-steps`) и четыре счётчика токенов с подписями
+  «Вход», «Выход», «Кэш-чтение», «Кэш-запись» (`usage-report-total-in`, `-out`,
+  `-cache-read`, `-cache-write`), пояснение «Токены, не деньги…». Блок «По категориям
+  действий» остаётся общим и с прежней группировкой: русские метки (`research` — «Поиск и
+  чтение файлов», `edit` — «Правка файлов», `shell` — «Команды shell», `github` —
+  «GitHub», `skill` — «Скиллы», `web` — «Интернет», `subagent` — «Субагенты», `answer` —
+  «Ответы и рассуждения», `other` — «Прочее»), шаги, сумма токенов, доля с полосой и
+  четыре счётчика (`usage-report-category-in`, …). Блок «По агентам» — раскрывающиеся
+  группы `<details>`/`<summary>` (`usage-report-agent` на контейнере,
+  `usage-report-agent-toggle` на `summary`), по умолчанию все свёрнуты, можно открыть
+  несколько. В шапке группы — агент (`AgentBadge` для кодов из `GET /api/agents`, иначе
+  моноширинный код `.source-code`), шаги, сумма токенов, доля и четыре счётчика
+  (`usage-report-agent-in`, …). Внутри — «Категории агента» (строки `by_category`:
+  метка категории, шаги, сумма, доля и четыре счётчика — `usage-report-agent-category`,
+  `…-name`, `…-steps`, `…-tokens`, `…-share`, `…-in`, …) и «Детализация shell» (строки
+  `shell_actions`: `read` — «Чтение», `write` — «Запись», `utility` — «Вызов утилиты»,
+  `other` — «Прочее», незнакомый ключ показывается как есть; `usage-report-shell-action`,
+  `…-name`, `…-steps`, `…-tokens`, `…-share`, `…-in`, …). Если у агента есть категория
+  `shell`, а `shell_actions` пуст — под категориями строка «Детализации shell пока нет»
+  (`usage-report-shell-empty`); если нет ни shell-действий, ни категории `shell` — блок не
+  показывается. Блок «По дням» — дата, шаги, сумма токенов и четыре счётчика
+  (`usage-report-day-in`, …). Долю фронт только переводит в проценты (`share * 100`, один
+  знак, запятая и пробел: `57,2 %`), свои суммы долей и пересчёты он не делает; числа —
+  `formatTokens`, даты — `formatSpentOn`. Ошибка отчёта показывается дословно в
+  `usage-report-error` с `usage-report-retry`, журнал при этом остаётся на месте;
+  «Повторить» перечитывает только отчёт. Загрузка — `Загрузка…` (`usage-report-state`,
+  `aria-live="polite"`), пусто без фильтра — «Пока нет разбивки по категориям», с
+  фильтром — «За выбранный период разбивки нет» (`usage-report-empty`). На ≤ 1000 px
+  строки перестраиваются в две линии с подписями «шаги»/«токены», четыре счётчика встают
+  сеткой 2×2, длинные метки и «Вызов утилиты» переносятся; на 375 px горизонтальной
+  прокрутки нет. Макет — `mockups/143/`, заметки — `mockups/143/notes.md`.
 
 | Что видно | Когда |
 |---|---|
@@ -2190,12 +2232,28 @@ docker-compose -p workflow-agent up -d --build web
 `prices-form-price-cache-write`, `prices-form-submit`, `prices-form-cancel`,
 `prices-form-error`. Карточка отчёта: `usage-report`, `usage-report-state`,
 `usage-report-error`, `usage-report-retry`, `usage-report-empty`, `usage-report-total`,
-`usage-report-steps`, `usage-report-category`, `usage-report-category-name`,
-`usage-report-category-steps`, `usage-report-category-tokens`,
-`usage-report-category-share`, `usage-report-agent`, `usage-report-agent-name`,
+`usage-report-total-in`, `usage-report-total-out`, `usage-report-total-cache-read`,
+`usage-report-total-cache-write`, `usage-report-steps`, `usage-report-category`,
+`usage-report-category-name`, `usage-report-category-steps`,
+`usage-report-category-tokens`, `usage-report-category-share`,
+`usage-report-category-in`, `usage-report-category-out`,
+`usage-report-category-cache-read`, `usage-report-category-cache-write`,
+`usage-report-agent`, `usage-report-agent-toggle`, `usage-report-agent-name`,
 `usage-report-agent-steps`, `usage-report-agent-tokens`, `usage-report-agent-share`,
+`usage-report-agent-in`, `usage-report-agent-out`, `usage-report-agent-cache-read`,
+`usage-report-agent-cache-write`, `usage-report-agent-category`,
+`usage-report-agent-category-name`, `usage-report-agent-category-steps`,
+`usage-report-agent-category-tokens`, `usage-report-agent-category-share`,
+`usage-report-agent-category-in`, `usage-report-agent-category-out`,
+`usage-report-agent-category-cache-read`, `usage-report-agent-category-cache-write`,
+`usage-report-shell-action`, `usage-report-shell-action-name`,
+`usage-report-shell-action-steps`, `usage-report-shell-action-tokens`,
+`usage-report-shell-action-share`, `usage-report-shell-action-in`,
+`usage-report-shell-action-out`, `usage-report-shell-action-cache-read`,
+`usage-report-shell-action-cache-write`, `usage-report-shell-empty`,
 `usage-report-day`, `usage-report-day-date`, `usage-report-day-steps`,
-`usage-report-day-tokens`.
+`usage-report-day-tokens`, `usage-report-day-in`, `usage-report-day-out`,
+`usage-report-day-cache-read`, `usage-report-day-cache-write`.
 
 Кнопка строки смены подписана видимым «Сессии», и доступное имя начинается с этого же
 слова (`Сессии смены 19 ноя 2026 с 09:00 до 17:00`): видимая подпись входит в доступное имя
@@ -2345,8 +2403,23 @@ overflow` на вводе, который валидаторы считают д
 `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`), индекс `ix_usage_actions_project_ref`
 и уникальный индекс `uq_usage_actions_day_agent_category` на
 `(project_ref, spent_on, agent, category)`. Ревизия аддитивная, `down_revision =
-"0022_models"`, head в `alembic heads` один — `0023_usage_actions`. Существующие
-таблицы и данные она не трогает. Её `downgrade` снимает оба индекса и таблицу:
-**теряется** вся накопленная разбивка — заново она приходит только с момента установки
-сборщика (бэкфилла истории нет).
+"0022_models"`; за ней идёт `0024_usage_shell_actions`. Существующие таблицы и данные
+она не трогает. Её `downgrade` снимает оба индекса и таблицу: **теряется** вся
+накопленная разбивка — заново она приходит только с момента установки сборщика
+(бэкфилла истории нет).
+
+`0024_usage_shell_actions` — детализация shell-действий отчёта «Куда идёт расход»:
+создаёт таблицу `usage_shell_actions` (`id`, `project_ref VARCHAR(64)` без внешнего
+ключа, как у `usage_actions`, `spent_on DATE`, `agent VARCHAR(50)`, `action VARCHAR(20)`,
+`steps INTEGER NOT NULL DEFAULT 0`, четыре счётчика `BIGINT NOT NULL DEFAULT 0`,
+`created_at TIMESTAMPTZ NOT NULL DEFAULT now()`), индекс
+`ix_usage_shell_actions_project_ref` и уникальный индекс
+`uq_usage_shell_actions_day_agent_action` на `(project_ref, spent_on, agent, action)`.
+Ревизия аддитивная и обратимая, `down_revision = "0023_usage_actions"`, head в
+`alembic heads` один — `0024_usage_shell_actions`. Существующие таблицы, в том числе
+`usage_actions`, и данные она не трогает; полные строки команд в ней не хранятся — только
+класс `action` из `SHELL_ACTIONS` (`read`, `write`, `utility`, `other`). Её `downgrade`
+снимает оба индекса и таблицу: **теряется** накопленная детализация shell — заново она
+приходит только с обновления сборщика (сегодня/вчера переотправляются сами, более старые
+дни — вручную через `--day`).
 

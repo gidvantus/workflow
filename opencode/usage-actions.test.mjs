@@ -11,6 +11,7 @@ import path from 'node:path'
 import {
   agentSlug,
   messageTokens,
+  shellAction,
   stepCategory,
   tick,
   toolCategory,
@@ -38,10 +39,16 @@ function step(agent, created, toolNames, tokenObj) {
     time: { created },
     tokens: tokenObj,
     content: [
-      ...(toolNames || []).map((name) => ({ type: 'tool', name })),
+      ...(toolNames || []).map((name) => (
+        typeof name === 'string' ? { type: 'tool', name } : name
+      )),
       { type: 'text', text: 'готово' },
     ],
   }
+}
+
+function shellTool(command, name = 'shell') {
+  return { type: 'tool', name, state: { input: { command } } }
 }
 
 function session(id, projectID, messages, updated) {
@@ -179,6 +186,7 @@ test('тик: сегодня и вчера по локальному дню, ш�
         tokens: { in: 1, out: 0, cacheRead: 0, cacheWrite: 0 },
       },
     ],
+    shell_actions: [],
   })
   assert.deepEqual(today.body, {
     spent_on: '2026-12-28',
@@ -190,10 +198,11 @@ test('тик: сегодня и вчера по локальному дню, ш�
         tokens: { in: 14, out: 5, cacheRead: 100, cacheWrite: 7 },
       },
     ],
+    shell_actions: [],
   })
 
   const saved = readState(state)
-  assert.equal(saved.version, 1)
+  assert.equal(saved.version, 2)
   assert.deepEqual(Object.keys(saved.sent).sort(), ['2026-12-27', '2026-12-28'])
   for (const dayItem of result.days) {
     for (const project of dayItem.projects) {
@@ -362,6 +371,7 @@ test('тик: dry-run показывает снимки, но не шлёт и �
         tokens: { in: 10, out: 5, cacheRead: 100, cacheWrite: 7 },
       },
     ],
+    shell_actions: [],
   })
   assert.equal(fs.existsSync(state), false)
 })
@@ -402,7 +412,7 @@ test('тик: --day обрабатывает ровно один день, кр�
 test('тик: старые дни отпечатков (> 14) чистятся, свежие остаются', async () => {
   const state = statePath()
   fs.writeFileSync(state, JSON.stringify({
-    version: 1,
+    version: 2,
     sent: {
       '2026-12-13': { 5: 'старый' },
       '2026-12-14': { 5: 'граница' },
@@ -421,7 +431,7 @@ test('тик: старые дни отпечатков (> 14) чистятся, 
   })
 
   const saved = readState(state)
-  assert.equal(saved.version, 1)
+  assert.equal(saved.version, 2)
   assert.equal(saved.sent['2026-12-13'], undefined)
   assert.deepEqual(saved.sent['2026-12-14'], { 5: 'граница' })
   assert.deepEqual(saved.sent['2026-12-20'], { 5: 'свежий' })
@@ -505,5 +515,217 @@ test('тик: дефолтные HTTP-зависимости шлют X-Registry
         tokens: { in: 10, out: 5, cacheRead: 100, cacheWrite: 7 },
       },
     ],
+    shell_actions: [],
   })
+})
+
+test('shellAction: чтение, запись, утилита, прочее — по первому сегменту команды', () => {
+  const cases = [
+    ['Get-Content app/README.md -TotalCount 40', 'read'],
+    ['cd repo; Select-String -Path src/*.ts -Pattern foo', 'read'],
+    ['$t = Get-ChildItem src -Recurse', 'read'],
+    ["cd repo; Add-Content -Path notes.md -Value 'x'", 'write'],
+    ['New-Item -ItemType Directory -Force out | Out-Null', 'write'],
+    ['Copy-Item .env.example .env -Force', 'write'],
+    ['cd repo; git status --short', 'utility'],
+    ["$env:X = '1'; node script.mjs", 'utility'],
+    ['Start-Sleep -Seconds 2; docker compose -p x up -d', 'utility'],
+    ['$OutputEncoding = [Console]::OutputEncoding; npx vitest run', 'utility'],
+    ['cd repo', 'other'],
+    ['$x = 1', 'other'],
+    ["Write-Output 'готово'", 'other'],
+    ['', 'other'],
+    [undefined, 'other'],
+    ["if (Test-Path x) { Write-Output 'да' }", 'other'],
+    [String.raw`C:\Windows\System32\Get-Content.exe app/README.md`, 'read'],
+    ['./tools/git.exe status --short', 'utility'],
+    ["& 'Get-Content' app/README.md", 'read'],
+  ]
+  for (const [command, expected] of cases) {
+    assert.equal(shellAction(command), expected, String(command))
+  }
+})
+
+test('тик: shell_actions по первому shell-вызову шага и инвариант сумм', async () => {
+  const state = statePath()
+  const { deps, posts } = fake([
+    session('s1', 'pid', [
+      step('Build', at(2026, 12, 28, 10), [
+        shellTool('Get-Content app/README.md'),
+        shellTool('git status --short'),
+      ], tokens(10, 2, 0, 5, 3)),
+      step('Build', at(2026, 12, 28, 11), [shellTool('Set-Content a.txt x', 'bash')], tokens(20)),
+      step('Build', at(2026, 12, 28, 12), [
+        { type: 'tool', name: 'read' },
+        shellTool('Copy-Item a.txt b.txt'),
+      ], tokens(30)),
+      step('Build', at(2026, 12, 28, 13), [{ type: 'tool', name: 'shell' }], tokens(40)),
+      step('Build', at(2026, 12, 28, 14), [shellTool("Write-Output 'x'")], tokens(7)),
+      step('Plan', at(2026, 12, 28, 15), [shellTool('git status --short')], tokens(5)),
+    ]),
+  ])
+
+  const result = await tick({
+    state,
+    now: new Date(2026, 11, 28, 16, 0),
+    settings: SETTINGS,
+    deps,
+  })
+
+  assert.equal(result.error, null)
+  assert.equal(posts.length, 1)
+  const body = posts[0].body
+  assert.deepEqual(body.items, [
+    {
+      agent: 'build',
+      category: 'research',
+      steps: 1,
+      tokens: { in: 30, out: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    {
+      agent: 'build',
+      category: 'shell',
+      steps: 4,
+      tokens: { in: 77, out: 2, cacheRead: 5, cacheWrite: 3 },
+    },
+    {
+      agent: 'plan',
+      category: 'shell',
+      steps: 1,
+      tokens: { in: 5, out: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+  ])
+  assert.deepEqual(body.shell_actions, [
+    {
+      agent: 'build',
+      action: 'other',
+      steps: 2,
+      tokens: { in: 47, out: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    {
+      agent: 'build',
+      action: 'read',
+      steps: 1,
+      tokens: { in: 10, out: 2, cacheRead: 5, cacheWrite: 3 },
+    },
+    {
+      agent: 'build',
+      action: 'write',
+      steps: 1,
+      tokens: { in: 20, out: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    {
+      agent: 'plan',
+      action: 'utility',
+      steps: 1,
+      tokens: { in: 5, out: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+  ])
+
+  // Инвариант сборщика: сумма shell_actions по агенту равна его строке shell в items.
+  for (const agent of ['build', 'plan']) {
+    const shellItem = body.items.find((item) => item.agent === agent && item.category === 'shell')
+    const rows = body.shell_actions.filter((row) => row.agent === agent)
+    assert.equal(rows.reduce((sum, row) => sum + row.steps, 0), shellItem.steps)
+    for (const key of ['in', 'out', 'cacheRead', 'cacheWrite']) {
+      assert.equal(
+        rows.reduce((sum, row) => sum + row.tokens[key], 0),
+        shellItem.tokens[key],
+        agent + ' ' + key,
+      )
+    }
+  }
+})
+
+test('тик: изменение shell_actions при тех же items переотправляет день', async () => {
+  const state = statePath()
+  const tool = shellTool('git status --short')
+  const message = step('build', at(2026, 12, 28, 10), [tool], tokens(10))
+  const { deps, posts } = fake([session('s1', 'pid', [message])])
+
+  const first = await tick({
+    state,
+    now: new Date(2026, 11, 28, 12, 0),
+    settings: SETTINGS,
+    deps,
+  })
+  assert.equal(first.days[1].projects[0].status, 'sent')
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].body.shell_actions[0].action, 'utility')
+
+  tool.state.input.command = 'Get-Content app/README.md'
+  const second = await tick({
+    state,
+    now: new Date(2026, 11, 28, 12, 5),
+    settings: SETTINGS,
+    deps,
+  })
+  assert.equal(second.days[1].projects[0].status, 'sent')
+  assert.equal(posts.length, 2)
+  assert.deepEqual(posts[1].body.items, posts[0].body.items)
+  assert.equal(posts[1].body.shell_actions[0].action, 'read')
+
+  const third = await tick({
+    state,
+    now: new Date(2026, 11, 28, 12, 10),
+    settings: SETTINGS,
+    deps,
+  })
+  assert.equal(third.days[1].projects[0].status, 'unchanged')
+  assert.equal(posts.length, 2)
+})
+
+test('тик: состояние версии 1 приводит к переотправке и записывает версию 2', async () => {
+  const state = statePath()
+  const { deps, posts } = fake([
+    session('s1', 'pid', [step('build', at(2026, 12, 28, 10), ['read'], tokens(10))]),
+  ])
+  const options = {
+    state,
+    now: new Date(2026, 11, 28, 12, 0),
+    settings: SETTINGS,
+    deps,
+  }
+
+  await tick(options)
+  assert.equal(posts.length, 1)
+  const saved = readState(state)
+  assert.equal(saved.version, 2)
+  fs.writeFileSync(state, JSON.stringify({ version: 1, sent: saved.sent }))
+
+  const resent = await tick(options)
+  assert.equal(resent.days[1].projects[0].status, 'sent')
+  assert.equal(posts.length, 2)
+  assert.equal(readState(state).version, 2)
+})
+
+test('тик: dry-run показывает shell_actions и не пишет состояние', async () => {
+  const state = statePath()
+  const { deps, posts } = fake([
+    session('s1', 'pid', [
+      step('build', at(2026, 12, 28, 10), [
+        shellTool('Get-Content app/README.md'),
+      ], tokens(10)),
+    ]),
+  ])
+
+  const result = await tick({
+    state,
+    now: new Date(2026, 11, 28, 12, 0),
+    settings: SETTINGS,
+    deps,
+    dryRun: true,
+  })
+
+  assert.equal(posts.length, 0)
+  const snapshot = result.days[1].projects[0].snapshot
+  assert.deepEqual(snapshot.shell_actions, [
+    {
+      agent: 'build',
+      action: 'read',
+      steps: 1,
+      tokens: { in: 10, out: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+  ])
+  assert.equal(fs.existsSync(state), false)
 })

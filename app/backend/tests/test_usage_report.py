@@ -27,6 +27,7 @@ from app.api.expenses import (
 )
 from app.config import Settings, get_settings
 from app.models.usage_action import UsageAction
+from app.models.usage_shell_action import SHELL_ACTIONS, UsageShellAction
 
 TOKEN = "stand-token"
 AUTH = {"X-Registry-Token": TOKEN}
@@ -109,12 +110,42 @@ def _row(
 _MISSING: Any = object()
 
 
-def _body(spent_on: Any = "2026-12-28", items: Any = None) -> dict[str, Any]:
+def _shell_row(
+    *,
+    agent: Any = "build",
+    action: Any = "utility",
+    steps: Any = 1,
+    tokens: Any = None,
+    **overrides: Any,
+) -> dict[str, Any]:
+    """Строка детализации shell: поля можно подменять, удаление — через sentinel."""
+    row: dict[str, Any] = {
+        "agent": agent,
+        "action": action,
+        "steps": steps,
+        "tokens": _tokens() if tokens is None else tokens,
+    }
+    for key, value in overrides.items():
+        if value is _MISSING:
+            row.pop(key, None)
+        else:
+            row[key] = value
+    return row
+
+
+def _body(
+    spent_on: Any = "2026-12-28",
+    items: Any = None,
+    shell_actions: Any = _MISSING,
+) -> dict[str, Any]:
     """Тело снимка суток."""
-    return {
+    body: dict[str, Any] = {
         "spent_on": spent_on,
         "items": [_row()] if items is None else items,
     }
+    if shell_actions is not _MISSING:
+        body["shell_actions"] = shell_actions
+    return body
 
 
 def _post(
@@ -123,9 +154,10 @@ def _post(
     *,
     spent_on: str = "2026-12-28",
     items: list[dict[str, Any]] | None = None,
+    shell_actions: Any = _MISSING,
 ) -> Any:
     """Отправить снимок суток под токеном."""
-    body = _body(spent_on=spent_on, items=items)
+    body = _body(spent_on=spent_on, items=items, shell_actions=shell_actions)
     return machine.post(
         f"/api/projects/{project_id}/usage-actions",
         json=body,
@@ -139,8 +171,15 @@ def _post_ok(
     *,
     spent_on: str = "2026-12-28",
     items: list[dict[str, Any]] | None = None,
+    shell_actions: Any = _MISSING,
 ) -> dict[str, Any]:
-    response = _post(machine, project_id, spent_on=spent_on, items=items)
+    response = _post(
+        machine,
+        project_id,
+        spent_on=spent_on,
+        items=items,
+        shell_actions=shell_actions,
+    )
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
     return body
@@ -418,6 +457,7 @@ def test_post_returns_sums_and_replaces_snapshot(client: TestClient, machine: Te
         "items": 2,
         "steps": 3,
         "tokens": {"in": 150, "out": 10, "cacheRead": 5, "cacheWrite": 0},
+        "shell_actions": {"items": 0, "steps": 0, "tokens": dict(ZERO_TOKENS)},
     }
 
     second = _post_ok(
@@ -431,6 +471,7 @@ def test_post_returns_sums_and_replaces_snapshot(client: TestClient, machine: Te
         "items": 1,
         "steps": 4,
         "tokens": {"in": 7, "out": 3, "cacheRead": 0, "cacheWrite": 0},
+        "shell_actions": {"items": 0, "steps": 0, "tokens": dict(ZERO_TOKENS)},
     }
 
     report = _report(client, project["id"])
@@ -454,6 +495,7 @@ def test_post_empty_items_clears_day(client: TestClient, machine: TestClient) ->
         "items": 0,
         "steps": 0,
         "tokens": dict(ZERO_TOKENS),
+        "shell_actions": {"items": 0, "steps": 0, "tokens": dict(ZERO_TOKENS)},
     }
     assert _report(client, project["id"]) == _empty_report()
 
@@ -592,12 +634,36 @@ def test_get_totals_shares_and_order(client: TestClient, machine: TestClient) ->
             "steps": 3,
             "tokens": {"in": 550, "out": 130, "cacheRead": 90, "cacheWrite": 30},
             "share": 0.5333,
+            "by_category": [
+                {
+                    "category": "research",
+                    "steps": 2,
+                    "tokens": {"in": 400, "out": 100, "cacheRead": 80, "cacheWrite": 20},
+                    "share": 0.75,
+                },
+                {
+                    "category": "edit",
+                    "steps": 1,
+                    "tokens": {"in": 150, "out": 30, "cacheRead": 10, "cacheWrite": 10},
+                    "share": 0.25,
+                },
+            ],
+            "shell_actions": [],
         },
         {
             "agent": "plan",
             "steps": 6,
             "tokens": {"in": 400, "out": 140, "cacheRead": 130, "cacheWrite": 30},
             "share": 0.4667,
+            "by_category": [
+                {
+                    "category": "research",
+                    "steps": 6,
+                    "tokens": {"in": 400, "out": 140, "cacheRead": 130, "cacheWrite": 30},
+                    "share": 1.0,
+                },
+            ],
+            "shell_actions": [],
         },
     ]
     assert report["by_day"] == [
@@ -698,6 +764,565 @@ def test_get_filter_period_inclusive(client: TestClient, machine: TestClient) ->
     one_day = _report(client, project["id"], from_date="2026-12-02", to_date="2026-12-02")
     assert [row["spent_on"] for row in one_day["by_day"]] == ["2026-12-02"]
     assert one_day["totals"]["steps"] == 1
+
+
+# ── Детализация shell: приём, замена и отказы ───────────────────────────────
+
+
+def test_post_with_shell_actions_saves_and_returns_sums(
+    client: TestClient, machine: TestClient
+) -> None:
+    """`POST` с `shell_actions` сохраняет обе таблицы и возвращает отдельные суммы."""
+    project = _create_project(client)
+    items = [
+        _row(
+            agent="build",
+            category="shell",
+            steps=3,
+            tokens=_tokens(in_=300, out=30, cacheRead=20, cacheWrite=10),
+        ),
+        _row(agent="build", category="research", steps=1, tokens=_tokens(in_=100)),
+    ]
+    shell_actions = [
+        _shell_row(
+            agent="build",
+            action="read",
+            steps=2,
+            tokens=_tokens(in_=200, out=20, cacheRead=10, cacheWrite=10),
+        ),
+        _shell_row(
+            agent="build",
+            action="utility",
+            steps=1,
+            tokens=_tokens(in_=100, out=10, cacheRead=10, cacheWrite=0),
+        ),
+    ]
+    response = _post_ok(
+        machine,
+        project["id"],
+        spent_on="2026-12-28",
+        items=items,
+        shell_actions=shell_actions,
+    )
+    assert response == {
+        "spent_on": "2026-12-28",
+        "items": 2,
+        "steps": 4,
+        "tokens": {"in": 400, "out": 30, "cacheRead": 20, "cacheWrite": 10},
+        "shell_actions": {
+            "items": 2,
+            "steps": 3,
+            "tokens": {"in": 300, "out": 30, "cacheRead": 20, "cacheWrite": 10},
+        },
+    }
+
+    report = _report(client, project["id"])
+    assert report["totals"] == {
+        "steps": 4,
+        "tokens": {"in": 400, "out": 30, "cacheRead": 20, "cacheWrite": 10},
+    }
+    assert report["by_agent"] == [
+        {
+            "agent": "build",
+            "steps": 4,
+            "tokens": {"in": 400, "out": 30, "cacheRead": 20, "cacheWrite": 10},
+            "share": 1.0,
+            "by_category": [
+                {
+                    "category": "shell",
+                    "steps": 3,
+                    "tokens": {"in": 300, "out": 30, "cacheRead": 20, "cacheWrite": 10},
+                    "share": 0.7826,
+                },
+                {
+                    "category": "research",
+                    "steps": 1,
+                    "tokens": {"in": 100, "out": 0, "cacheRead": 0, "cacheWrite": 0},
+                    "share": 0.2174,
+                },
+            ],
+            "shell_actions": [
+                {
+                    "action": "read",
+                    "steps": 2,
+                    "tokens": {"in": 200, "out": 20, "cacheRead": 10, "cacheWrite": 10},
+                    "share": 0.6667,
+                },
+                {
+                    "action": "utility",
+                    "steps": 1,
+                    "tokens": {"in": 100, "out": 10, "cacheRead": 10, "cacheWrite": 0},
+                    "share": 0.3333,
+                },
+            ],
+        }
+    ]
+    assert report["by_day"] == [
+        {
+            "spent_on": "2026-12-28",
+            "steps": 4,
+            "tokens": {"in": 400, "out": 30, "cacheRead": 20, "cacheWrite": 10},
+        }
+    ]
+
+
+def test_post_accepts_all_shell_actions(client: TestClient, machine: TestClient) -> None:
+    """Все четыре вида `SHELL_ACTIONS` — допустимые строки детализации."""
+    project = _create_project(client)
+    rows = [
+        _shell_row(agent="build", action=action, steps=1, tokens=_tokens(in_=index + 1))
+        for index, action in enumerate(SHELL_ACTIONS)
+    ]
+    body = _post_ok(
+        machine,
+        project["id"],
+        items=[_row(agent="build", category="shell", steps=4, tokens=_tokens(in_=10))],
+        shell_actions=rows,
+    )
+    assert body["shell_actions"] == {
+        "items": 4,
+        "steps": 4,
+        "tokens": {"in": 10, "out": 0, "cacheRead": 0, "cacheWrite": 0},
+    }
+
+
+def test_post_replaces_both_tables(client: TestClient, machine: TestClient) -> None:
+    """Повторный `POST` заменяет `usage_actions` и `usage_shell_actions` вместе."""
+    project = _create_project(client)
+    _post_ok(
+        machine,
+        project["id"],
+        spent_on="2026-12-28",
+        items=[_row(agent="build", category="shell", steps=2, tokens=_tokens(in_=20))],
+        shell_actions=[_shell_row(agent="build", action="read", steps=2, tokens=_tokens(in_=20))],
+    )
+    _post_ok(
+        machine,
+        project["id"],
+        spent_on="2026-12-28",
+        items=[_row(agent="build", category="shell", steps=1, tokens=_tokens(in_=5))],
+        shell_actions=[_shell_row(agent="build", action="write", steps=1, tokens=_tokens(in_=5))],
+    )
+    report = _report(client, project["id"])
+    assert report["totals"] == {
+        "steps": 1,
+        "tokens": {"in": 5, "out": 0, "cacheRead": 0, "cacheWrite": 0},
+    }
+    agent = report["by_agent"][0]
+    assert [row["action"] for row in agent["shell_actions"]] == ["write"]
+    assert agent["shell_actions"][0]["share"] == 1.0
+    assert [row["category"] for row in agent["by_category"]] == ["shell"]
+
+
+def test_post_without_or_empty_shell_actions_clears_details(
+    client: TestClient, machine: TestClient
+) -> None:
+    """Отсутствие, `null` и `[]` в `shell_actions` очищают детализацию дня, не трогая items."""
+    project = _create_project(client)
+    shell_items = [_row(agent="build", category="shell", steps=1, tokens=_tokens(in_=10))]
+    rows = [_shell_row(agent="build", action="read", steps=1, tokens=_tokens(in_=10))]
+
+    for clearing in (_MISSING, None, []):
+        _post_ok(machine, project["id"], items=shell_items, shell_actions=rows)
+        assert len(_report(client, project["id"])["by_agent"][0]["shell_actions"]) == 1
+        cleared = _post_ok(
+            machine,
+            project["id"],
+            items=shell_items,
+            shell_actions=clearing,
+        )
+        assert cleared["shell_actions"] == {
+            "items": 0,
+            "steps": 0,
+            "tokens": dict(ZERO_TOKENS),
+        }
+        report = _report(client, project["id"])
+        agent = report["by_agent"][0]
+        assert agent["shell_actions"] == []
+        assert [row["category"] for row in agent["by_category"]] == ["shell"]
+
+
+@pytest.mark.parametrize("shell_actions", ["строка", {}, 5, True])
+def test_post_shell_actions_not_list_refuses(
+    client: TestClient, machine: TestClient, shell_actions: Any
+) -> None:
+    project = _create_project(client)
+    response = _post(machine, project["id"], shell_actions=shell_actions)
+    assert response.status_code == 422
+    assert response.json()["detail"] == api.SHELL_ACTIONS_INVALID
+    assert _report(client, project["id"]) == _empty_report()
+
+
+def test_post_too_many_shell_actions_refuses(client: TestClient, machine: TestClient) -> None:
+    project = _create_project(client)
+    rows = [_shell_row(agent=f"agent-{index}", action="read") for index in range(201)]
+    response = _post(machine, project["id"], shell_actions=rows)
+    assert response.status_code == 422
+    assert response.json()["detail"] == api.TOO_MANY_SHELL_ACTIONS
+
+
+@pytest.mark.parametrize("row", [1, "строка", None, ["x"]])
+def test_post_shell_row_not_object_refuses(
+    client: TestClient, machine: TestClient, row: Any
+) -> None:
+    project = _create_project(client)
+    response = _post(machine, project["id"], shell_actions=[row])
+    assert response.status_code == 422
+    assert response.json()["detail"] == api.SHELL_ITEM_INVALID
+
+
+@pytest.mark.parametrize("agent", [_MISSING, None, "", "   "])
+def test_post_shell_agent_required_refuses(
+    client: TestClient, machine: TestClient, agent: Any
+) -> None:
+    project = _create_project(client)
+    row = _shell_row()
+    if agent is _MISSING:
+        row.pop("agent")
+    else:
+        row["agent"] = agent
+    response = _post(machine, project["id"], shell_actions=[row])
+    assert response.status_code == 422
+    assert response.json()["detail"] == api.SHELL_AGENT_REQUIRED
+
+
+@pytest.mark.parametrize(
+    ("agent", "detail"),
+    [
+        ("Build", "Код агента: латиница, цифры и дефис"),
+        ("build_agent", "Код агента: латиница, цифры и дефис"),
+        ("строитель", "Код агента: латиница, цифры и дефис"),
+        (123, "Код агента: латиница, цифры и дефис"),
+        ("a" * 51, "Код агента длиннее 50 символов"),
+    ],
+)
+def test_post_shell_agent_format_refuses(
+    client: TestClient, machine: TestClient, agent: Any, detail: str
+) -> None:
+    project = _create_project(client)
+    response = _post(machine, project["id"], shell_actions=[_shell_row(agent=agent)])
+    assert response.status_code == 422
+    assert response.json()["detail"] == detail
+
+
+@pytest.mark.parametrize("action", [_MISSING, None, "unknown", "READ", 5, True])
+def test_post_unknown_shell_action_refuses(
+    client: TestClient, machine: TestClient, action: Any
+) -> None:
+    project = _create_project(client)
+    row = _shell_row()
+    if action is _MISSING:
+        row.pop("action")
+    else:
+        row["action"] = action
+    response = _post(machine, project["id"], shell_actions=[row])
+    assert response.status_code == 422
+    assert response.json()["detail"] == api.SHELL_ACTION_UNKNOWN
+
+
+@pytest.mark.parametrize("steps", [_MISSING, None, -1, 1_000_001, 12.5, "abc", True])
+def test_post_shell_bad_steps_refuses(client: TestClient, machine: TestClient, steps: Any) -> None:
+    project = _create_project(client)
+    row = _shell_row()
+    if steps is _MISSING:
+        row.pop("steps")
+    else:
+        row["steps"] = steps
+    response = _post(machine, project["id"], shell_actions=[row])
+    assert response.status_code == 422
+    assert response.json()["detail"] == api.STEPS_INVALID
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        _MISSING,
+        None,
+        {},
+        {"in": None, "out": None, "cacheRead": None, "cacheWrite": None},
+        {"in": 0, "out": 0, "cacheRead": 0, "cacheWrite": 0},
+    ],
+)
+def test_post_shell_missing_or_zero_tokens_refuses(
+    client: TestClient, machine: TestClient, tokens: Any
+) -> None:
+    project = _create_project(client)
+    row = _shell_row()
+    if tokens is _MISSING:
+        row.pop("tokens")
+    else:
+        row["tokens"] = tokens
+    response = _post(machine, project["id"], shell_actions=[row])
+    assert response.status_code == 422
+    assert response.json()["detail"] == NO_TOKENS
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        "не блок",
+        [1, 2],
+        {"in": 5},
+        {"in": "abc", "out": 0, "cacheRead": 0, "cacheWrite": 0},
+        {"in": 12.5, "out": 0, "cacheRead": 0, "cacheWrite": 0},
+        {"in": True, "out": 0, "cacheRead": 0, "cacheWrite": 0},
+        {"in": None, "out": 1, "cacheRead": 0, "cacheWrite": 0},
+    ],
+)
+def test_post_shell_bad_tokens_refuses(
+    client: TestClient, machine: TestClient, tokens: Any
+) -> None:
+    project = _create_project(client)
+    response = _post(machine, project["id"], shell_actions=[_shell_row(tokens=tokens)])
+    assert response.status_code == 422
+    assert response.json()["detail"] == TOKENS_INVALID
+
+
+def test_post_duplicate_shell_agent_action_refuses(client: TestClient, machine: TestClient) -> None:
+    project = _create_project(client)
+    response = _post(
+        machine,
+        project["id"],
+        shell_actions=[
+            _shell_row(agent="build", action="read"),
+            _shell_row(agent=" build ", action="read"),
+        ],
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == api.DUPLICATE_SHELL_ACTIONS
+
+
+def test_post_shell_errors_after_date_items_and_project_checks(
+    client: TestClient, machine: TestClient
+) -> None:
+    """Порядок: `404`, `spent_on`, `items`, и только затем `shell_actions`."""
+    project = _create_project(client)
+    bad_shell = "мусор"
+    date_first = machine.post(
+        f"/api/projects/{project['id']}/usage-actions",
+        json={"spent_on": "05.11.2026", "items": "мусор", "shell_actions": bad_shell},
+        headers=AUTH,
+    )
+    assert date_first.status_code == 422
+    assert date_first.json()["detail"] == SPENT_ON_INVALID
+
+    items_first = machine.post(
+        f"/api/projects/{project['id']}/usage-actions",
+        json={
+            "spent_on": "2026-12-28",
+            "items": [_row(category="unknown")],
+            "shell_actions": bad_shell,
+        },
+        headers=AUTH,
+    )
+    assert items_first.status_code == 422
+    assert items_first.json()["detail"] == api.CATEGORY_UNKNOWN
+
+    broken = {"spent_on": "2026-12-28", "items": [_row()], "shell_actions": bad_shell}
+    missing = client.post(f"/api/projects/{project['id']}/usage-actions", json=broken)
+    assert missing.status_code == 401
+    assert missing.json()["detail"] == "Токен реестра не принят"
+
+    wrong = machine.post(
+        f"/api/projects/{project['id']}/usage-actions",
+        json=broken,
+        headers={"X-Registry-Token": "bad"},
+    )
+    assert wrong.status_code == 401
+    assert wrong.json()["detail"] == "Токен реестра не принят"
+
+    unknown = machine.post("/api/projects/999/usage-actions", json=broken, headers=AUTH)
+    assert unknown.status_code == 404
+    assert unknown.json()["detail"] == "Проект не найден"
+
+    client.delete(f"/api/projects/{project['id']}")
+    deleted = machine.post(
+        f"/api/projects/{project['id']}/usage-actions", json=broken, headers=AUTH
+    )
+    assert deleted.status_code == 404
+    assert deleted.json()["detail"] == "Проект не найден"
+
+
+# ── GET: вложенные доли, shell-детализация и независимость итогов ───────────
+
+
+def test_get_agent_nested_blocks_shares_and_sorting(
+    client: TestClient, machine: TestClient
+) -> None:
+    """Доли внутри агента и внутри его shell-действий считаются своим знаменателем."""
+    project = _create_project(client)
+    _post_ok(
+        machine,
+        project["id"],
+        items=[
+            _row(agent="build", category="shell", steps=2, tokens=_tokens(in_=200)),
+            _row(agent="build", category="research", steps=1, tokens=_tokens(in_=100)),
+            _row(agent="build", category="edit", steps=1, tokens=_tokens(in_=100)),
+            _row(agent="plan", category="shell", steps=1, tokens=_tokens(in_=10)),
+        ],
+        shell_actions=[
+            _shell_row(agent="build", action="utility", steps=1, tokens=_tokens(in_=100)),
+            _shell_row(agent="build", action="read", steps=1, tokens=_tokens(in_=100)),
+            _shell_row(agent="plan", action="write", steps=1, tokens=_tokens(in_=10)),
+            _shell_row(agent="plan", action="other", steps=0, tokens=_tokens(in_=30)),
+        ],
+    )
+    report = _report(client, project["id"])
+    by_agent = {row["agent"]: row for row in report["by_agent"]}
+
+    build = by_agent["build"]
+    assert [(row["category"], row["share"]) for row in build["by_category"]] == [
+        ("shell", 0.5),
+        ("edit", 0.25),
+        ("research", 0.25),
+    ]
+    assert [(row["action"], row["share"]) for row in build["shell_actions"]] == [
+        ("read", 0.5),
+        ("utility", 0.5),
+    ]
+
+    plan = by_agent["plan"]
+    assert [(row["action"], row["share"]) for row in plan["shell_actions"]] == [
+        ("other", 0.75),
+        ("write", 0.25),
+    ]
+
+
+def test_get_shell_rows_for_unknown_agent_are_ignored(
+    client: TestClient,
+    machine: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """Детализация агента, которого нет в `usage_actions`, в отчёт не попадает."""
+    project = _create_project(client)
+    _post_ok(
+        machine,
+        project["id"],
+        items=[_row(agent="build", category="shell", steps=1, tokens=_tokens(in_=20))],
+        shell_actions=[
+            _shell_row(agent="build", action="utility", steps=1, tokens=_tokens(in_=20))
+        ],
+    )
+    with session_factory() as session:
+        session.add(
+            UsageShellAction(
+                project_ref=str(project["id"]),
+                spent_on=date(2026, 12, 28),
+                agent="ghost",
+                action="read",
+                steps=1,
+                tokens_input=999,
+                tokens_output=0,
+                tokens_cache_read=0,
+                tokens_cache_write=0,
+            )
+        )
+        session.commit()
+
+    report = _report(client, project["id"])
+    assert [row["agent"] for row in report["by_agent"]] == ["build"]
+    assert report["by_agent"][0]["shell_actions"] == [
+        {
+            "action": "utility",
+            "steps": 1,
+            "tokens": {"in": 20, "out": 0, "cacheRead": 0, "cacheWrite": 0},
+            "share": 1.0,
+        }
+    ]
+
+
+def test_get_shell_actions_do_not_change_totals_or_shares(
+    client: TestClient, machine: TestClient
+) -> None:
+    """Строки `usage_shell_actions` — только детализация: остальные суммы не двигаются."""
+    project = _create_project(client)
+    items = [
+        _row(agent="build", category="shell", steps=3, tokens=_tokens(in_=300)),
+        _row(agent="build", category="research", steps=1, tokens=_tokens(in_=100)),
+    ]
+    shells = [
+        _shell_row(agent="build", action="read", steps=2, tokens=_tokens(in_=200)),
+        _shell_row(agent="build", action="utility", steps=1, tokens=_tokens(in_=100)),
+    ]
+    _post_ok(machine, project["id"], items=items, shell_actions=shells)
+    with_shell = _report(client, project["id"])
+    _post_ok(machine, project["id"], items=items, shell_actions=[])
+    without_shell = _report(client, project["id"])
+
+    assert with_shell["totals"] == without_shell["totals"]
+    assert with_shell["by_category"] == without_shell["by_category"]
+    assert with_shell["by_day"] == without_shell["by_day"]
+    first_agent = with_shell["by_agent"][0]
+    second_agent = without_shell["by_agent"][0]
+    for field in ("agent", "steps", "tokens", "share", "by_category"):
+        assert first_agent[field] == second_agent[field]
+    assert len(first_agent["shell_actions"]) == 2
+    assert second_agent["shell_actions"] == []
+
+
+def test_get_old_rows_without_shell_details_return_empty_list(
+    client: TestClient, machine: TestClient
+) -> None:
+    project = _create_project(client)
+    _post_ok(
+        machine,
+        project["id"],
+        items=[_row(agent="build", category="shell", steps=2, tokens=_tokens(in_=12))],
+    )
+    report = _report(client, project["id"])
+    agent = report["by_agent"][0]
+    assert [row["category"] for row in agent["by_category"]] == ["shell"]
+    assert agent["shell_actions"] == []
+
+
+def test_get_filter_and_both_project_keys_work_for_shell_actions(
+    client: TestClient, machine: TestClient
+) -> None:
+    """Обе таблицы читаются по обоим ключам и фильтруются одним `from`/`to`."""
+    project = _create_project(client)
+    _post_ok(
+        machine,
+        project["id"],
+        spent_on="2026-12-01",
+        items=[_row(agent="build", category="shell", steps=1, tokens=_tokens(in_=10))],
+        shell_actions=[_shell_row(agent="build", action="read", steps=1, tokens=_tokens(in_=10))],
+    )
+    _assign_code(client, project["id"], "workflow")
+    _post_ok(
+        machine,
+        project["id"],
+        spent_on="2026-12-02",
+        items=[_row(agent="build", category="shell", steps=1, tokens=_tokens(in_=30))],
+        shell_actions=[_shell_row(agent="build", action="write", steps=1, tokens=_tokens(in_=30))],
+    )
+
+    everything = _report(client, project["id"])
+    assert [
+        (row["action"], row["share"]) for row in everything["by_agent"][0]["shell_actions"]
+    ] == [
+        ("write", 0.75),
+        ("read", 0.25),
+    ]
+    assert [row["spent_on"] for row in everything["by_day"]] == ["2026-12-02", "2026-12-01"]
+
+    second_day = _report(client, project["id"], from_date="2026-12-02")
+    assert [
+        (row["action"], row["share"]) for row in second_day["by_agent"][0]["shell_actions"]
+    ] == [("write", 1.0)]
+    first_day = _report(client, project["id"], to_date="2026-12-01")
+    assert [(row["action"], row["share"]) for row in first_day["by_agent"][0]["shell_actions"]] == [
+        ("read", 1.0)
+    ]
+
+    _post_ok(
+        machine,
+        project["id"],
+        spent_on="2026-12-01",
+        items=[_row(agent="build", category="research", steps=1, tokens=_tokens(in_=5))],
+        shell_actions=[],
+    )
+    replaced = _report(client, project["id"], to_date="2026-12-01")
+    assert replaced["by_agent"][0]["shell_actions"] == []
 
 
 # ── Ключи проекта: старый `str(id)` и новый код ─────────────────────────────

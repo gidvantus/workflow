@@ -5,10 +5,16 @@
 // `message.time.created`) и отправить снимок суток на веб:
 //   POST /api/projects/{projectId}/usage-actions  с заголовком `X-Registry-Token`
 //   { spent_on: 'ГГГГ-ММ-ДД', items: [{ agent, category, steps, tokens: { in, out,
-//     cacheRead, cacheWrite } }] }
+//     cacheRead, cacheWrite } }],
+//     shell_actions: [{ agent, action, steps, tokens: { in, out, cacheRead,
+//     cacheWrite } }] }
 // Веб заменяет сутки целиком в одной транзакции, поэтому повторный тик с тем же
 // снимком не задваивает строки; сборщик помнит отпечаток последнего отправленного
 // снимка дня и молчит, пока данные не изменились.
+//
+// `shell_actions` — детализация shell-шагов по виду действия (`read`, `write`,
+// `utility`, `other`). Класс считается по первой содержательной команде первого
+// shell/bash-вызова шага; полная строка команды никуда не пишется и не передаётся.
 //
 // Источник — тот же локальный сервер OpenCode, что у `expenses.mjs`:
 //   GET /api/project                 — каталоги проектов;
@@ -23,8 +29,10 @@
 // `cacheWrite = cache.write`. Это оценка, а не точный факт: при нескольких инструментах
 // в одном шаге спорный шаг относится к первому.
 //
-// Состояние `<config>/workflow/opencode/usage-actions.json` версии 1:
-//   { version: 1, sent: { 'ГГГГ-ММ-ДД': { '<projectId>': '<отпечаток>' } } }
+// Состояние `<config>/workflow/opencode/usage-actions.json` версии 2:
+//   { version: 2, sent: { 'ГГГГ-ММ-ДД': { '<projectId>': '<отпечаток>' } } }
+// Состояние другой версии читается как пустое: после обновления сборщика сегодняшние
+// и вчерашние сутки отправятся один раз заново и допишут детализацию.
 // Успех `2xx` записывает отпечаток; `401`, `408`, `429`, `5xx` и сеть — ошибка, повтор
 // на следующем тике; прочие `4xx` — `skipped` с причиной, тик не валится. Старые дни
 // (> 14) чистятся. `--dry-run` ничего не шлёт и состояние не пишет.
@@ -63,10 +71,36 @@ import {
 } from './expenses.mjs'
 import { resolveSettings } from './sync.mjs'
 
-const STATE_VERSION = 1
+const STATE_VERSION = 2
 const KEEP_SENT_DAYS = 14
 const DEFAULT_INTERVAL_SECONDS = 5 * 60
 const AGENT_MAX_LENGTH = 50
+
+// Списки команд для классификации shell-действий. Регистр не важен, путь и `.exe`
+// отбрасываются до сравнения. Это эвристика по первому содержательному сегменту.
+const SHELL_READ_COMMANDS = new Set([
+  'get-content', 'gc', 'cat', 'type', 'get-childitem', 'gci', 'dir', 'ls',
+  'select-string', 'findstr', 'grep', 'rg', 'get-item', 'gi', 'test-path',
+  'get-filehash', 'get-itemproperty', 'head', 'tail', 'less', 'more', 'wc',
+  'stat', 'tree',
+])
+const SHELL_WRITE_COMMANDS = new Set([
+  'set-content', 'sc', 'add-content', 'ac', 'out-file', 'new-item', 'ni',
+  'mkdir', 'md', 'copy-item', 'cpi', 'copy', 'cp', 'move-item', 'mi', 'mv',
+  'move', 'remove-item', 'ri', 'del', 'rm', 'rmdir', 'rename-item', 'rni',
+  'ren', 'clear-content', 'clc', 'set-itemproperty', 'tee-object', 'tee',
+  'export-csv', 'export-clixml', 'touch', 'ln',
+])
+const SHELL_SERVICE_COMMANDS = new Set([
+  'cd', 'set-location', 'sl', 'pushd', 'push-location', 'popd', 'pop-location',
+  'chcp', 'start-sleep', 'sleep',
+])
+const SHELL_KEYWORDS = new Set([
+  'if', 'else', 'elseif', 'foreach', 'for', 'while', 'do', 'try', 'catch',
+  'finally', 'switch', 'function', 'filter', 'param', 'return', 'exit', 'throw',
+  'break', 'continue', 'begin', 'process', 'end', 'write-output', 'write-host',
+  'echo',
+])
 
 function resolvePaths(options) {
   const configDir = resolveConfigDir(options.configDir)
@@ -122,6 +156,160 @@ export function stepCategory(message) {
   return 'answer'
 }
 
+/** Разбить строку команды на сегменты верхнего уровня вне кавычек. */
+function splitShellSegments(command) {
+  const segments = []
+  let current = ''
+  let quote = null
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index]
+    if (quote !== null) {
+      current += char
+      if (char === '`' && quote === '"' && index + 1 < command.length) {
+        current += command[index + 1]
+        index += 1
+        continue
+      }
+      if (char === quote) {
+        if (command[index + 1] === quote) {
+          current += command[index + 1]
+          index += 1
+          continue
+        }
+        quote = null
+      }
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      current += char
+      continue
+    }
+    if (char === ';') {
+      segments.push(current)
+      current = ''
+      continue
+    }
+    if (char === '\n' || char === '\r') {
+      if (char === '\r' && command[index + 1] === '\n') index += 1
+      segments.push(current)
+      current = ''
+      continue
+    }
+    if (
+      (char === '&' && command[index + 1] === '&')
+      || (char === '|' && command[index + 1] === '|')
+    ) {
+      segments.push(current)
+      current = ''
+      index += 1
+      continue
+    }
+    current += char
+  }
+  segments.push(current)
+  return segments
+}
+
+/** Первое слово сегмента до пробела или `|`; путь и `.exe` отбрасываются. */
+function shellCommandWord(segment) {
+  let work = segment.trim()
+  let hadCallOperator = false
+  while (work.startsWith('&')) {
+    hadCallOperator = true
+    work = work.slice(1).trimStart()
+  }
+  if (!work) return { word: '', hadCallOperator }
+  let token = ''
+  if (work.startsWith("'") || work.startsWith('"')) {
+    const quote = work[0]
+    const end = work.indexOf(quote, 1)
+    if (end === -1) {
+      token = work.slice(1)
+    } else {
+      token = work.slice(1, end)
+    }
+    if (!hadCallOperator) return { word: '', hadCallOperator, quoted: true }
+  } else {
+    const match = /^[^\s|]+/.exec(work)
+    token = match ? match[0] : work
+  }
+  token = token.trim()
+  if ((token.startsWith("'") && token.endsWith("'")) || (token.startsWith('"') && token.endsWith('"'))) {
+    token = token.slice(1, -1)
+  }
+  const base = token.split(/[\\/]/).pop() || ''
+  const word = base.replace(/\.exe$/i, '').toLowerCase()
+  return { word, hadCallOperator }
+}
+
+/** Литерал или выражение справа от присваивания — не команда. */
+function shellAssignmentValueIsNotCommand(right) {
+  if (right === '') return true
+  const first = right[0]
+  if ("$@[](){}'\"`".includes(first)) return true
+  if (/[0-9]/.test(first)) return true
+  if ((first === '-' || first === '+') && /[0-9]/.test(right[1] || '')) return true
+  return false
+}
+
+/**
+ * Вид shell-действия по строке команды: `read`, `write`, `utility` или `other`.
+ *
+ * Классифицируется первый содержательный сегмент верхнего уровня: служебные команды
+ * (`cd`, `Start-Sleep`…) и присваивания-значения пропускаются, а присваивание с
+ * командой справа (`$t = Get-ChildItem …`) классифицируется по этой команде. Полная
+ * строка команды никуда не сохраняется и не передаётся — наружу уходит только класс.
+ */
+export function shellAction(command) {
+  if (typeof command !== 'string') return 'other'
+  const text = command.trim()
+  if (text === '') return 'other'
+  for (const rawSegment of splitShellSegments(text)) {
+    let segment = rawSegment.trim()
+    if (segment === '') continue
+    const assignment = /^(?:\[[^\]]+\]\s*)?\$[A-Za-z_][A-Za-z0-9_:]*\s*=(?!=)\s*/.exec(segment)
+    if (assignment) {
+      const right = segment.slice(assignment[0].length).trim()
+      if (shellAssignmentValueIsNotCommand(right)) continue
+      segment = right
+    }
+    let work = segment.trim()
+    let hadCallOperator = false
+    while (work.startsWith('&')) {
+      hadCallOperator = true
+      work = work.slice(1).trimStart()
+    }
+    if (work === '') continue
+    const first = work[0]
+    if ("$@([{".includes(first)) return 'other'
+    if ((first === "'" || first === '"') && !hadCallOperator) return 'other'
+    if (/[0-9]/.test(first)) return 'other'
+    const { word, quoted } = shellCommandWord(segment)
+    if (quoted) return 'other'
+    if (word === '') return 'other'
+    if (SHELL_SERVICE_COMMANDS.has(word)) continue
+    if (SHELL_READ_COMMANDS.has(word)) return 'read'
+    if (SHELL_WRITE_COMMANDS.has(word)) return 'write'
+    if (SHELL_KEYWORDS.has(word)) return 'other'
+    return 'utility'
+  }
+  return 'other'
+}
+
+/** Первый shell/bash-вызов шага и его класс действия; без команды — `other`. */
+function shellActionOfStep(message) {
+  const content = message && Array.isArray(message.content) ? message.content : []
+  for (const part of content) {
+    if (!part || typeof part !== 'object' || part.type !== 'tool') continue
+    if (part.name !== 'shell' && part.name !== 'bash') continue
+    const input = part.state && typeof part.state === 'object' ? part.state.input : null
+    const command = input && typeof input === 'object' ? input.command : undefined
+    return shellAction(command)
+  }
+  return 'other'
+}
+
 /** Слаг агента сообщения: нижний регистр, недопустимые символы → `-`, пусто → `unknown`. */
 export function agentSlug(raw) {
   const text = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
@@ -172,7 +360,10 @@ function readState(file) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       return { version: STATE_VERSION, sent: {} }
     }
-    return { version: STATE_VERSION, sent: normalizeSent(raw.sent) }
+    // Состояние другой версии несовместимо: отпечатки сбрасываются, сутки
+    // переотправятся один раз с новой формой снимка.
+    const sent = raw.version === STATE_VERSION ? normalizeSent(raw.sent) : {}
+    return { version: STATE_VERSION, sent }
   } catch {
     return { version: STATE_VERSION, sent: {} }
   }
@@ -199,8 +390,8 @@ function pruneSent(state, today) {
 }
 
 /** Отпечаток снимка: одинаковый набор строк — одинаковый хеш, порядок строк стабилен. */
-export function fingerprintOf(items) {
-  return crypto.createHash('sha1').update(JSON.stringify(items)).digest('hex')
+export function fingerprintOf(payload) {
+  return crypto.createHash('sha1').update(JSON.stringify(payload)).digest('hex')
 }
 
 // ── веб ─────────────────────────────────────────────────────────────────────
@@ -354,7 +545,7 @@ export async function tick(options = {}) {
     }
     let entry = byProject.get(project.id)
     if (!entry) {
-      entry = { project, cells: new Map() }
+      entry = { project, cells: new Map(), shellCells: new Map() }
       byProject.set(project.id, entry)
     }
     return entry
@@ -412,6 +603,20 @@ export async function tick(options = {}) {
       } else {
         entry.cells.set(key, { agent, category, steps: 1, tokens: { ...tokens } })
       }
+      if (category === 'shell') {
+        const action = shellActionOfStep(message)
+        const shellKey = agent + '|' + action
+        const shellCell = entry.shellCells.get(shellKey)
+        if (shellCell) {
+          shellCell.steps += 1
+          shellCell.tokens.in += tokens.in
+          shellCell.tokens.out += tokens.out
+          shellCell.tokens.cacheRead += tokens.cacheRead
+          shellCell.tokens.cacheWrite += tokens.cacheWrite
+        } else {
+          entry.shellCells.set(shellKey, { agent, action, steps: 1, tokens: { ...tokens } })
+        }
+      }
     }
   }
 
@@ -441,8 +646,18 @@ export async function tick(options = {}) {
         }))
         .sort((left, right) => byText(left.agent, right.agent)
           || byText(left.category, right.category))
-      const snapshot = { spent_on: day, items }
-      const fingerprint = fingerprintOf(items)
+      const shellActions = [...entry.shellCells.values()]
+        .filter((cell) => volumeOf(cell.tokens) > 0)
+        .map((cell) => ({
+          agent: cell.agent,
+          action: cell.action,
+          steps: cell.steps,
+          tokens: cell.tokens,
+        }))
+        .sort((left, right) => byText(left.agent, right.agent)
+          || byText(left.action, right.action))
+      const snapshot = { spent_on: day, items, shell_actions: shellActions }
+      const fingerprint = fingerprintOf({ items, shell_actions: shellActions })
       const record = {
         code: project.code || String(projectId),
         projectId,
